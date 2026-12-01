@@ -103,9 +103,12 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				EngineFix::InstallOnPostPostLoadFixes();
 				FrameAnnotations::OnPostPostLoad();
 
-				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr;
+				// MAPHOLD (Modhold Core's flat map) does its own flat markers, so it never loads FlatMapMarkersSSE: without this its
+				// map got Linear Lighting, Post Processing and Effects11 like a 3D scene and washed out white ("fog all over the
+				// map", Seth, 24-27 Nov 2026; the 27 Nov log had no detection line). Either one makes the world map a flat sheet.
+				globals::state->flatWorldMapLoaded = GetModuleHandleW(L"FlatMapMarkersSSE.dll") != nullptr || GetModuleHandleW(L"MAPHOLD.dll") != nullptr;
 				if (globals::state->flatWorldMapLoaded)
-					logger::info("FlatMapMarkersSSE detected, Effects11, Post Processing and Linear Lighting are disabled on the world map");
+					logger::info("Flat world map (FlatMapMarkersSSE or MAPHOLD) detected, Effects11, Post Processing and Linear Lighting are disabled on the world map");
 
 				auto shaderCache = globals::shaderCache;
 

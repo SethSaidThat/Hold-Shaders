@@ -563,6 +563,16 @@ Texture2D<float4> TexSkyTail : register(t66);
 		apColor.rgb = lerp(0, apColor.rgb, data.apLumMix);
 		apColor.a = lerp(1, apColor.a, data.apTrMix);
 
+		// World map: Atmosphere and Fog switches itself off while the map is open, so this fallback haze is all that
+		// is left, and from the map camera (miles above Tamriel) it fogged the whole map near-white (Seth, 24-27 Nov
+		// 2026: "way too much fog on the map ... you can't see the map at all"). Keep only a faint trace of it there:
+		// a hint of cloud, the map itself always readable.
+		if (SharedData::InMapMenu) {
+			static const float kMapHaze = 0.08;
+			apColor.rgb *= kMapHaze;
+			apColor.a = lerp(1.0, apColor.a, kMapHaze);
+		}
+
 		return apColor;
 	}
 

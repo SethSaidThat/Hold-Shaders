@@ -1,1 +1,3 @@
 Decal # Any dynamic decal (impact, blood) is named like this it seems
+MAPHOLD sheet # MAPHOLD's world map sheet sits at Z 180000, above every snow line
+MAPHOLD table # MAPHOLD's table under the map sheet
