@@ -1,0 +1,8 @@
+{
+  "_metadata": {
+    "version": "0.1.2",
+    "description": "Hold Shaders look 0.1.2 (27 Nov 2026): Screen Space GI adds its bounce light on top of the game's own ambient light instead of replacing it, so shaded walls and the shadowed side of faces keep their ambient and the game's character fill light. Ambient occlusion softened (AOPower 0.6) so corners and shade are not crushed."
+  },
+  "UseDynamicCubemapsAsFallback": false,
+  "AOPower": 0.6
+}

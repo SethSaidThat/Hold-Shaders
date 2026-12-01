@@ -1,0 +1,8 @@
+{
+  "_metadata": {
+    "version": "0.1.2",
+    "description": "Hold Shaders look 0.1.2: softer character contact shadows (Seth: tone the shadows down)."
+  },
+  "AmbientStrength": 0.35,
+  "ShadowStrength": 0.35
+}

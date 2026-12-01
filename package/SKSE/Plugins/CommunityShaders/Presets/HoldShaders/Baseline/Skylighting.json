@@ -1,0 +1,7 @@
+{
+  "_metadata": {
+    "version": "0.1.2",
+    "description": "Hold Shaders look 0.1.2: shade under roofs and overhangs keeps more sky light (Seth: tone the shadows down)."
+  },
+  "MinDiffuseVisibility": 0.4
+}

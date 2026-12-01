@@ -156,8 +156,10 @@ struct BSShader_LoadShaders
 				auto vertexShaderDesriptor = entry->id;
 				auto pixelShaderDescriptor = entry->id;
 				NormalizeLegacyUtilityDescriptors(*shader, vertexShaderDesriptor, pixelShaderDescriptor);
-				state->ModifyShaderLookup(*shader, vertexShaderDesriptor, pixelShaderDescriptor);
-				shaderCache->GetPixelShader(*shader, pixelShaderDescriptor, true);
+				auto forwardVertexDescriptor = vertexShaderDesriptor;
+				auto forwardPixelDescriptor = pixelShaderDescriptor;
+				state->ModifyShaderLookup(*shader, forwardVertexDescriptor, forwardPixelDescriptor);
+				shaderCache->GetPixelShader(*shader, forwardPixelDescriptor, true);
 				state->ModifyShaderLookup(*shader, vertexShaderDesriptor, pixelShaderDescriptor, true);
 				shaderCache->GetPixelShader(*shader, pixelShaderDescriptor, true);
 			}
@@ -479,16 +481,13 @@ namespace PostProcessingExtensions
 			const auto input = static_cast<RE::RENDER_TARGET>(a3);
 			const auto output = static_cast<RE::RENDER_TARGET>(a4);
 
-			auto& nightEye = globals::features::nightEye;
 			const bool renderToUI = state->permutationData.RenderToUI;
 
 			// Effects11 replaces the pass outright; when it does, the vanilla call is skipped
 			// and HandlePostProcessing fixes up the render-target state the pass would have set.
-			if (state->HandlePostProcessing(input, output)) {
-				if (!renderToUI)
-					nightEye.RenderPostProcess(output);
+			// Night Eye grades later, before the interface (NightEye::DrawBeforeInterface).
+			if (state->HandlePostProcessing(input, output))
 				return;
-			}
 
 			auto& postProcessing = globals::features::postProcessing;
 			const bool previousFallback = state->IsPostProcessingFallback();
@@ -500,8 +499,6 @@ namespace PostProcessingExtensions
 			func(a1, a2, source, a4, a5);
 			if (renderToUI)
 				state->SetPostProcessingFallback(previousFallback);
-			else
-				nightEye.RenderPostProcess(output);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -876,13 +873,13 @@ namespace Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Disable scene TAA for the duration of the menu interface render, then restore it.
+	// The loading model uses the engine's jitter and temporal resolve before the menu text is drawn.
 	struct MenuManagerDrawInterfaceStart
 	{
 		static void thunk(int64_t a1)
 		{
 			const bool temporal = Util::GetTemporal();
-			Util::SetTemporal(false);
+			Util::SetTemporal(temporal && globals::state->isLoadingMenuOpen);
 			func(a1);
 			Util::SetTemporal(temporal);
 		}

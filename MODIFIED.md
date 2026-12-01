@@ -39,3 +39,12 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - The first-time setup screen works with a controller: A, B or Start finishes it (the menu key stays End), as do both
   sticks pressed in, and the screen says so. While it shows, it no longer keeps the controller from the game; only
   the menu and the editors do (hold.3 kept the controller from the game on that screen too).
+- 2.0.0-hold.7 (1 Dec 2026): merged Bottled Shaders' Bottle-Compendium up to a5d43670d (30 Nov 2026), which carries
+  Community Shaders 2.0's changes up to then (surface rain flow, physical sky, skin, SSGI/SSR and the rest).
+- The world map with MAPHOLD (Modhold Core's flat map): MAPHOLD.dll counts as a flat world map like FlatMapMarkersSSE.dll,
+  so Effects11, Post Processing and Linear Lighting stay off on the map; Physical Sky's fallback haze is kept to a faint
+  trace on the map (it fogged the whole map near-white); Snow Cover's blacklist skips the MAPHOLD map sheet and table.
+- The Hold Shaders preset pack also sets: Screen Space GI adds its bounce light on top of the game's ambient light
+  (UseDynamicCubemapsAsFallback off) with softer ambient occlusion (AOPower 0.6); softer character contact shadows
+  (Capsule Shadows 0.35/0.35); more sky light under roofs (Skylighting MinDiffuseVisibility 0.4); Advanced Skin fuzz
+  roughness 0.35 (look 0.1.4).

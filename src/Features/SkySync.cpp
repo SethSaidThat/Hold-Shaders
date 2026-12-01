@@ -5,6 +5,7 @@
 #include "Effects11.h"
 #include "LinearLighting.h"
 #include "Utils/Climate.h"
+#include "Utils/ColorSpace.h"
 #include "Utils/Game.h"
 
 #define I18N_KEY_PREFIX "feature.sky_sync."
@@ -236,10 +237,8 @@ void SkySync::DisableOnConflict(std::string_view conflictName)
 
 void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 {
-	if (!settings.Enabled || !active || !sky) {
-		flashWeight = 0.0f;
+	if (!settings.Enabled || !active || !sky)
 		return;
-	}
 
 	const bool moonsHidden = lightNightWeight >= 1.0f && globals::features::effects11.enableEffect && sky->skyColor[RE::TESWeather::ColorTypes::kMoonGlare] == RE::NiColor{};
 	const float moonsVisible = moonsHidden ? 0.0f : 1.0f;
@@ -249,8 +248,6 @@ void SkySync::OnSkyUpdateColors(RE::Sky* sky)
 	const float flash = GetDirectionalFlash(sky);
 	const RE::NiColor flashLight{ std::min(flash, dirLight.red), std::min(flash, dirLight.green), std::min(flash, dirLight.blue) };
 	dirLight = (dirLight - flashLight) * GetLightFactor(settings.DimSunlightUnderHorizon) * moonsVisible + flashLight;
-	const float totalLight = dirLight.red + dirLight.green + dirLight.blue;
-	flashWeight = totalLight > 0.0f ? (flashLight.red + flashLight.green + flashLight.blue) / totalLight : 0.0f;
 
 	if (gVolumetricLighting)
 		gVolumetricLighting->intensity *= GetLightFactor(settings.DimVolumetricLighting) * moonsVisible;
@@ -487,7 +484,7 @@ void SkySync::ApplyLightColor(const RE::Sky* sky) const
 	const auto [source, target] = GetLightBodies();
 	auto bodyLight = [&](Caster body) {
 		const int idx = static_cast<int>(body);
-		// Only a moon's phase: its horizon dim already comes through currentDim
+		// Only a moon's fade alpha: Physical Sky bakes in its phase, and its horizon dim comes through currentDim
 		return (*workingLightColors)[idx] * (body == Caster::Sun ? 1.0f : colors[idx].w);
 	};
 	const float sourceShare = shadowFader.sourceShare;
@@ -497,6 +494,12 @@ void SkySync::ApplyLightColor(const RE::Sky* sky) const
 	const auto& secunda = (*workingLightColors)[static_cast<size_t>(Caster::Secunda)];
 	const auto& moonlight = secunda.red + secunda.green + secunda.blue > masser.red + masser.green + masser.blue ? secunda : masser;
 	light += globals::features::proceduralNightSky.GetAuroraWorkingLight(light, moonlight);
+	if (const float flash = GetDirectionalFlash(sky); flash > 0.0f) {
+		float linearFlash = Util::ColorSpace::GameGammaToLinear(flash);
+		if (!globals::features::linearLighting.IsLinearLightingActive())
+			linearFlash /= RE::NI_PI;
+		light += RE::NiColor{ linearFlash, linearFlash, linearFlash };
+	}
 	globals::features::linearLighting.SetSunlightColor(sky->sun->light.get(), light);
 }
 
@@ -928,12 +931,6 @@ void SkySync::ShadowFader::Update(const RE::Sky* sky, RE::NiPoint3 dirs[], float
 
 void SkySync::ShadowFader::SetLighting(const RE::Sky* sky, RE::NiPoint3 dir)
 {
-	// Steer towards the strike for as long as the flash outshines the caster
-	if (const float flashWeight = globals::features::skySync.flashWeight; flashWeight > 0.0f) {
-		dir = dir + (ZenithDirection - dir) * flashWeight;
-		if (dir.Unitize() <= FLT_EPSILON)
-			dir = ZenithDirection;
-	}
 	ClampDirection(dir);
 
 	RE::NiMatrix3& m = sky->sun->light->local.rotate;

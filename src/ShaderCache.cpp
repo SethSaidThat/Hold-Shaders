@@ -2341,7 +2341,7 @@ namespace SIE
 			computeShaders[static_cast<size_t>(a_type)].clear();
 		}
 		ClearShaderMap(a_type);
-		compilationSet.Clear();
+		compilationSet.ClearType(a_type);
 	}
 
 	bool ShaderCache::AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk, std::wstring diskPath)
@@ -3464,7 +3464,7 @@ namespace SIE
 		managementThread = GetCurrentThread();
 		SetThreadPriority(managementThread, THREAD_PRIORITY_BELOW_NORMAL);
 		while (!stoken.stop_requested()) {
-			auto next = compilationSet.TryTakeNext(stoken);
+			auto next = compilationSet.TryTakeNext(*this, stoken);
 			if (!next.has_value()) {
 				if (stoken.stop_requested())
 					break;  // exit because thread told to end
@@ -3693,24 +3693,23 @@ namespace SIE
 		return priority;
 	}
 
-	std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> CompilationSet::TryTakeNext(std::stop_token stoken)
+	std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> CompilationSet::TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken)
 	{
 		std::unique_lock lock(compilationMutex);
-		auto shaderCache = globals::shaderCache;
 		if (!conditionVariable.wait(
 				lock, stoken,
 				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !pendingAuxTasks.empty()) &&
 			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
 			                                    // decrements under this mutex before notifying the waiter.
 			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
-			                                        (!shaderCache->backgroundCompilation ? shaderCache->compilationThreadCount : shaderCache->backgroundCompilationThreadCount); })) {
+			                                        (!shaderCache.backgroundCompilation ? shaderCache.compilationThreadCount : shaderCache.backgroundCompilationThreadCount); })) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
 		// Session clock is now managed by CompilationSet::Add(); this branch is kept
 		// as a safety net but will not trigger because totalTasks is incremented
 		// before the conditionVariable notification.
-		if (!shaderCache->IsCompiling()) {
+		if (!shaderCache.IsCompiling()) {
 			QueryPerformanceCounter(&lastReset);
 			lastCalculation = lastReset;
 		}
@@ -3976,6 +3975,35 @@ namespace SIE
 			std::lock_guard slowLock(slowTasksMutex);
 			slowTaskRecords.clear();
 		}
+	}
+
+	void CompilationSet::ClearType(RE::BSShader::Type a_type)
+	{
+		{
+			std::scoped_lock lock(compilationMutex);
+			for (auto* queue : { &availableTasks, &demandedTasks }) {
+				for (auto it = queue->begin(); it != queue->end();) {
+					if (it->GetShaderType() != a_type) {
+						++it;
+						continue;
+					}
+					if (totalTasks > 0)
+						--totalTasks;
+					const auto weight = static_cast<uint64_t>(it->GetPriority()) + 1;
+					totalPriorityWeight -= std::min<uint64_t>(weight, totalPriorityWeight.load(std::memory_order_relaxed));
+					it = queue->erase(it);
+				}
+			}
+			const auto ofType = [a_type](const ShaderCompilationTask& a_task) { return a_task.GetShaderType() == a_type; };
+			std::erase_if(tasksInProgress, ofType);
+			std::erase_if(processedTasks, ofType);
+			if (totalTasks != 0 && completedTasks + failedTasks >= totalTasks && completionTime.load(std::memory_order_relaxed) == 0) {
+				LARGE_INTEGER now;
+				QueryPerformanceCounter(&now);
+				completionTime.store(now.QuadPart, std::memory_order_relaxed);
+			}
+		}
+		conditionVariable.notify_one();
 	}
 
 	std::string CompilationSet::GetHumanTime(double a_totalMs)

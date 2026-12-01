@@ -466,7 +466,10 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 starDirection = normalize(input.StarDirection);
 	float starPixelAngle = length(fwidth(starDirection));
 	bool proceduralNightSkyActive = SharedData::proceduralNightSkySettings.enabled && (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection));
-	[branch] if (proceduralNightSkyActive)
+	bool proceduralStarField = proceduralNightSkyActive && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsStarField);
+	if (proceduralNightSkyActive && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsGalaxyLayer))
+		psout.Color.xyz *= SharedData::proceduralNightSkySettings.galaxyIntensity;
+	[branch] if (proceduralStarField)
 	{
 		float3 starTint = 1.5 * input.Color.xyz * input.Color.w;
 #				if defined(EFFECTS11)
@@ -478,14 +481,18 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif
 #		else
 
-	float moonDiscGain = 1.0;
+	float3 vertexColor = input.Color.xyz;
 #			if defined(PHYSICAL_SKY) && defined(TEX) && !defined(DITHER) && !defined(CLOUDS) && !defined(MOONMASK)
-	if (SharedData::physSkyData.enabled && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsMoon))
-		moonDiscGain = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSecunda) ? SharedData::physSkyData.diskBrightness.z : SharedData::physSkyData.diskBrightness.y;
+	if (SharedData::physSkyData.enabled && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsMoon)) {
+		const float4 disc = SharedData::physSkyData.moonDisc[(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsSecunda) ? 1 : 0];
+		if (any(disc.rgb > 0.0))
+			vertexColor = disc.rgb * Color::RGBToLuminance(vertexColor);
+		vertexColor *= disc.w;
+	}
 #			endif
 
 	psout.Color.w = input.Color.w * baseColor.w;
-	psout.Color.xyz = input.Color.xyz * baseColor.xyz * moonDiscGain + skyScale;
+	psout.Color.xyz = vertexColor * baseColor.xyz + skyScale;
 
 #			if defined(CLOUDS) && defined(EFFECTS11)
 	[branch] if (SharedData::enbSettings.Enable)
@@ -654,7 +661,7 @@ PS_OUTPUT main(PS_INPUT input)
 #		if (defined(TEX) || defined(HORIZFADE)) && !defined(MOONMASK) && !defined(CLOUDS)
 	bool linearizeAlpha = (!Permutation::RenderToUI || inReflection) && !SharedData::physSkyData.enabled;
 #			if defined(PROCEDURAL_NIGHT_SKY) && defined(HORIZFADE)
-	linearizeAlpha = linearizeAlpha && !proceduralNightSkyActive;
+	linearizeAlpha = linearizeAlpha && !proceduralStarField;
 #			endif
 	if (linearizeAlpha) {
 		psout.Color.w = pow(saturate(psout.Color.w), TransferFunctions::GAME_GAMMA);

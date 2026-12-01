@@ -580,6 +580,10 @@ Texture2D<float4> TexSkinWetnessSampler : register(t74);
 Texture2D<float4> TexSkinSkSampler : register(t99);
 #	endif
 
+#	if !defined(DEFERRED)
+Texture2D<float4> ForwardSSGITexture : register(t75);
+#	endif
+
 cbuffer PerTechnique : register(b0)
 {
 	float4 FogColor : packoffset(c0);           // Color in xyz, invFrameBufferRange in w
@@ -983,31 +987,32 @@ bool HasSpecular()
 	return HasLightingFlag(Permutation::LightingFlags::Specular);
 }
 
+bool IsEyeMaterial()
+{
+#	if defined(EYE)
+	return true;
+#	else
+	return (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#	endif
+}
+
 bool HasSoftLighting()
 {
-#	if defined(EYE) || (defined(SSS) && defined(SKIN) && defined(DEFERRED))
+#	if defined(SSS) && defined(SKIN) && defined(DEFERRED)
 	return false;
 #	else
-	return HasLightingFlag(Permutation::LightingFlags::SoftLighting);
+	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting);
 #	endif
 }
 
 bool HasRimLighting()
 {
-#	if defined(EYE)
-	return false;
-#	else
-	return HasLightingFlag(Permutation::LightingFlags::RimLighting);
-#	endif
+	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::RimLighting);
 }
 
 bool HasBackLighting()
 {
-#	if defined(EYE)
-	return false;
-#	else
-	return HasLightingFlag(Permutation::LightingFlags::BackLighting);
-#	endif
+	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::BackLighting);
 }
 
 bool UseSkylightingShadowVisibility()
@@ -1017,7 +1022,7 @@ bool UseSkylightingShadowVisibility()
 	if (PBR::IsFoliageMaterial(PBRFlags) && (PBRFlags & PBR::Flags::Subsurface) != 0)
 		return true;
 #		endif
-	return HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
+	return !IsEyeMaterial() && HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
 #	else
 	return false;
 #	endif
@@ -1997,6 +2002,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else
 	float3 worldNormal = normalize(mul(tbn, normal.xyz));
 #		if defined(TREE_ANIM) && !defined(TRUE_PBR)
+#			if defined(SNOW_COVER)
+#				define TREE_SNOW_COVERAGE_NORMAL
+	float3 treeSnowCoverageNormal = worldNormal;
+#			endif
 	float3 viewNormal = normalize(FrameBuffer::WorldToView(worldNormal, false));
 	viewNormal = float3(viewNormal.xy, -abs(viewNormal.z));
 	worldNormal = normalize(FrameBuffer::ViewToWorld(viewNormal, false));
@@ -2012,8 +2021,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 skinWetNormal = worldNormal.xyz;
 	float skinWetness = 0.0f;
 #		endif
+	const float3 skinShadowNormal = worldNormal.xyz;
+	float3x3 skinShadowFrame = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+	float skinWorldPerUV = 1.0;
+	float skinUVFootprint = 0.0;
 	[branch] if (skinEnabled)
 	{
+		{
+			const float3 skinPositionDX = ddx(input.WorldPosition.xyz);
+			const float3 skinPositionDY = ddy(input.WorldPosition.xyz);
+			const float2 skinUVDX = ddx(uv);
+			const float2 skinUVDY = ddy(uv);
+			const float skinUVArea = abs(skinUVDX.x * skinUVDY.y - skinUVDX.y * skinUVDY.x);
+			skinWorldPerUV = sqrt(length(cross(skinPositionDX, skinPositionDY)) / max(skinUVArea, 1e-12));
+			skinUVFootprint = max(length(skinUVDX), length(skinUVDY));
+		}
 #		if defined(WETNESS_EFFECTS)
 #			if defined(FACEGEN)
 		float2 wetUV = uv;
@@ -2029,8 +2051,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float3x3 tbnTr = Skin::SurfaceBasis(input.WorldPosition.xyz, worldNormal, uv);
 		const float3x3 tbn = transpose(tbnTr);
 		const float3 tangentNormal = mul(tbnTr, worldNormal.xyz);
+		skinShadowFrame = tbnTr;
 #		else
 		const float3 tangentNormal = normal.xyz;
+		skinShadowFrame = Skin::SurfaceBasis(input.WorldPosition.xyz, worldNormal.xyz, uv);
 #		endif  // MODELSPACENORMALS
 		float3 combinedTangentNormal = tangentNormal;
 		if (skinData.skinDetailParams.w > 0.0f) {
@@ -2091,6 +2115,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(LODOBJECTSHD)
 	projWeight += (-0.5 + input.Color.w) * 2.5;
 #		endif  // LODOBJECTSHD
+#		if defined(TREE_SNOW_COVERAGE_NORMAL)
+	const float treeSnowProjWeight = projWeight + (dot(treeSnowCoverageNormal, texProj) - dot(worldNormal.xyz, texProj)) * vertexAlpha;
+#		endif
 #		if defined(SPARKLE)
 	if (projWeight < 0)
 		discard;
@@ -2139,6 +2166,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		projBaseColor.xyz = pow(abs(projBaseColor.xyz), SharedData::lodBlendingSettings.LODObjectSnowGamma) * SharedData::lodBlendingSettings.LODObjectSnowBrightness;
 #			endif  // LOD_BLENDING
 		float3 projectedWorldNormal = normalize(mul(transpose(tbnTr), finalProjNormal));
+#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+		treeSnowCoverageNormal = normalize(lerp(treeSnowCoverageNormal, projectedWorldNormal, smoothstep(0, 1, 5 * (0.1 + treeSnowProjWeight))));
+#			endif
 		worldNormal = normalize(lerp(worldNormal, projectedWorldNormal, projectedMaterialWeight));
 		baseColor.xyz = lerp(baseColor.xyz, projBaseColor, projectedMaterialWeight);
 
@@ -2200,8 +2230,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (buriedDepth > 0.0)
 		{
 			// A downward normal passes through zero halfway, so fall back to up there instead of normalizing it
-			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), saturate(buriedDepth / 10.0));
+			const float normalBlend = saturate(buriedDepth / 10.0);
+			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), normalBlend);
 			worldNormal = dot(blendedNormal, blendedNormal) > 1e-6 ? normalize(blendedNormal) : float3(0, 0, 1);
+#		if defined(TREE_SNOW_COVERAGE_NORMAL)
+			const float3 treeSnowBlendedNormal = lerp(treeSnowCoverageNormal, float3(0, 0, 1), normalBlend);
+			treeSnowCoverageNormal = dot(treeSnowBlendedNormal, treeSnowBlendedNormal) > 1e-6 ? normalize(treeSnowBlendedNormal) : float3(0, 0, 1);
+#		endif
 		}
 	}
 #	endif
@@ -2382,8 +2417,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			material.Roughness = skinRoughness * skinData.physicalParams.x;
 			material.RoughnessSecondary = skinRoughness * skinData.physicalParams.y;
 		}
-		material.Roughness = clamp(material.Roughness + extraRoughness, 0.02f, 1.0f);
-		material.RoughnessSecondary = clamp(material.RoughnessSecondary + extraRoughness, 0.02f, 1.0f);
+		const float3 skinNormalDx = ddx(worldNormal.xyz);
+		const float3 skinNormalDy = ddy(worldNormal.xyz);
+		material.Roughness = Skin::FilterRoughness(clamp(material.Roughness + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
+		material.RoughnessSecondary = Skin::FilterRoughness(clamp(material.RoughnessSecondary + extraRoughness, 0.02f, 1.0f), skinNormalDx, skinNormalDy);
 		material.SecondarySpecIntensity = skinData.skinParams2.x;
 		material.Thickness = 1.0f - saturate(skinsk.x);
 		material.F0 = hasSkinExtra ? 0.08f * skinSpecular * skinData.physicalParams.z : skinData.skinParams2.zzz;
@@ -2542,6 +2579,28 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	endif  // defined (ENVMAP) || defined (MULTI_LAYER_PARALLAX) || defined(EYE)
 
+	{
+		const float specularAAKernel = GetSpecularAAKernel(ddx(worldNormal.xyz), ddy(worldNormal.xyz));
+		bool specularAA = true;
+#	if defined(TRUE_PBR)
+		specularAA = !foliageNormals;
+#	endif
+#	if defined(CS_SKIN_SHADING)
+		specularAA = specularAA && !skinEnabled;
+#	endif
+#	if defined(CS_HAIR_SHADING)
+		specularAA = specularAA && !SharedData::hairSpecularSettings.Enabled;
+#	endif
+		if (specularAA) {
+			material.Roughness = FilterSpecularRoughness(material.Roughness, specularAAKernel);
+#	if defined(TRUE_PBR)
+			material.CoatRoughness = FilterSpecularRoughness(material.CoatRoughness, specularAAKernel);
+#	else
+			material.Shininess = FilterSpecularShininess(material.Shininess, specularAAKernel);
+#	endif
+		}
+	}
+
 	float porosity = 1.0;
 
 #	if defined(SKYLIGHTING)
@@ -2642,6 +2701,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(TREE_ANIM)
 		snowNormal = normalize(snowNormal + float3(0, 0, 0.5));
 		float3 treeSnowNormal = snowNormal;
+#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+		snowNormal = normalize(treeSnowCoverageNormal + float3(0, 0, 0.5));
+#			endif
 		if (SharedData::snowCoverSettings.AffectTreeTint && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoFoliageTint))
 			SnowCover::ApplyFoliageColor(material.BaseColor, SnowCover::GetEnvironmentalMultiplier(adjustedWorldPos));
 #		elif defined(DO_ALPHA_TEST)
@@ -2868,7 +2930,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirSoftShadow = 1.0;
 	float dirVSMDetailedShadow = 1.0;
 
-#	if defined(VOLUMETRIC_SHADOWS) && !(defined(DEFERRED) && defined(SKYLIGHTING_SHADOW_VIS) && !defined(TRUE_PBR) && !defined(CS_SKIN_SHADING) && !defined(CS_HAIR_SHADING))
+#	if defined(VOLUMETRIC_SHADOWS) && !(defined(DEFERRED) && defined(SKYLIGHTING_SHADOW_VIS) && !defined(TRUE_PBR) && !defined(CS_SKIN_SHADING) && !defined(CS_HAIR_SHADING) && !defined(EYE))
 #		if defined(DEFERRED)
 	if (!UseSkylightingShadowVisibility() && inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
 #		else
@@ -2891,7 +2953,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	else {
 		dirDetailedShadow = dirVSMDetailedShadow;
 	}
+#	elif defined(EYE) && defined(VOLUMETRIC_SHADOWS)
+	dirDetailedShadow = min(dirDetailedShadow, dirVSMDetailedShadow);
+	dirSoftShadow = min(dirSoftShadow, dirDetailedShadow);
 #	endif
+	const float dirMapShadow = dirDetailedShadow;
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
 	if (!SharedData::InInterior) {
@@ -2905,10 +2971,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 		{
 			float2 screenSpaceShadows = ScreenSpaceShadows::GetScreenSpaceShadows(input.Position.xyz, screenUV, screenNoise);
-#		if defined(SKINNED) || defined(SKIN) || defined(HAIR)
-			screenSpaceShadows.x = lerp(1.0, screenSpaceShadows.x, saturate(4.0 * dirLightAngle));
+			float contactLightAngle = dirLightAngle;
+			float contactStrength = 1.0;
+#		if defined(CS_SKIN_SHADING)
+			if (skinEnabled) {
+				contactLightAngle = dot(skinShadowNormal, DirLightDirection.xyz);
+				contactStrength = skinData.shadowParams.w;
+			}
 #		endif
-			if (dirLightAngle >= 0.0)
+#		if defined(SKINNED) || defined(SKIN) || defined(HAIR)
+			screenSpaceShadows.x = lerp(1.0, screenSpaceShadows.x, saturate(4.0 * contactLightAngle) * contactStrength);
+#		endif
+			if (contactLightAngle >= 0.0)
 				dirDetailedShadow *= screenSpaceShadows.x;
 			dirTransmissionContactShadow = dirLightAngle >= 0.0 ? screenSpaceShadows.x : screenSpaceShadows.y;
 		}
@@ -2953,6 +3027,21 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
+#	if defined(CS_SKIN_SHADING)
+	[branch] if (skinEnabled && inWorld && !inReflection && skinData.shadowParams.x > 0.0 && dirDetailedShadow > 0.0 && dot(skinShadowNormal, DirLightDirection.xyz) > 0.0)
+	{
+		float4 skinShadowParams = skinData.shadowParams;
+		skinShadowParams.x *= 1.0 - smoothstep(512.0, 1024.0, viewPosition.z);
+#		if defined(MODELSPACENORMALS) && !defined(SKINNED)
+		const float3x3 skinShadowDecode = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+#		else
+		const float3x3 skinShadowDecode = tbn;
+#		endif
+		[branch] if (skinShadowParams.x > 0.0)
+			dirDetailedShadow *= Skin::NormalMapShadow(TexNormalSampler, SampNormalSampler, uv, skinShadowDecode, skinShadowFrame, DirLightDirection.xyz, skinWorldPerUV, skinUVFootprint, skinShadowParams);
+	}
+#	endif
+
 #	if defined(EMAT_NMS)
 	[branch] if (nmsStrength > 0.0 && dirLightAngle > 0.0 && dirDetailedShadow > 0.0)
 	{
@@ -2974,14 +3063,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 	if (UseSkylightingShadowVisibility())
-		dirSoftShadow = skylightingShadowVisibility;
+		dirSoftShadow = min(skylightingShadowVisibility, dirMapShadow);
 #	endif
 
 #	if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
 	{
-		dirDetailedShadow = PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness);
-		dirSoftShadow = PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness);
+		float foliageLeakCap = 1.0;
+#		if defined(SKYLIGHTING_SHADOW_VIS)
+		foliageLeakCap = skylightingShadowVisibility;
+#		endif
+		dirDetailedShadow = min(PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness), max(dirDetailedShadow, foliageLeakCap));
+		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
 	}
 #	endif
 
@@ -3406,25 +3499,31 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	bool forwardSSGIAmbient = false;
+#	if !defined(DEFERRED)
+	[branch] if (IsEyeMaterial() && SharedData::ssgiSettings.ReplaceAmbient != 0 && inWorld && !inReflection)
+	{
+		uint forwardSSGIWidth, forwardSSGIHeight;
+		ForwardSSGITexture.GetDimensions(forwardSSGIWidth, forwardSSGIHeight);
+		forwardSSGIAmbient = forwardSSGIWidth > 0;
+	}
+#	endif
+
 	float characterLightFill = 0;
 #	if !defined(LANDSCAPE)
-	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) && (CharacterLightParams.x + CharacterLightParams.y) > 0) {
-		characterLightFill = 0.5 * saturate(dot(viewDirection, worldNormal.xyz));
-#		if defined(DEFERRED)
-		if (SharedData::ssgiSettings.ReplaceAmbient == 0 || inReflection)
-#		endif
-		{
-			float3 charLightAmbient = directionalAmbientColor;
-#		if defined(SKYLIGHTING)
-			charLightAmbient *= skylightingDiffuse;
-#		endif
-			diffuseColor += charLightAmbient * characterLightFill;
-		}
+	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) && (CharacterLightParams.x + CharacterLightParams.y) > 0 && CharacterLightParams.z > 0) {
+		float secondaryWeight = saturate(CharacterLightParams.y / max(CharacterLightParams.x, EPSILON_DIVISION));
+		float groundFacing = saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
+		characterLightFill = 0.5 * min(CharacterLightParams.z, 3.0) * (saturate(dot(viewDirection, worldNormal.xyz)) + secondaryWeight * groundFacing);
+		directionalAmbientColor *= 1.0 + characterLightFill;
 	}
 #	endif
 
 #	if defined(DEFERRED)
 	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection)
+		directionalAmbientColor = 0;
+#	else
+	if (forwardSSGIAmbient)
 		directionalAmbientColor = 0;
 #	endif
 
@@ -3617,6 +3716,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #	if !defined(DEFERRED)
 	color.xyz = ColorManagement::SceneToLinear(color.xyz);
+	[branch] if (forwardSSGIAmbient)
+	{
+		const float4 forwardSSGI = ForwardSSGITexture.Load(int3(input.Position.xy, 0));
+		const float forwardSSGIAo = saturate(forwardSSGI.w);
+		const float3 forwardLinAlbedo = ColorManagement::SceneToLinear(outputAlbedo / Color::PBRLightingScale);
+		float3 forwardIL = max(0, Color::YCoCgToRGB(forwardSSGI.xyz));
+		forwardIL = max(lerp(Color::RGBToLuminance(forwardIL), forwardIL, SharedData::ssgiSettings.ILSaturation), 0.0);
+		forwardIL *= (1.0 + clamp(characterLightFill, 0.0, 8.0)) * PreExposure::InverseScale;
+		color.xyz = (color.xyz + forwardIL * forwardLinAlbedo) * sqrt(MultiBounceAO(forwardLinAlbedo, forwardSSGIAo));
+		indirectLobeWeights.specular *= SpecularAOLagarde(saturate(dot(worldNormal.xyz, viewDirection)), forwardSSGIAo, material.Roughness);
+	}
 	color.xyz += specularColor;
 	float3 specularNormal = worldNormal;
 #		if defined(TRUE_PBR)

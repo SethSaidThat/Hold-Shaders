@@ -196,6 +196,8 @@ namespace SIE
 		int64_t GetEnqueuedQpc() const { return enqueuedQpc; }
 		/** @brief Whether this task was requested only to populate the startup cache. */
 		bool IsPrecompile() const { return precompile; }
+		/** @brief The shader type this task compiles. */
+		RE::BSShader::Type GetShaderType() const { return shader.shaderType.get(); }
 		/** @brief Keeps a queued startup task when rendering requests the same permutation. */
 		void RequireForRendering() { precompile = false; }
 
@@ -243,6 +245,8 @@ namespace SIE
 	 */
 	constexpr int kHeavyPriorityThreshold = 500;
 
+	class ShaderCache;
+
 	class CompilationSet
 	{
 		friend class ShaderCache;
@@ -266,7 +270,7 @@ namespace SIE
 		 *  task, or -- only once the matrix is empty -- a queued aux closure) are both
 		 *  available, or the stop token is signalled. The matrix always wins admission
 		 *  over aux when both are ready, preserving LPT priority ordering. */
-		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(std::stop_token stoken);
+		std::optional<std::variant<ShaderCompilationTask, std::function<void()>>> TryTakeNext(ShaderCache& shaderCache, std::stop_token stoken);
 		/** @brief Enqueues a task for compilation. */
 		void Add(const ShaderCompilationTask& task);
 		/** @brief Marks a task as finished and records its timing metrics. */
@@ -281,6 +285,8 @@ namespace SIE
 		void EnqueueAux(std::function<void()> work);
 		/** @brief Resets all task queues and counters for a fresh compilation pass. */
 		void Clear();
+		/** @brief Drops queued and finished tasks of one shader type, keeping every other type's work and counters. */
+		void ClearType(RE::BSShader::Type a_type);
 		/** @brief Formats a millisecond duration into a human-readable time string. */
 		static std::string GetHumanTime(double a_totalMs);
 		/** @brief Estimates remaining compilation time based on completed task throughput. */

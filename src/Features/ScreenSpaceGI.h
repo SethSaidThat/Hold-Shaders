@@ -98,6 +98,7 @@ public:
 		bool EnableSH = true;
 		// performance/quality
 		uint NumSteps = 8u;
+		uint SliceCount = 1u;
 		bool HalfRes = true;
 		bool QuarterRes = false;
 		// visual
@@ -105,6 +106,7 @@ public:
 		// mix
 		float AOPower = 1.0f;
 		float GIStrength = 1.0f;
+		float ILSaturation = 1.0f;
 		bool EnableMultiBounce = false;
 		bool UseDynamicCubemapsAsFallback = true;
 		float DiffuseCubemapMult = 1.0f;

@@ -1,7 +1,7 @@
 {
   "_metadata": {
-    "version": "0.1.0",
-    "description": "Look B (picked by Seth 23 Nov 2026): exposure -0.5 EV, highlights down 8%, chroma +10%, vibrance +5%, contrast +6%, a touch warmer (6300 K)."
+    "version": "0.1.2",
+    "description": "Look B 0.1.1 (27 Nov 2026): shade lifted. Exposure -0.5 EV and highlights down 8% kept for sunlit areas; shadows gain 1.8 so shaded walls and faces are not crushed; contrast back to 1.0; chroma +10%, vibrance +5%, 6300 K."
   },
   "Color Grading and Tone Mapping": {
     "enabled": true,
@@ -10,6 +10,12 @@
         0.7071,
         63.0,
         0.0,
+        0.0
+      ],
+      "shadowsGain": [
+        1.8,
+        1.8,
+        1.8,
         0.0
       ],
       "highlightsGain": [
@@ -25,9 +31,9 @@
         0.0
       ],
       "contrast": [
-        1.06,
-        1.06,
-        1.06,
+        1.0,
+        1.0,
+        1.0,
         0.0
       ]
     }

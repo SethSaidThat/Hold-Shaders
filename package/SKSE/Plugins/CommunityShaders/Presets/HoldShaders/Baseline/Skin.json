@@ -1,0 +1,9 @@
+{
+  "_metadata": {
+    "version": "0.1.4",
+    "description": "Hold Shaders look 0.1.4 (1 Dec 2026): Advanced Skin fuzz roughness back to the reference 0.35. Bottled Shaders fixed the sheen to use roughness to the -2nd power (it was -4th, which is why 0.1.3 used 0.59 to get the reference sheen of 0.35 and avoid a thin white rim on face and body outlines). With the fix, 0.35 is that same sheen."
+  },
+  "DefaultProfile": {
+    "FuzzRoughness": 0.35
+  }
+}
