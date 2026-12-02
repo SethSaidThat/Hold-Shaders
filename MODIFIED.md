@@ -60,3 +60,7 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   classified by its location type (then parent locations, then its name); a building's fog starts at 100000 units with its
   strength capped at 0 and stops coming from its lighting template. In memory only: no plugin or save changes. It replaces
   Modhold Core's Interior Fog Off patch plugins.
+- 2.0.0-hold.11 (2 Dec 2026, Modder 2's review of hold.10, which was never published): the interior fog rule matches short
+  words whole ("Inn" but not "Inner Sanctum"), uses the same word lists as Modhold Core's patch, logs its totals per rule,
+  logs the fog values of the first three changed buildings the player enters (runtime proof), and can be switched off in
+  SKSE/Plugins/CommunityShaders/HoldShaders.ini ([Interior Fog] bFogOffInBuildings, default 1).
