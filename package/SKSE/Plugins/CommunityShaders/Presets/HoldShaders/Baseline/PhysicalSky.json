@@ -1,0 +1,7 @@
+{
+  "_metadata": {
+    "version": "0.1.5",
+    "description": "Hold Shaders look 0.1.5: Physical Sky starts off. In storm weathers its atmosphere washed the whole world out to white outdoors (Seth, 2 Dec 2026: turn it off). The game's own sky and weather are used; it can be switched back on in the menu."
+  },
+  "enabled": false
+}

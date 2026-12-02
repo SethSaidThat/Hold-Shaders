@@ -52,3 +52,6 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   test also requires that the map menu is closed). From the map camera every map surface sits above the snow line, so Snow
   Cover painted the map white; the node-name blacklist ("MAPHOLD sheet" / "MAPHOLD table") did not hold in every setup
   (a Skyrim 1.7.104 player's MAPHOLD map stayed white with only pale relief showing).
+- 2.0.0-hold.9 (2 Dec 2026): the Hold Shaders preset pack (look 0.1.5) starts Physical Sky off (Baseline/PhysicalSky.json,
+  "enabled": false). In storm weathers its atmosphere washed the whole world out to white outdoors; with it off the game's own
+  sky and weather draw. A player who switched Physical Sky on and saved keeps it on.

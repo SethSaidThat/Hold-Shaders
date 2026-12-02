@@ -1,6 +1,6 @@
 {
   "name": "Hold Shaders",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "author": "SethSaidThat",
   "type": "Baseline",
   "csVersion": "2.0.0",
@@ -10,6 +10,7 @@
     "ScreenSpaceGI",
     "CapsuleShadows",
     "Skylighting",
-    "Skin"
+    "Skin",
+    "PhysicalSky"
   ]
 }
