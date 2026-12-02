@@ -48,3 +48,7 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   (UseDynamicCubemapsAsFallback off) with softer ambient occlusion (AOPower 0.6); softer character contact shadows
   (Capsule Shadows 0.35/0.35); more sky light under roofs (Skylighting MinDiffuseVisibility 0.4); Advanced Skin fuzz
   roughness 0.35 (look 0.1.4).
+- 2.0.0-hold.8 (2 Dec 2026): Snow Cover never draws on the world or local map (package/Shaders/Lighting.hlsl: the Snow Cover
+  test also requires that the map menu is closed). From the map camera every map surface sits above the snow line, so Snow
+  Cover painted the map white; the node-name blacklist ("MAPHOLD sheet" / "MAPHOLD table") did not hold in every setup
+  (a Skyrim 1.7.104 player's MAPHOLD map stayed white with only pale relief showing).

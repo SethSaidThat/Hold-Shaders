@@ -2675,7 +2675,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		material.GlintLogMicrofacetDensity = 1;  // disables glint where there shouldn't be any
 #		endif
 	// Exclusion is via NoSnow (C++ hook, animation-aware); don't also test Skinned, as static props can carry it without real skinning.
-	if (SharedData::snowCoverSettings.EnableSnowCover
+	// Never on the world or local map (Hold Shaders): the map is drawn from a camera far above Tamriel, every map surface sits above
+	// the snow line and Skylighting reads open sky there, so Snow Cover painted the map white, fully near the screen centre and half
+	// at the edges (its object fade), on any map mesh (MAPHOLD's sheet, other flat maps, the 3D map). The blacklist's node names
+	// ("MAPHOLD sheet" / "MAPHOLD table") did not hold in every setup (Sunny, 29 Nov and 2 Dec 2026), so the map is excluded here.
+	if (SharedData::snowCoverSettings.EnableSnowCover && !SharedData::InMapMenu
 #		if !defined(TREE_ANIM)
 		&& !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
 #		endif
