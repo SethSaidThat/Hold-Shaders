@@ -2,6 +2,7 @@
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
+#include "Hold/InteriorFog.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -133,6 +134,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				EngineFix::InstallOnDataLoadedFixes();
+				HoldInteriorFog::Apply();  // Hold Shaders: no fog inside buildings, caves keep theirs
 				FrameAnnotations::OnDataLoaded();
 
 				auto shaderCache = globals::shaderCache;

@@ -55,3 +55,8 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - 2.0.0-hold.9 (2 Dec 2026): the Hold Shaders preset pack (look 0.1.5) starts Physical Sky off (Baseline/PhysicalSky.json,
   "enabled": false). In storm weathers its atmosphere washed the whole world out to white outdoors; with it off the game's own
   sky and weather draw. A player who switched Physical Sky on and saved keeps it on.
+- 2.0.0-hold.10 (2 Dec 2026): no fog inside buildings, fog kept in caves, dungeons, mines, ruins and sewers (new
+  src/Hold/InteriorFog.cpp, called once at kDataLoaded from src/XSEPlugin.cpp). Every interior cell from every plugin is
+  classified by its location type (then parent locations, then its name); a building's fog starts at 100000 units with its
+  strength capped at 0 and stops coming from its lighting template. In memory only: no plugin or save changes. It replaces
+  Modhold Core's Interior Fog Off patch plugins.
