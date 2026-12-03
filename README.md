@@ -58,7 +58,7 @@ Each feature can be turned on or off in the menu.
 ## Requirements
 
 - [SKSE64](https://skse.silverlock.org/)
-- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444)
+- [Address Library for SKSE Plugins](https://modholdmods.com/m/1786)
 - [SSE Engine Fixes](https://modholdmods.com/m/826)
 
 Install only one of Hold Shaders, Bottled Shaders or Community Shaders. On Linux (Proton), Hold Shaders needs Microsoft's shader compiler (d3dcompiler_47), because Proton's own one can't build its shaders; the Modhold app (1.1.38 or newer) sets it up for Skyrim when you pick Hold Shaders.
