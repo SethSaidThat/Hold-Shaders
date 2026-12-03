@@ -1072,26 +1072,40 @@ namespace
 	}
 
 	// Where a call to a_code really lands: follows the jumps a hook writes at a function's start (E9 rel32, FF 25 [rip],
-	// 48 FF 25 [rip]), at most 6 hops, reading only what can be read.
+	// 48 FF 25 [rip]), at most 6 hops. Modder 2's MUST: the bytes can run into the next page and the [rip] slot is another
+	// address, so every read is under SEH; a fault returns the last good address. Plain C, no C++ objects in this frame.
 	const void* FollowHookJumps(const void* a_code)
 	{
-		for (int hop = 0; hop < 6 && a_code; hop++) {
-			MEMORY_BASIC_INFORMATION mbi{};
-			if (!VirtualQuery(a_code, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
-				!(mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READONLY | PAGE_READWRITE)))
-				break;
-			const auto* b = static_cast<const std::uint8_t*>(a_code);
-			if (b[0] == 0xE9) {
-				a_code = b + 5 + *reinterpret_cast<const std::int32_t*>(b + 1);
-			} else if (b[0] == 0xFF && b[1] == 0x25) {
-				a_code = *reinterpret_cast<void* const*>(b + 6 + *reinterpret_cast<const std::int32_t*>(b + 2));
-			} else if (b[0] == 0x48 && b[1] == 0xFF && b[2] == 0x25) {
-				a_code = *reinterpret_cast<void* const*>(b + 7 + *reinterpret_cast<const std::int32_t*>(b + 3));
-			} else {
-				break;
+		const void* good = a_code;
+		__try {
+			for (int hop = 0; hop < 6 && a_code; hop++) {
+				const unsigned char* b = static_cast<const unsigned char*>(a_code);
+				const void* next = nullptr;
+				if (b[0] == 0xE9) {
+					next = b + 5 + *reinterpret_cast<const int*>(b + 1);
+				} else if (b[0] == 0xFF && b[1] == 0x25) {
+					next = *reinterpret_cast<void* const*>(b + 6 + *reinterpret_cast<const int*>(b + 2));
+				} else if (b[0] == 0x48 && b[1] == 0xFF && b[2] == 0x25) {
+					next = *reinterpret_cast<void* const*>(b + 7 + *reinterpret_cast<const int*>(b + 3));
+				} else {
+					break;
+				}
+				a_code = next;
+				good = next;
 			}
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return good;
 		}
-		return a_code;
+		return good;
+	}
+
+	// Modder 2's SHOULD: only go above overlay UIs that draw onto the back buffer in their own Present hook. Never above a
+	// d3d11/dxgi/d3d12/dinput8 proxy (ENB, ReShade...), which wraps the swap chain itself.
+	bool IsOverlayUIModule(const std::string& a_name)
+	{
+		std::string n = a_name;
+		std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return n == "magelight.dll" || n == "prismaui.dll" || n == "gameoverlayrenderer64.dll";
 	}
 
 	std::string ModuleName(HMODULE a_module)
@@ -1266,9 +1280,13 @@ HRESULT HDRDisplay::RunPresentChainWithHDR(
 
 void HDRDisplay::EnsureComposeBeforeOverlays()
 {
+	auto* swapChain = globals::d3d::swapChain;
+	if (composeTopInstalled && swapChain && !composeTopNewChainLogged && *reinterpret_cast<void**>(swapChain) != composeTopVTable) {
+		composeTopNewChainLogged = true;      // Modder 2's SHOULD: once a session only; a new swap chain is not hooked again
+		logger::warn("[HDR] the swap chain changed after the compose hook went on; overlay menus may vanish again with HDR on until the game restarts");
+	}
 	if (composeTopFailed || composeTopInstalled || !loaded || !settings.enableHDR || !UsesDeferredPresentComposite())
 		return;
-	auto* swapChain = globals::d3d::swapChain;
 	if (!swapChain)
 		return;
 
@@ -1280,15 +1298,25 @@ void HDRDisplay::EnsureComposeBeforeOverlays()
 	if (!first || first == ours || first == dxgi)
 		return;      // our own hook runs first (or nothing else is hooked): ApplyHDR already comes before every overlay
 
+	const std::string firstName = ModuleName(first);
+	if (!IsOverlayUIModule(firstName)) {
+		if (!composeTopSkipLogged) {
+			composeTopSkipLogged = true;
+			logger::info("[HDR] {}'s Present hook runs before ours; it is not a known overlay UI, so it is left as it is", firstName);
+		}
+		return;
+	}
+
 	stl::detour_vfunc<8, SwapChainPresentComposeTop>(swapChain);
 	if (!SwapChainPresentComposeTop::func.address()) {
 		composeTopFailed = true;
-		logger::warn("[HDR] could not put the compose hook above {}'s Present hook; its menus may not show with HDR on", ModuleName(first));
+		logger::warn("[HDR] could not put the compose hook above {}'s Present hook; its menus may not show with HDR on", firstName);
 		return;
 	}
 	composeTopInstalled = true;
+	composeTopVTable = *reinterpret_cast<void**>(swapChain);
 	logger::info("[HDR] {}'s Present hook runs before ours; HDR now composes first, so its menus draw on the finished frame",
-		ModuleName(first));
+		firstName);
 }
 
 void HDRDisplay::ComposeBeforeOverlays()

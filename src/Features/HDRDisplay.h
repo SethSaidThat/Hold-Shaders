@@ -273,6 +273,9 @@ private:
 	bool composedEarly = false;       // hold.13: this frame's HDR composite already ran in the top detour
 	bool composeTopInstalled = false; // hold.13: the top detour is on (once a session: it has ONE trampoline, a second would loop)
 	bool composeTopFailed = false;    // hold.13: a top detour failed; never try again this session
+	bool composeTopSkipLogged = false;      // hold.13: a non-overlay module above ours was logged once
+	bool composeTopNewChainLogged = false;  // hold.13: a swap chain change after the install was logged once
+	void* composeTopVTable = nullptr;       // hold.13: the swap chain vtable the top detour was put on for
 	struct PatchedBlendState
 	{
 		winrt::com_ptr<ID3D11BlendState> original;
