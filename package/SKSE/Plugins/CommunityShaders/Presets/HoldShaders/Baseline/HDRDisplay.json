@@ -1,0 +1,8 @@
+{
+  "_metadata": {
+    "version": "0.1.6",
+    "description": "Hold Shaders look 0.1.6 (3 Dec 2026): HDR output stays off until the player turns it on. Without this, the first launch on a Windows HDR display switched HDR on by itself, and with HDR on the Magelight and Prisma UI menus did not show (Modhold app report 349). Turning HDR on in the menu still works."
+  },
+  "enableHDR": false,
+  "hdrAutoDetected": true
+}
