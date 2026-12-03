@@ -164,6 +164,17 @@ public:
 		UINT flags,
 		const std::function<HRESULT(IDXGISwapChain*, UINT, UINT)>& presentChain);
 
+	/**
+	 * @brief hold.13 (report 349): a Present hook installed by another plugin AFTER ours (Magelight UI, Prisma UI and other
+	 * web-page or overlay UIs) runs BEFORE ours and draws straight onto the back buffer, which ApplyHDR then overwrites, so
+	 * those menus vanish with HDR on. Called once a frame before the interface draws (outside any Present call): when HDR is
+	 * on and another module's hook sits above ours, one extra Present detour of ours is put on top of the chain, which
+	 * composes the HDR frame first, so the overlays draw onto the finished HDR10 buffer and our usual hook only presents.
+	 */
+	void EnsureComposeBeforeOverlays();
+	/** @brief The top detour's work: ImGui, the UI buffer and ApplyHDR into the back buffer, before the overlays draw. */
+	void ComposeBeforeOverlays();
+
 	/** @brief Returns true while the Present bottom hook is suppressed during deferred compositing. */
 	bool IsPresentSuppressed() const { return presentSuppressed; }
 	/**
@@ -259,6 +270,9 @@ private:
 	bool showHDRWarningPopup = false;
 	bool pendingHDREnable = false;
 	bool presentSuppressed = false;
+	bool composedEarly = false;       // hold.13: this frame's HDR composite already ran in the top detour
+	bool composeTopInstalled = false; // hold.13: the top detour is on (once a session: it has ONE trampoline, a second would loop)
+	bool composeTopFailed = false;    // hold.13: a top detour failed; never try again this session
 	struct PatchedBlendState
 	{
 		winrt::com_ptr<ID3D11BlendState> original;
