@@ -241,6 +241,7 @@ namespace
 		static void thunk(int64_t a1)
 		{
 			globals::features::screenshotFeature.SnapshotCleanScene();
+			globals::features::hdrDisplay.EnsureComposeBeforeOverlays();      // hold.13 (report 349)
 			globals::features::hdrDisplay.SetUIBuffer();
 			globals::features::cameraFX.DrawBeforeInterface();
 			func(a1);
@@ -1050,6 +1051,61 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// hold.13 (report 349): our extra Present detour on top of another plugin's (see EnsureComposeBeforeOverlays).
+	struct SwapChainPresentComposeTop
+	{
+		static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
+		{
+			globals::features::hdrDisplay.ComposeBeforeOverlays();
+			return func(This, SyncInterval, Flags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	HMODULE ModuleOfAddress(const void* a_address)
+	{
+		HMODULE module = nullptr;
+		if (!a_address || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+							  reinterpret_cast<LPCWSTR>(a_address), &module))
+			return nullptr;
+		return module;
+	}
+
+	// Where a call to a_code really lands: follows the jumps a hook writes at a function's start (E9 rel32, FF 25 [rip],
+	// 48 FF 25 [rip]), at most 6 hops, reading only what can be read.
+	const void* FollowHookJumps(const void* a_code)
+	{
+		for (int hop = 0; hop < 6 && a_code; hop++) {
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (!VirtualQuery(a_code, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+				!(mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_READONLY | PAGE_READWRITE)))
+				break;
+			const auto* b = static_cast<const std::uint8_t*>(a_code);
+			if (b[0] == 0xE9) {
+				a_code = b + 5 + *reinterpret_cast<const std::int32_t*>(b + 1);
+			} else if (b[0] == 0xFF && b[1] == 0x25) {
+				a_code = *reinterpret_cast<void* const*>(b + 6 + *reinterpret_cast<const std::int32_t*>(b + 2));
+			} else if (b[0] == 0x48 && b[1] == 0xFF && b[2] == 0x25) {
+				a_code = *reinterpret_cast<void* const*>(b + 7 + *reinterpret_cast<const std::int32_t*>(b + 3));
+			} else {
+				break;
+			}
+		}
+		return a_code;
+	}
+
+	std::string ModuleName(HMODULE a_module)
+	{
+		wchar_t path[MAX_PATH]{};
+		if (!a_module || !GetModuleFileNameW(a_module, path, MAX_PATH))
+			return "an unknown module";
+		const wchar_t* name = wcsrchr(path, L'\\');
+		name = name ? name + 1 : path;
+		char utf8[MAX_PATH * 3]{};
+		WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
+		return utf8;
+	}
+
 	// Vtable slot 35 — patches alpha blend to [One, InvSrcAlpha, Add] when UI is composited from a
 	// separate buffer. Mods using [InvSrcAlpha, Zero] (e.g. IED) write alpha*(1-alpha) instead
 	// of alpha, causing ~94% scene bleed through opaque windows in the HDROutputCS composite.
@@ -1208,6 +1264,54 @@ HRESULT HDRDisplay::RunPresentChainWithHDR(
 	return presentChain(swapChain, syncInterval, flags);
 }
 
+void HDRDisplay::EnsureComposeBeforeOverlays()
+{
+	if (composeTopFailed || composeTopInstalled || !loaded || !settings.enableHDR || !UsesDeferredPresentComposite())
+		return;
+	auto* swapChain = globals::d3d::swapChain;
+	if (!swapChain)
+		return;
+
+	// The first thing a Present call runs: the vtable slot, then any hook jumps written at that function's start.
+	const auto* slot = reinterpret_cast<const void*>((*reinterpret_cast<std::uintptr_t**>(swapChain))[8]);
+	const HMODULE ours = ModuleOfAddress(reinterpret_cast<const void*>(&SwapChainPresentComposeTop::thunk));
+	const HMODULE first = ModuleOfAddress(FollowHookJumps(slot));
+	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+	if (!first || first == ours || first == dxgi)
+		return;      // our own hook runs first (or nothing else is hooked): ApplyHDR already comes before every overlay
+
+	stl::detour_vfunc<8, SwapChainPresentComposeTop>(swapChain);
+	if (!SwapChainPresentComposeTop::func.address()) {
+		composeTopFailed = true;
+		logger::warn("[HDR] could not put the compose hook above {}'s Present hook; its menus may not show with HDR on", ModuleName(first));
+		return;
+	}
+	composeTopInstalled = true;
+	logger::info("[HDR] {}'s Present hook runs before ours; HDR now composes first, so its menus draw on the finished frame",
+		ModuleName(first));
+}
+
+void HDRDisplay::ComposeBeforeOverlays()
+{
+	composedEarly = false;
+	const bool hdrReady = loaded && hdrDataCB && outputTexture && settings.enableHDR;
+	if (!hdrReady || !UsesDeferredPresentComposite())
+		return;      // HDR off, or the frame-generation path: our usual hook does everything, as before
+
+	D3D11_VIEWPORT savedViewport{};
+	UINT viewportCount = 1;
+	globals::d3d::context->RSGetViewports(&viewportCount, &savedViewport);
+	DrawImGuiForPresent(false, true);
+	globals::menu->DrawOverlay();
+	globals::d3d::context->RSSetViewports(1, &savedViewport);
+
+	SyncFramebufferUIRedirect();
+	ID3D11RenderTargetView* nullRTV = nullptr;
+	globals::d3d::context->OMSetRenderTargets(1, &nullRTV, nullptr);
+	ApplyHDR();
+	composedEarly = true;
+}
+
 HRESULT HDRDisplay::HandleSwapChainPresent(
 	IDXGISwapChain* swapChain,
 	UINT syncInterval,
@@ -1216,6 +1320,17 @@ HRESULT HDRDisplay::HandleSwapChainPresent(
 {
 	const bool frameGenActive = globals::features::upscaling.d3d12SwapChainActive;
 	const bool hdrReady = loaded && hdrDataCB && outputTexture && settings.enableHDR;
+
+	// hold.13: the top detour already drew ImGui and ran ApplyHDR, and the overlays above us drew onto that frame:
+	// only present it now (the bottom hook is not suppressed), then reset the UI buffer as the deferred path does.
+	if (composedEarly) {
+		composedEarly = false;
+		const HRESULT early = presentChain(swapChain, syncInterval, flags);
+		ClearUIBuffer();
+		if (loaded && settings.enableHDR && hdrDataCB && !hdrTexture)
+			CreateHDRTextures();
+		return early;
+	}
 
 	D3D11_VIEWPORT savedViewport{};
 	UINT viewportCount = 1;
