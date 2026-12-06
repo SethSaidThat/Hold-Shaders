@@ -682,6 +682,7 @@ private:
 	bool postProcessingFallback = false;
 	inline static SharedDataCB sharedData{};
 	uint historyResetFrame = UINT_MAX;
+	bool wasMainOrLoadingMenuOpen = false;  // last frame's menu state, for the reset after a load (State::Reset)
 	winrt::com_ptr<ID3DUserDefinedAnnotation> pPerf;
 	std::mutex statsMutex;
 };

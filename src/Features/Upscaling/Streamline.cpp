@@ -357,7 +357,13 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	auto& upscaling = globals::features::upscaling;
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
-	slConstants.reset = globals::state->ShouldResetHistory() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	// Menus and load screens produce no fresh motion vectors or depth: DLSS drops its history there, as the
+	// FSR path already does (RuntimeUpscaler). The first frame after a load is covered by State::Reset, which
+	// requests a history reset when the main or loading menu closes. Without both, after a long load DLSS
+	// reprojected the pre-load frames along stale motion vectors and smeared statics and terrain into
+	// streaks (Modhold report 430, card F1700).
+	const bool resetHistory = globals::state->IsMainOrLoadingMenuOpen() || globals::state->ShouldResetHistory();
+	slConstants.reset = resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { 1.0f, 1.0f };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;

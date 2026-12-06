@@ -417,6 +417,14 @@ void State::Reset()
 		isStatsMenuOpen = false;
 	}
 
+	// The first frame after a load or the main menu shows a different place than the frames before it.
+	// Every temporal effect (DLSS, FSR, SSGI, SSR, lens/DoF history) must start over there, or it
+	// reprojects the old frames along motion vectors that no longer match (Modhold report 430).
+	const bool mainOrLoadingMenuOpen = IsMainOrLoadingMenuOpen();
+	if (wasMainOrLoadingMenuOpen && !mainOrLoadingMenuOpen)
+		RequestHistoryReset();
+	wasMainOrLoadingMenuOpen = mainOrLoadingMenuOpen;
+
 	lastModifiedPixelDescriptor = 0;
 	lastModifiedVertexDescriptor = 0;
 	lastPixelDescriptor = 0;
