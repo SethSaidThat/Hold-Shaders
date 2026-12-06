@@ -3622,7 +3622,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	color.xyz += indirectLobeWeights.diffuse * directionalAmbientColor;
+#	if !defined(EYE)  // Hold: soft-lighting transmission washed the pupil out at a distance (F1565)
 	color.xyz += transmissionColor;
+#	endif
 
 #	if defined(TRUE_PBR)
 	float3 transmittedAmbientColor = 0.0f;
@@ -3731,6 +3733,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		color.xyz = (color.xyz + forwardIL * forwardLinAlbedo) * sqrt(MultiBounceAO(forwardLinAlbedo, forwardSSGIAo));
 		indirectLobeWeights.specular *= SpecularAOLagarde(saturate(dot(worldNormal.xyz, viewDirection)), forwardSSGIAo, material.Roughness);
 	}
+#		if defined(EYE)  // Hold: eye shine covered the pupil at a distance (F1565)
+	specularColor = 0;
+	indirectLobeWeights.specular = 0;
+#		endif
 	color.xyz += specularColor;
 	float3 specularNormal = worldNormal;
 #		if defined(TRUE_PBR)
