@@ -2,7 +2,7 @@
     "AffectGrassTint": 1,
     "AffectTreeTint": 1,
     "AltSpec": 0.019999999552965164,
-    "AltTexture": "textures/pbr/landscape/snow02",
+    "AltTexture": "textures/landscape/snow02",
     "AltTint": [
         1.0,
         1.0,
@@ -14,7 +14,7 @@
     "FoliageHeightOffset": -4000.0,
     "LogMicrofacetDensity": 4.627999782562256,
     "MainSpec": 0.019999999552965164,
-    "MainTexture": "textures/pbr/landscape/snow01",
+    "MainTexture": "textures/landscape/snow01",
     "MainTint": [
         1.0,
         1.0,
