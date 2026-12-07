@@ -1,5 +1,6 @@
 #include "ActorUtils.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace Util
@@ -87,30 +88,64 @@ namespace Util
 		}
 	}
 
-	RE::BSVisit::BSVisitControl TraverseCollision(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func)
+	namespace
 	{
-		if (!a_root)
-			return RE::BSVisit::BSVisitControl::kContinue;
+		RE::BSVisit::BSVisitControl TraverseCollisionUnguarded(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func);
 
-		const RE::NiPointer<RE::NiAVObject> keepAlive{ a_root };
-		if (auto* collision = static_cast<RE::bhkNiCollisionObject*>(a_root->collisionObject.get())) {
-			if (a_func(collision) == RE::BSVisit::BSVisitControl::kStop)
-				return RE::BSVisit::BSVisitControl::kStop;
-		}
-
-		auto result = RE::BSVisit::BSVisitControl::kContinue;
-		if (auto* node = a_root->AsNode()) {
-			auto& children = node->GetChildren();
-			for (std::uint16_t index = 0; index < children.capacity(); ++index) {
-				// Guards capacity set with no storage; not a substitute for the main-thread contract.
-				if (!children.begin())
-					break;
-				const RE::NiPointer<RE::NiAVObject> child = children[index];
-				result = TraverseCollision(child.get(), a_func);
-				if (result == RE::BSVisit::BSVisitControl::kStop)
-					break;
+		// No engine lock covers scene-graph changes: an actor's weapon, armour or physics nodes can be swapped while we
+		// walk, and a collision object can be freed between reading it and using it (Modhold report 435: GetShapeBound
+		// read a freed bhkNiCollisionObject while grass collision walked a female NPC drawing a scimitar). The references
+		// held during the walk narrow that window; this guard closes what is left: an access violation inside the walk
+		// drops that actor's collision for this frame instead of ending the game. Plain C, no C++ objects in this frame.
+		bool TraverseCollisionGuarded(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>* a_func, RE::BSVisit::BSVisitControl* a_result)
+		{
+			__try {
+				*a_result = TraverseCollisionUnguarded(a_root, *a_func);
+				return true;
+			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+				return false;
 			}
 		}
-		return result;
+
+		RE::BSVisit::BSVisitControl TraverseCollisionUnguarded(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func)
+		{
+			if (!a_root)
+				return RE::BSVisit::BSVisitControl::kContinue;
+
+			const RE::NiPointer<RE::NiAVObject> keepAlive{ a_root };
+			// Hold the collision object too, not only its node: a node kept alive can still drop its collision object.
+			const RE::NiPointer<RE::NiCollisionObject> collisionRef{ a_root->collisionObject.get() };
+			if (auto* collision = static_cast<RE::bhkNiCollisionObject*>(collisionRef.get())) {
+				if (a_func(collision) == RE::BSVisit::BSVisitControl::kStop)
+					return RE::BSVisit::BSVisitControl::kStop;
+			}
+
+			auto result = RE::BSVisit::BSVisitControl::kContinue;
+			if (auto* node = a_root->AsNode()) {
+				auto& children = node->GetChildren();
+				for (std::uint16_t index = 0; index < children.capacity(); ++index) {
+					// Guards capacity set with no storage; the guard above covers the rest of the race.
+					if (!children.begin())
+						break;
+					const RE::NiPointer<RE::NiAVObject> child = children[index];
+					result = TraverseCollisionUnguarded(child.get(), a_func);
+					if (result == RE::BSVisit::BSVisitControl::kStop)
+						break;
+				}
+			}
+			return result;
+		}
+	}
+
+	RE::BSVisit::BSVisitControl TraverseCollision(RE::NiAVObject* a_root, const std::function<RE::BSVisit::BSVisitControl(RE::bhkNiCollisionObject*)>& a_func)
+	{
+		auto result = RE::BSVisit::BSVisitControl::kContinue;
+		if (TraverseCollisionGuarded(a_root, &a_func, &result))
+			return result;
+		static std::atomic<std::uint32_t> faults{ 0 };
+		const auto count = ++faults;
+		if (count <= 5 || count % 1000 == 0)
+			logger::warn("[ActorUtils] A collision object was freed during a collision walk; skipped that actor this frame ({} so far)", count);
+		return RE::BSVisit::BSVisitControl::kStop;
 	}
 }
