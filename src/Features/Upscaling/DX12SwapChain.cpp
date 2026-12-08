@@ -515,15 +515,19 @@ HRESULT STDMETHODCALLTYPE DXGISwapChainProxy::GetLastPresentCount(_Out_ UINT* pL
 
 void DX12SwapChain::SetColorSpace(bool enableHDR)
 {
-	if (!swapChain)
+	if (!swapChain) {
+		// F1544 (logging only): this return was silent.
+		logger::warn("[HDR log] DX12SwapChain::SetColorSpace({}) skipped: no D3D12 swap chain yet", enableHDR);
 		return;
+	}
 
+	// F1544 (logging only): the HRESULT of SetColorSpace1 was not looked at; it is logged now, nothing else changes.
 	if (enableHDR) {
-		swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-		logger::info("[DX12SwapChain] Set color space to HDR10 (PQ/BT.2020)");
+		const HRESULT hr = swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+		logger::info("[DX12SwapChain] Set color space to HDR10 (PQ/BT.2020), hr=0x{:08X}", static_cast<uint32_t>(hr));
 	} else {
-		swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-		logger::info("[DX12SwapChain] Set color space to SDR (sRGB)");
+		const HRESULT hr = swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+		logger::info("[DX12SwapChain] Set color space to SDR (sRGB), hr=0x{:08X}", static_cast<uint32_t>(hr));
 	}
 }
 

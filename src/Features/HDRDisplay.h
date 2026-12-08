@@ -95,6 +95,26 @@ public:
 	DXGI_FORMAT presentFormat = DXGI_FORMAT_UNKNOWN;
 	bool hdrHeldOffBySwapChain = false;
 
+	// F1544 (app reports 323, 349: no UI with HDR on). LOGGING ONLY: nothing below changes what is drawn or presented.
+	/** @brief Logs the swap chain's format, colour space support and the output's HDR state, with a reason. */
+	void LogSwapChainHDRState(const char* a_reason) const;
+	/** @brief Logs which render target the UI is drawn into, once per change. */
+	void NoteUITarget(int a_code, ID3D11RenderTargetView* a_rtv) const;
+	/** @brief Logs what ApplyHDR did this frame, once per change. */
+	void NoteApplyHDROutcome(int a_code, HRESULT a_hr, ID3D11Resource* a_target, bool a_hasUI) const;
+	/** @brief Logs the Present path (HDR pass on/off, deferred, compose-top, frame gen), once per change. */
+	void NotePresentPath(bool a_hdrReady, bool a_frameGenActive, bool a_composedEarly) const;
+	mutable uint32_t logPresentPathMask = UINT32_MAX;
+	mutable int logUITargetCode = -1;
+	mutable ID3D11RenderTargetView* logUITargetRTV = nullptr;
+	mutable int logApplyHDRCode = -1;
+	mutable HRESULT logApplyHDRResult = S_OK;
+	mutable bool logDispatchSkipped = false;
+	mutable uint32_t logChangeLines = 0;              // caps the once-per-change lines so a flapping state cannot flood the log
+	mutable int logRequestedColorSpace = -1;          // DXGI_COLOR_SPACE_TYPE last asked of SetColorSpace1, -1 = never
+	mutable HRESULT logColorSpaceResult = S_OK;
+	mutable HRESULT logHDRMetadataResult = S_OK;      // SetHDRMetaData(TYPE_NONE) result
+
 	/** @brief Redirects UI rendering to the separate UI texture for HDR compositing. */
 	void BeginUIRendering();
 	/** @brief Restores the original render target after UI rendering. */

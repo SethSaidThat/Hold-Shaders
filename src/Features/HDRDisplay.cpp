@@ -297,6 +297,184 @@ namespace
 			return desc.BufferDesc.Format;
 		return DXGI_FORMAT_UNKNOWN;
 	}
+
+	// ---- F1544 (app reports 323, 349: no UI with HDR on). LOGGING ONLY: these helpers read state and write log lines. ----
+
+	constexpr uint32_t kHDRLogChangeLineCap = 200;
+
+	// Once-per-change lines go through here, so a state that flips every frame cannot flood HoldShaders.log.
+	bool TakeHDRLogLine(uint32_t& a_count)
+	{
+		if (a_count < kHDRLogChangeLineCap) {
+			++a_count;
+			return true;
+		}
+		if (a_count == kHDRLogChangeLineCap) {
+			++a_count;
+			logger::info("[HDR log] {} change lines written; further HDR path changes are not logged this session", kHDRLogChangeLineCap);
+		}
+		return false;
+	}
+
+	uint32_t HDRLogFrame()
+	{
+		return globals::state ? static_cast<uint32_t>(globals::state->frameCount) : 0u;
+	}
+
+	const char* FormatNameForLog(DXGI_FORMAT a_format)
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_UNKNOWN:
+			return "UNKNOWN";
+		case DXGI_FORMAT_R10G10B10A2_UNORM:
+			return "R10G10B10A2_UNORM";
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+			return "R10G10B10A2_TYPELESS";
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+			return "R16G16B16A16_FLOAT";
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+			return "R16G16B16A16_TYPELESS";
+		case DXGI_FORMAT_R11G11B10_FLOAT:
+			return "R11G11B10_FLOAT";
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+			return "R8G8B8A8_UNORM";
+		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+			return "R8G8B8A8_UNORM_SRGB";
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+			return "R8G8B8A8_TYPELESS";
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+			return "B8G8R8A8_UNORM";
+		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+			return "B8G8R8A8_UNORM_SRGB";
+		case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+			return "B8G8R8A8_TYPELESS";
+		default:
+			return "other";
+		}
+	}
+
+	const char* ColorSpaceNameForLog(int a_colorSpace)
+	{
+		switch (a_colorSpace) {
+		case -1:
+			return "none asked yet";
+		case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+			return "RGB_FULL_G22_NONE_P709 (sRGB SDR)";
+		case DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709:
+			return "RGB_FULL_G10_NONE_P709 (scRGB)";
+		case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+			return "RGB_FULL_G2084_NONE_P2020 (HDR10 PQ)";
+		case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020:
+			return "RGB_FULL_G22_NONE_P2020";
+		default:
+			return "other";
+		}
+	}
+
+	std::string ResourceFormatForLog(ID3D11Resource* a_resource)
+	{
+		if (!a_resource)
+			return "none";
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		const HRESULT hr = a_resource->QueryInterface(IID_PPV_ARGS(texture.put()));
+		if (FAILED(hr) || !texture)
+			return std::format("not a 2D texture (hr=0x{:08X})", static_cast<uint32_t>(hr));
+		D3D11_TEXTURE2D_DESC desc{};
+		texture->GetDesc(&desc);
+		return std::format("{} ({}) {}x{} bind=0x{:X}", static_cast<int>(desc.Format), FormatNameForLog(desc.Format), desc.Width, desc.Height, desc.BindFlags);
+	}
+
+	std::string RTVFormatForLog(ID3D11RenderTargetView* a_rtv)
+	{
+		if (!a_rtv)
+			return "no render target view";
+		D3D11_RENDER_TARGET_VIEW_DESC viewDesc{};
+		a_rtv->GetDesc(&viewDesc);
+		winrt::com_ptr<ID3D11Resource> resource;
+		a_rtv->GetResource(resource.put());
+		return std::format("view {} ({}), texture {}", static_cast<int>(viewDesc.Format), FormatNameForLog(viewDesc.Format), ResourceFormatForLog(resource.get()));
+	}
+
+	// One swap chain: GetDesc1, CheckColorSpaceSupport for the three colour spaces HDR/SDR use, and its output's DXGI_OUTPUT_DESC1.
+	void LogOneSwapChainForHDR(IDXGISwapChain* a_chain, const char* a_label)
+	{
+		if (!a_chain) {
+			logger::info("[HDR log]   {}: none", a_label);
+			return;
+		}
+
+		winrt::com_ptr<IDXGISwapChain1> chain1;
+		HRESULT hr = a_chain->QueryInterface(IID_PPV_ARGS(chain1.put()));
+		if (SUCCEEDED(hr) && chain1) {
+			DXGI_SWAP_CHAIN_DESC1 desc1{};
+			hr = chain1->GetDesc1(&desc1);
+			if (SUCCEEDED(hr)) {
+				logger::info("[HDR log]   {}: GetDesc1 {}x{} format {} ({}), buffers {}, swap effect {}, flags 0x{:X}, alpha mode {}, scaling {}",
+					a_label, desc1.Width, desc1.Height, static_cast<int>(desc1.Format), FormatNameForLog(desc1.Format), desc1.BufferCount,
+					static_cast<int>(desc1.SwapEffect), desc1.Flags, static_cast<int>(desc1.AlphaMode), static_cast<int>(desc1.Scaling));
+			} else {
+				logger::warn("[HDR log]   {}: GetDesc1 failed hr=0x{:08X}", a_label, static_cast<uint32_t>(hr));
+			}
+		} else {
+			DXGI_SWAP_CHAIN_DESC desc{};
+			const HRESULT descHr = a_chain->GetDesc(&desc);
+			logger::warn("[HDR log]   {}: no IDXGISwapChain1 (hr=0x{:08X}); GetDesc hr=0x{:08X} format {} ({}) windowed={}",
+				a_label, static_cast<uint32_t>(hr), static_cast<uint32_t>(descHr), static_cast<int>(desc.BufferDesc.Format),
+				FormatNameForLog(desc.BufferDesc.Format), desc.Windowed);
+		}
+
+		winrt::com_ptr<IDXGISwapChain3> chain3;
+		hr = a_chain->QueryInterface(IID_PPV_ARGS(chain3.put()));
+		if (FAILED(hr) || !chain3) {
+			logger::warn("[HDR log]   {}: no IDXGISwapChain3 (hr=0x{:08X}), CheckColorSpaceSupport cannot run", a_label, static_cast<uint32_t>(hr));
+		} else {
+			static constexpr DXGI_COLOR_SPACE_TYPE kSpaces[] = {
+				DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+				DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+				DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+			};
+			for (const auto space : kSpaces) {
+				UINT support = 0;
+				const HRESULT checkHr = chain3->CheckColorSpaceSupport(space, &support);
+				logger::info("[HDR log]   {}: CheckColorSpaceSupport({}) hr=0x{:08X} support=0x{:X} (present={}, overlay present={})",
+					a_label, ColorSpaceNameForLog(static_cast<int>(space)), static_cast<uint32_t>(checkHr), support,
+					(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0,
+					(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_OVERLAY_PRESENT) != 0);
+			}
+		}
+
+		winrt::com_ptr<IDXGISwapChain4> chain4;
+		hr = a_chain->QueryInterface(IID_PPV_ARGS(chain4.put()));
+		logger::info("[HDR log]   {}: IDXGISwapChain4 (SetColorSpace1 / SetHDRMetaData) {} (hr=0x{:08X})", a_label,
+			(SUCCEEDED(hr) && chain4) ? "available" : "NOT available", static_cast<uint32_t>(hr));
+
+		winrt::com_ptr<IDXGIOutput> output;
+		hr = a_chain->GetContainingOutput(output.put());
+		if (FAILED(hr) || !output) {
+			logger::warn("[HDR log]   {}: GetContainingOutput failed hr=0x{:08X} (frame-gen or Streamline wrappers do this)", a_label, static_cast<uint32_t>(hr));
+			return;
+		}
+		winrt::com_ptr<IDXGIOutput6> output6;
+		hr = output->QueryInterface(IID_PPV_ARGS(output6.put()));
+		if (FAILED(hr) || !output6) {
+			logger::warn("[HDR log]   {}: output has no IDXGIOutput6 (hr=0x{:08X}), no HDR metadata to read", a_label, static_cast<uint32_t>(hr));
+			return;
+		}
+		DXGI_OUTPUT_DESC1 out{};
+		hr = output6->GetDesc1(&out);
+		if (FAILED(hr)) {
+			logger::warn("[HDR log]   {}: IDXGIOutput6::GetDesc1 failed hr=0x{:08X}", a_label, static_cast<uint32_t>(hr));
+			return;
+		}
+		char deviceName[64]{};
+		WideCharToMultiByte(CP_UTF8, 0, out.DeviceName, -1, deviceName, static_cast<int>(sizeof(deviceName)), nullptr, nullptr);
+		logger::info("[HDR log]   {}: output {} colour space {} ({}), {} bits per colour, luminance min {:.4f} / max {:.1f} / max full frame {:.1f} nits",
+			a_label, deviceName, static_cast<int>(out.ColorSpace), ColorSpaceNameForLog(static_cast<int>(out.ColorSpace)), out.BitsPerColor,
+			out.MinLuminance, out.MaxLuminance, out.MaxFullFrameLuminance);
+		logger::info("[HDR log]   {}: output primaries R({:.4f},{:.4f}) G({:.4f},{:.4f}) B({:.4f},{:.4f}) white({:.4f},{:.4f})",
+			a_label, out.RedPrimary[0], out.RedPrimary[1], out.GreenPrimary[0], out.GreenPrimary[1], out.BluePrimary[0], out.BluePrimary[1],
+			out.WhitePoint[0], out.WhitePoint[1]);
+	}
 }
 
 bool HDRDisplay::isHDRMonitor = false;
@@ -756,9 +934,12 @@ void HDRDisplay::CreateHDRTextures()
 	// Get the actual swap chain format for output texture
 	DXGI_FORMAT swapChainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;  // HDR format
 	DXGI_SWAP_CHAIN_DESC scDesc;
-	if (SUCCEEDED(globals::d3d::swapChain->GetDesc(&scDesc))) {
+	if (const HRESULT scHr = globals::d3d::swapChain->GetDesc(&scDesc); SUCCEEDED(scHr)) {
 		swapChainFormat = scDesc.BufferDesc.Format;
 		logger::info("[HDR] Swap chain format: {} ({})", (int)swapChainFormat, GetSwapChainFormatName(swapChainFormat));
+	} else {
+		// F1544 (logging only): this failure was silent; the output texture then assumes R10G10B10A2_UNORM, as before.
+		logger::warn("[HDR log] CreateHDRTextures: swap chain GetDesc failed hr=0x{:08X}; output texture assumes R10G10B10A2_UNORM", static_cast<uint32_t>(scHr));
 	}
 
 	texDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -808,6 +989,14 @@ void HDRDisplay::CreateHDRTextures()
 	rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 	rtvDesc.Texture2D.MipSlice = 0;
 	uiTexture->CreateRTV(rtvDesc);
+
+	// F1544 (logging only): where each layer lives once HDR is on.
+	{
+		auto& fbRT = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kFRAMEBUFFER];
+		logger::info("[HDR log] HDR textures made at frame {}: scene hdrTexture {}, outputTexture {} (CopyResource'd over the whole back buffer), UI buffer {} (Scaleform menus and ImGui are redirected here, then composited by HDROutputCS), game kFRAMEBUFFER {}, kMAIN {}",
+			HDRLogFrame(), ResourceFormatForLog(hdrTexture->resource.get()), ResourceFormatForLog(outputTexture->resource.get()),
+			ResourceFormatForLog(uiTexture->resource.get()), ResourceFormatForLog(fbRT.texture), ResourceFormatForLog(main.texture));
+	}
 
 	UpgradeLDRRenderTargets();
 }
@@ -947,18 +1136,23 @@ void HDRDisplay::SetUIBuffer()
 	// fallback copy carries it to the wrapped back buffer.
 	if (globals::features::upscaling.d3d12SwapChainActive) {
 		auto& upscaling = globals::features::upscaling;
-		if (!upscaling.dx12SwapChain.swapChainBufferWrapped || !upscaling.dx12SwapChain.swapChainBufferWrapped->rtv)
+		if (!upscaling.dx12SwapChain.swapChainBufferWrapped || !upscaling.dx12SwapChain.swapChainBufferWrapped->rtv) {
+			NoteUITarget(0, fb.RTV);  // F1544 logging only
 			return;
+		}
 
 		const auto uiBufferMode = GetD3D12UIBufferMode();
 
-		if (uiBufferMode.useUIBuffer && (!upscaling.dx12SwapChain.uiBufferWrapped || !upscaling.dx12SwapChain.uiBufferWrapped->rtv))
+		if (uiBufferMode.useUIBuffer && (!upscaling.dx12SwapChain.uiBufferWrapped || !upscaling.dx12SwapChain.uiBufferWrapped->rtv)) {
+			NoteUITarget(1, fb.RTV);  // F1544 logging only
 			return;
+		}
 
 		ID3D11RenderTargetView* targetRTV = uiBufferMode.useUIBuffer ?
 		                                        upscaling.dx12SwapChain.uiBufferWrapped->rtv :
 		                                    uiBufferMode.useFallbackCopy ? fb.RTV :
 		                                                                   upscaling.dx12SwapChain.swapChainBufferWrapped->rtv;
+		NoteUITarget(uiBufferMode.useUIBuffer ? 2 : (uiBufferMode.useFallbackCopy ? 3 : 4), targetRTV);  // F1544 logging only
 
 		if (uiBufferMode.useUIBuffer) {
 			float clearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -973,15 +1167,23 @@ void HDRDisplay::SetUIBuffer()
 	}
 
 	// SDR mode: vanilla UI composites directly to kFRAMEBUFFER, no redirect needed
-	if (!settings.enableHDR)
+	if (!settings.enableHDR) {
+		NoteUITarget(5, fb.RTV);  // F1544 logging only
 		return;
+	}
 
 	// Don't redirect if the HDR compute shader isn't available - vanilla UI path works without it
-	if (!GetHDROutputCS())
+	if (!GetHDROutputCS()) {
+		NoteUITarget(6, fb.RTV);  // F1544 logging only
 		return;
+	}
 
-	if (!uiTexture || !uiTexture->rtv || !hdrDataCB || !outputTexture)
+	if (!uiTexture || !uiTexture->rtv || !hdrDataCB || !outputTexture) {
+		NoteUITarget(7, fb.RTV);  // F1544 logging only
 		return;
+	}
+
+	NoteUITarget(8, uiTexture->rtv.get());  // F1544 logging only
 
 	if (!savedFramebufferRTV) {
 		savedFramebufferRTV = fb.RTV;
@@ -1189,7 +1391,8 @@ ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* origin
 	}
 
 	winrt::com_ptr<ID3D11BlendState> patched;
-	if (FAILED(globals::d3d::device->CreateBlendState(&desc, patched.put()))) {
+	if (const HRESULT blendHr = globals::d3d::device->CreateBlendState(&desc, patched.put()); FAILED(blendHr)) {
+		logger::warn("[HDR log] UI alpha blend patch: CreateBlendState failed hr=0x{:08X}; the UI keeps the unpatched blend state", static_cast<uint32_t>(blendHr));  // F1544 logging only
 		return original;
 	}
 
@@ -1349,6 +1552,8 @@ HRESULT HDRDisplay::HandleSwapChainPresent(
 	const bool frameGenActive = globals::features::upscaling.d3d12SwapChainActive;
 	const bool hdrReady = loaded && hdrDataCB && outputTexture && settings.enableHDR;
 
+	NotePresentPath(hdrReady, frameGenActive, composedEarly);  // F1544 logging only: one line per change, never per frame
+
 	// hold.13: the top detour already drew ImGui and ran ApplyHDR, and the overlays above us drew onto that frame:
 	// only present it now (the bottom hook is not suppressed), then reset the UI buffer as the deferred path does.
 	if (composedEarly) {
@@ -1403,8 +1608,10 @@ void HDRDisplay::ApplyHDR()
 
 	std::lock_guard<std::mutex> lock(settingsMutex);
 
-	if (!hdrDataCB || !hdrTexture || !outputTexture)
+	if (!hdrDataCB || !hdrTexture || !outputTexture) {
+		NoteApplyHDROutcome(0, S_OK, nullptr, false);  // F1544 logging only
 		return;
+	}
 
 	auto& upscaling = globals::features::upscaling;
 
@@ -1415,6 +1622,8 @@ void HDRDisplay::ApplyHDR()
 	UpdateHDRData();
 
 	state->BeginPerfEvent("HDR Processing");
+
+	bool hdrLogHadUI = false;  // F1544 logging only: whether a UI buffer went into this frame's composite
 
 	{
 		// When HDR is enabled, ISHDR wrote to hdrTexture (float16, values >1.0 preserved).
@@ -1442,10 +1651,12 @@ void HDRDisplay::ApplyHDR()
 			if (upscaling.d3d12SwapChainActive) {
 				// SetUIBuffer keeps non-FG fallback UI in kFRAMEBUFFER; FG keeps using
 				// uiBufferWrapped for FidelityFX UI composition.
+				NoteApplyHDROutcome(1, S_OK, upscaling.dx12SwapChain.swapChainBufferWrapped->resource11, uiSRV != nullptr);  // F1544 logging only
 				context->CopyResource(upscaling.dx12SwapChain.swapChainBufferWrapped->resource11, framebufferRT.texture);
 			} else {
 				ID3D11Texture2D* backBuffer = nullptr;
 				HRESULT hr = globals::d3d::swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+				NoteApplyHDROutcome((SUCCEEDED(hr) && backBuffer) ? 2 : 3, hr, backBuffer, uiSRV != nullptr);  // F1544 logging only
 				if (SUCCEEDED(hr) && backBuffer) {
 					context->CopyResource(backBuffer, framebufferRT.texture);
 					backBuffer->Release();
@@ -1464,6 +1675,7 @@ void HDRDisplay::ApplyHDR()
 			wrappedBackBuffer->resource11->GetDesc(&backBufferDesc);
 			const auto& outputDesc = outputTexture->desc;
 			if (backBufferDesc.Width == outputDesc.Width && backBufferDesc.Height == outputDesc.Height && backBufferDesc.Format == outputDesc.Format) {
+				NoteApplyHDROutcome(4, S_OK, wrappedBackBuffer->resource11, uiSRV != nullptr);  // F1544 logging only
 				DispatchHDROutput(sceneSRV, uiSRV, wrappedBackBuffer->uav);
 				RestoreCleanScene();
 				state->EndPerfEvent();
@@ -1472,6 +1684,7 @@ void HDRDisplay::ApplyHDR()
 		}
 
 		DispatchHDROutput(sceneSRV, uiSRV, outputTexture->uav.get());
+		hdrLogHadUI = uiSRV != nullptr;  // F1544 logging only
 	}
 
 	globals::profiler->BeginPass("HDRDisplay::BackBufferCopy");
@@ -1479,11 +1692,15 @@ void HDRDisplay::ApplyHDR()
 		if (upscaling.dx12SwapChain.swapChainBufferWrapped &&
 			upscaling.dx12SwapChain.swapChainBufferWrapped->resource11 &&
 			outputTexture && outputTexture->resource) {
+			NoteApplyHDROutcome(5, S_OK, upscaling.dx12SwapChain.swapChainBufferWrapped->resource11, hdrLogHadUI);  // F1544 logging only
 			context->CopyResource(upscaling.dx12SwapChain.swapChainBufferWrapped->resource11, outputTexture->resource.get());
+		} else {
+			NoteApplyHDROutcome(6, S_OK, nullptr, hdrLogHadUI);  // F1544 logging only
 		}
 	} else {
 		ID3D11Texture2D* backBuffer = nullptr;
 		HRESULT hr = globals::d3d::swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+		NoteApplyHDROutcome((SUCCEEDED(hr) && backBuffer) ? 7 : 8, hr, backBuffer, hdrLogHadUI);  // F1544 logging only
 		if (SUCCEEDED(hr) && backBuffer) {
 			context->CopyResource(backBuffer, outputTexture->resource.get());
 			backBuffer->Release();
@@ -1499,8 +1716,15 @@ void HDRDisplay::DispatchHDROutput(ID3D11ShaderResourceView* sceneSRV, ID3D11Sha
 {
 	auto context = globals::d3d::context;
 	auto computeShader = GetHDROutputCS();
-	if (!computeShader || !uav)
+	if (!computeShader || !uav) {
+		// F1544 (logging only): this early return was silent; logged once each time it starts happening.
+		if (!logDispatchSkipped && TakeHDRLogLine(logChangeLines))
+			logger::warn("[HDR log] DispatchHDROutput skipped at frame {}: HDROutputCS={}, UAV={}; nothing composed",
+				HDRLogFrame(), computeShader != nullptr, uav != nullptr);
+		logDispatchSkipped = true;
 		return;
+	}
+	logDispatchSkipped = false;
 
 	ID3D11ShaderResourceView* views[2] = { sceneSRV, uiSRV };
 	context->CSSetShaderResources(0, ARRAYSIZE(views), views);
@@ -1694,15 +1918,18 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		newDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 		ID3D11Texture2D* newTexture = nullptr;
-		if (FAILED(device->CreateTexture2D(&newDesc, nullptr, &newTexture)))
+		if (const HRESULT texHr = device->CreateTexture2D(&newDesc, nullptr, &newTexture); FAILED(texHr)) {
+			logger::warn("[HDR log] UpgradeLDRRenderTargets: CreateTexture2D for render target {} failed hr=0x{:08X}; it stays at format {}", static_cast<int>(targetId), static_cast<uint32_t>(texHr), static_cast<int>(origDesc.Format));  // F1544 logging only
 			continue;
+		}
 
 		ID3D11RenderTargetView* newRTV = nullptr;
 		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
 		rtvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 		rtvDesc.Texture2D.MipSlice = 0;
-		if (FAILED(device->CreateRenderTargetView(newTexture, &rtvDesc, &newRTV))) {
+		if (const HRESULT rtvHr = device->CreateRenderTargetView(newTexture, &rtvDesc, &newRTV); FAILED(rtvHr)) {
+			logger::warn("[HDR log] UpgradeLDRRenderTargets: CreateRenderTargetView for render target {} failed hr=0x{:08X}; not upgraded", static_cast<int>(targetId), static_cast<uint32_t>(rtvHr));  // F1544 logging only
 			newTexture->Release();
 			continue;
 		}
@@ -1713,7 +1940,8 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srvDesc.Texture2D.MostDetailedMip = 0;
 		srvDesc.Texture2D.MipLevels = 1;
-		if (FAILED(device->CreateShaderResourceView(newTexture, &srvDesc, &newSRV))) {
+		if (const HRESULT srvHr = device->CreateShaderResourceView(newTexture, &srvDesc, &newSRV); FAILED(srvHr)) {
+			logger::warn("[HDR log] UpgradeLDRRenderTargets: CreateShaderResourceView for render target {} failed hr=0x{:08X}; not upgraded", static_cast<int>(targetId), static_cast<uint32_t>(srvHr));  // F1544 logging only
 			newRTV->Release();
 			newTexture->Release();
 			continue;
@@ -1725,7 +1953,8 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 			rt.UAV->GetDesc(&uavDesc);
 			uavDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
-			if (FAILED(device->CreateUnorderedAccessView(newTexture, &uavDesc, &newUAV))) {
+			if (const HRESULT uavHr = device->CreateUnorderedAccessView(newTexture, &uavDesc, &newUAV); FAILED(uavHr)) {
+				logger::warn("[HDR log] UpgradeLDRRenderTargets: CreateUnorderedAccessView for render target {} failed hr=0x{:08X}; not upgraded", static_cast<int>(targetId), static_cast<uint32_t>(uavHr));  // F1544 logging only
 				newSRV->Release();
 				newRTV->Release();
 				newTexture->Release();
@@ -1937,45 +2166,187 @@ void HDRDisplay::UpdateSwapChainColorSpace() const
 {
 	auto& upscaling = globals::features::upscaling;
 
+	// F1544 (logging only): every call below is the same as before; their HRESULTs are kept and logged, and the swap
+	// chain's state is dumped after each colour space change (HDR switched on or off, settings load, resource setup).
+	const char* reason = settings.enableHDR ? "colour space set for HDR ON" : "colour space set for HDR OFF";
+
 	// For Frame Gen, update the D3D12 swap chain color space
 	if (upscaling.d3d12SwapChainActive) {
 		upscaling.dx12SwapChain.SetColorSpace(settings.enableHDR);
+		logRequestedColorSpace = static_cast<int>(settings.enableHDR ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+		logColorSpaceResult = S_FALSE;  // its HRESULT is in the [DX12SwapChain] line just above
 		// HDR metadata is not set - some monitors have issues with HDR10 static metadata.
 		// DX12SwapChain handles color space only; metadata control is centralized here.
 		if (upscaling.dx12SwapChain.swapChain) {
-			upscaling.dx12SwapChain.swapChain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			logHDRMetadataResult = upscaling.dx12SwapChain.swapChain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			if (FAILED(logHDRMetadataResult))
+				logger::warn("[HDR log] D3D12 SetHDRMetaData(NONE) failed hr=0x{:08X}", static_cast<uint32_t>(logHDRMetadataResult));
 		}
+		LogSwapChainHDRState(reason);
 		return;
 	}
 
 	IDXGISwapChain4* swapChain4 = nullptr;
+	HRESULT queryHr = E_POINTER;
 
 	if (globals::d3d::swapChain) {
-		globals::d3d::swapChain->QueryInterface(IID_PPV_ARGS(&swapChain4));
+		queryHr = globals::d3d::swapChain->QueryInterface(IID_PPV_ARGS(&swapChain4));
 	}
 
-	if (!swapChain4)
+	if (!swapChain4) {
+		// F1544 (logging only): this return was silent, so the colour space was never set and nothing said so.
+		logger::warn("[HDR log] UpdateSwapChainColorSpace: no IDXGISwapChain4 (swap chain {}, hr=0x{:08X}); colour space NOT set, enableHDR={}",
+			globals::d3d::swapChain ? "present" : "not created yet", static_cast<uint32_t>(queryHr), settings.enableHDR);
+		LogSwapChainHDRState(reason);
 		return;
+	}
 
 	if (settings.enableHDR) {
 		HRESULT hr = swapChain4->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+		logRequestedColorSpace = static_cast<int>(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+		logColorSpaceResult = hr;
 		if (SUCCEEDED(hr)) {
 			logger::info("[HDR] Set swap chain color space to HDR10 (PQ/BT.2020)");
 			// Do NOT set HDR10 static metadata - it can cause issues on some monitors
 			// The HGiG approach is to handle highlights compression in the shader instead.
-			swapChain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			logHDRMetadataResult = swapChain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			if (FAILED(logHDRMetadataResult))
+				logger::warn("[HDR log] SetHDRMetaData(NONE) failed hr=0x{:08X}", static_cast<uint32_t>(logHDRMetadataResult));
 		} else {
-			logger::warn("[HDR] Failed to set HDR10 color space");
+			logger::warn("[HDR] Failed to set HDR10 color space (hr=0x{:08X})", static_cast<uint32_t>(hr));
 		}
 	} else {
 		HRESULT hr = swapChain4->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+		logRequestedColorSpace = static_cast<int>(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+		logColorSpaceResult = hr;
 		if (SUCCEEDED(hr)) {
 			logger::info("[HDR] Set swap chain color space to SDR (sRGB)");
-			swapChain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			logHDRMetadataResult = swapChain4->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+			if (FAILED(logHDRMetadataResult))
+				logger::warn("[HDR log] SetHDRMetaData(NONE) failed hr=0x{:08X}", static_cast<uint32_t>(logHDRMetadataResult));
 		} else {
-			logger::warn("[HDR] Failed to set SDR color space");
+			logger::warn("[HDR] Failed to set SDR color space (hr=0x{:08X})", static_cast<uint32_t>(hr));
 		}
 	}
 
 	swapChain4->Release();
+
+	LogSwapChainHDRState(reason);
+}
+
+// ---- F1544 (app reports 323, 349: no UI with HDR on). LOGGING ONLY. Nothing below changes rendering. ----
+
+void HDRDisplay::LogSwapChainHDRState(const char* a_reason) const
+{
+	auto& upscaling = globals::features::upscaling;
+	logger::info("[HDR log] {} at frame {}: enableHDR={}, loaded={}, isHDRMonitor={}, isHDRCapableMonitor={}, swapChainSupportsHDR={}, presentFormat={} ({}), heldOffBySwapChain={}, frameGenD3D12={}, exclusiveFullscreenAtCreation={}",
+		a_reason, HDRLogFrame(), settings.enableHDR, loaded, isHDRMonitor, isHDRCapableMonitor, swapChainSupportsHDR,
+		static_cast<int>(presentFormat), FormatNameForLog(presentFormat), hdrHeldOffBySwapChain, upscaling.d3d12SwapChainActive, wasExclusiveFullscreen);
+	logger::info("[HDR log]   colour space we asked for: {} (SetColorSpace1 hr=0x{:08X}{}); HDR metadata we set: none, DXGI_HDR_METADATA_TYPE_NONE on purpose (SetHDRMetaData hr=0x{:08X})",
+		ColorSpaceNameForLog(logRequestedColorSpace), static_cast<uint32_t>(logColorSpaceResult),
+		upscaling.d3d12SwapChainActive ? ", see the [DX12SwapChain] line" : "", static_cast<uint32_t>(logHDRMetadataResult));
+
+	if (upscaling.d3d12SwapChainActive)
+		LogOneSwapChainForHDR(upscaling.dx12SwapChain.swapChain, "presenting swap chain (D3D12, frame generation)");
+	LogOneSwapChainForHDR(globals::d3d::swapChain,
+		upscaling.d3d12SwapChainActive ? "game's D3D11 swap chain (not the one presenting)" : "presenting swap chain (D3D11)");
+}
+
+void HDRDisplay::NoteUITarget(int a_code, ID3D11RenderTargetView* a_rtv) const
+{
+	if (a_code == logUITargetCode && a_rtv == logUITargetRTV)
+		return;
+	logUITargetCode = a_code;
+	logUITargetRTV = a_rtv;
+	if (!TakeHDRLogLine(logChangeLines))
+		return;
+
+	static constexpr const char* kNames[] = {
+		"D3D12 path: wrapped back buffer missing, UI target left as it was",
+		"D3D12 path: UI buffer wanted but missing, UI target left as it was",
+		"D3D12 path: UI redirected into the frame-gen UI buffer (uiBufferWrapped)",
+		"D3D12 path: UI kept in kFRAMEBUFFER (HDR shader missing, fallback copy carries it)",
+		"D3D12 path: UI drawn straight into the wrapped back buffer",
+		"HDR off: UI drawn straight into kFRAMEBUFFER, no redirect",
+		"HDR on but HDROutputCS missing: UI drawn into kFRAMEBUFFER, no redirect",
+		"HDR on but UI texture / HDR CB / output texture missing: UI drawn into kFRAMEBUFFER, no redirect",
+		"HDR on: UI (Scaleform menus) redirected into the HDR UI buffer, composited later by HDROutputCS",
+	};
+	const char* name = (a_code >= 0 && a_code < static_cast<int>(std::size(kNames))) ? kNames[a_code] : "unknown";
+	auto& fb = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
+	logger::info("[HDR log] UI target changed at frame {}: {} | UI drawn into: {} | game kFRAMEBUFFER texture: {}",
+		HDRLogFrame(), name, RTVFormatForLog(a_rtv), ResourceFormatForLog(fb.texture));
+}
+
+void HDRDisplay::NoteApplyHDROutcome(int a_code, HRESULT a_hr, ID3D11Resource* a_target, bool a_hasUI) const
+{
+	if (a_code == logApplyHDRCode && a_hr == logApplyHDRResult)
+		return;
+	logApplyHDRCode = a_code;
+	logApplyHDRResult = a_hr;
+	if (!TakeHDRLogLine(logChangeLines))
+		return;
+
+	static constexpr const char* kNames[] = {
+		"early return, nothing composed (HDR CB, hdrTexture or outputTexture missing)",
+		"HDROutputCS missing: kFRAMEBUFFER copied over the D3D12 wrapped back buffer",
+		"HDROutputCS missing: kFRAMEBUFFER copied over the D3D11 back buffer",
+		"HDROutputCS missing and GetBuffer(0) failed: nothing copied",
+		"scene + UI composed straight into the D3D12 wrapped back buffer",
+		"scene + UI composed into outputTexture, then copied OVER the D3D12 wrapped back buffer",
+		"scene + UI composed into outputTexture, but the D3D12 wrapped back buffer is missing: nothing copied",
+		"scene + UI composed into outputTexture, then copied OVER the D3D11 back buffer",
+		"scene + UI composed into outputTexture, but GetBuffer(0) failed: nothing copied",
+	};
+	const char* name = (a_code >= 0 && a_code < static_cast<int>(std::size(kNames))) ? kNames[a_code] : "unknown";
+	const std::string line = std::format("[HDR log] ApplyHDR changed at frame {}: {} (hr=0x{:08X}) | UI buffer in the composite={} | target {} | outputTexture {} | hdrTexture {} | hdrDataCB={}",
+		HDRLogFrame(), name, static_cast<uint32_t>(a_hr), a_hasUI, ResourceFormatForLog(a_target),
+		outputTexture ? ResourceFormatForLog(outputTexture->resource.get()) : std::string("none"),
+		hdrTexture ? ResourceFormatForLog(hdrTexture->resource.get()) : std::string("none"), hdrDataCB != nullptr);
+	if (a_code == 0 || a_code == 3 || a_code == 6 || a_code == 8)
+		logger::warn("{}", line);
+	else
+		logger::info("{}", line);
+}
+
+void HDRDisplay::NotePresentPath(bool a_hdrReady, bool a_frameGenActive, bool a_composedEarly) const
+{
+	const bool deferred = UsesDeferredPresentComposite();
+	const bool uiBuffer = uiTexture && uiTexture->rtv;
+	uint32_t mask = 0;
+	const bool bits[] = { loaded, settings.enableHDR, hdrDataCB != nullptr, outputTexture != nullptr, hdrTexture != nullptr, uiBuffer,
+		hdrOutputCS != nullptr, a_frameGenActive, deferred, a_composedEarly, composeTopInstalled, composeTopFailed, a_hdrReady };
+	for (uint32_t i = 0; i < std::size(bits); i++) {
+		if (bits[i])
+			mask |= 1u << i;
+	}
+	if (mask == logPresentPathMask)
+		return;
+	logPresentPathMask = mask;
+	if (!TakeHDRLogLine(logChangeLines))
+		return;
+
+	const char* path =
+		a_composedEarly  ? "COMPOSE-TOP: HDR was composed in our top detour before the overlay Present hooks; this hook only presents" :
+		!a_hdrReady      ? "HDR PASS OFF: no HDR composite; the UI stays in the game's frame buffer and is presented as it is" :
+		a_frameGenActive ? "FRAME GEN (D3D12): ApplyHDR runs before the Present chain; frame generation composites the UI buffer" :
+		deferred         ? "DEFERRED: the Present chain below our hook runs with the real Present held back, then ApplyHDR copies scene + UI OVER the whole back buffer, then the real Present" :
+		                   "PRE-CHAIN: ApplyHDR copies scene + UI OVER the whole back buffer, then the Present chain runs";
+
+	// Who runs first in Present (the same walk EnsureComposeBeforeOverlays makes), and which overlay UI DLLs are loaded.
+	std::string firstName = "unknown (no swap chain)";
+	bool firstIsOurs = false;
+	if (auto* swapChain = globals::d3d::swapChain) {
+		const auto* slot = reinterpret_cast<const void*>((*reinterpret_cast<std::uintptr_t**>(swapChain))[8]);
+		const HMODULE first = ModuleOfAddress(FollowHookJumps(slot));
+		firstName = ModuleName(first);
+		firstIsOurs = first && first == ModuleOfAddress(reinterpret_cast<const void*>(&SwapChainPresentComposeTop::thunk));
+	}
+
+	logger::info("[HDR log] Present path changed at frame {}: {} | hdrReady={} enableHDR={} loaded={} hdrDataCB={} outputTexture={} hdrTexture={} uiBuffer={} HDROutputCS={} frameGenD3D12={} deferred={} composedEarly={} composeTopInstalled={} composeTopFailed={} | first Present code runs in {}{} | loaded: MageLight.dll={} PrismaUI.dll={} GameOverlayRenderer64.dll={}",
+		HDRLogFrame(), path, a_hdrReady, settings.enableHDR, loaded, hdrDataCB != nullptr, outputTexture != nullptr, hdrTexture != nullptr,
+		uiBuffer, hdrOutputCS != nullptr, a_frameGenActive, deferred, a_composedEarly, composeTopInstalled, composeTopFailed,
+		firstName, firstIsOurs ? " (ours)" : "",
+		GetModuleHandleW(L"MageLight.dll") != nullptr, GetModuleHandleW(L"PrismaUI.dll") != nullptr,
+		GetModuleHandleW(L"GameOverlayRenderer64.dll") != nullptr);
 }
