@@ -443,6 +443,200 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	}
 }
 
+bool LightLimitFix::SetupPortalStrictLights(RE::BSRenderPass* a_pass)
+{
+	// SeamlessSkyrim draws a cell the player is not in (seen through a door) with its own light
+	// scene, registered in BSShaderManager::State slot 3. The engine only culls lights against the
+	// main camera, so those passes arrive with 0-2 lights (sceneLights) and the cell looks unlit.
+	// Fill the strict list from that scene instead: the lights whose radius reaches the object,
+	// nearest first. Everything else (conversion, ISL, positions relative to the current camera)
+	// is identical to the regular strict path below.
+	constexpr std::uint32_t kPortalSceneSlot = 3;
+	using Visibility_t = float (*)(RE::BSGeometry*, RE::NiLight*);
+	static const Visibility_t portalLightVisibility = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<Visibility_t>(GetProcAddress(module, "SeamlessPortal_LightVisibility")) : nullptr;
+	}();
+	// A room merged into the world (render-merge) is drawn by the main pass, but its lights stay in
+	// that same scene of SeamlessSkyrim's: in the world's they lit the street around the door and,
+	// as shadow casters, took shadow slots from the town's own lights. Its shapes get theirs here,
+	// and Lighting.hlsl leaves the world's clustered lights out for them.
+	// Which merged shape, and of which room, was decided for this pass just before the engine's
+	// setup (State::UpdateLightingShaderPermutation). Rooms merged at once stand in the same
+	// place in their own coordinates and must never light each other: each has a light scene of its
+	// own, which SeamlessSkyrim names; only one of them can be registered in slot 3.
+	using RoomScene_t = RE::ShadowSceneNode* (*)(int);
+	static const RoomScene_t mergedRoomScene = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<RoomScene_t>(GetProcAddress(module, "SeamlessPortal_MergedRoomScene")) : nullptr;
+	}();
+	auto  accumulator = *globals::game::currentAccumulator.get();
+	auto* scene = accumulator->GetRuntimeData().activeShadowSceneNode;
+	auto* portalScene = globals::game::smState->shadowSceneNode[kPortalSceneSlot];
+	if (!scene || !portalScene || !a_pass->geometry)
+		return false;
+	const bool     portalPass = scene == portalScene;
+	// The shape's tag as SeamlessPortal_ShapeTag gave it: bit 0 a merged room's, bits 2-3 which.
+	const uint32_t tag = (globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::SeamlessTag)) >> State::kSeamlessTagShift;
+	const bool     mergedShape = !portalPass && scene == globals::game::smState->shadowSceneNode[0] &&
+	                         (tag & 1) != 0;
+	if (!portalPass && !mergedShape)
+		return false;
+	scene = portalScene;
+	const int room = mergedShape ? static_cast<int>((tag >> 2) & 3) : -1;
+	if (mergedShape && mergedRoomScene) {
+		scene = mergedRoomScene(room);
+		if (!scene)
+			return false;
+	}
+
+	struct Candidate
+	{
+		float        distance;
+		uint32_t     index;  // into converted (kept apart: LightData is over-aligned)
+		RE::NiLight* niLight;
+	};
+	// Each scene's lights converted once per frame, not once per shape: a big room merged into the
+	// street (Understone Keep: ~150 lights, thousands of shapes) spent a third of the main thread
+	// converting lights for shapes they don't reach.
+	struct SceneLights
+	{
+		RE::ShadowSceneNode*                    scene;
+		int                                     room;  // merged behind that door; -1: the portal pass
+		uint32_t                                frame;
+		eastl::vector<LightData>                lights;  // converted, lodDimmer applied, shadow flag dropped
+		eastl::vector<RE::NiPointer<RE::BSLight>> sources;  // held: SeamlessSkyrim may drop a light between passes
+		// Where each light is and how far it reaches, side by side: the reach test below runs for
+		// every light and every shape, and following each light's pointers to its position was
+		// most of its cost.
+		eastl::vector<float4>                   reach;   // position, radius
+	};
+	static eastl::vector<SceneLights> sceneLights;  // the portal scene and the merged rooms': a few
+	auto cached = std::find_if(sceneLights.begin(), sceneLights.end(), [&](const SceneLights& a) { return a.scene == scene && a.room == room; });
+	if (cached == sceneLights.end()) {
+		sceneLights.push_back({ scene, room, UINT32_MAX, {}, {}, {} });
+		cached = sceneLights.end() - 1;
+	}
+	if (cached->frame != globals::state->frameCount) {
+		cached->frame = globals::state->frameCount;
+		cached->lights.clear();
+		cached->sources.clear();
+		cached->reach.clear();
+		// A merged room is seen only through its doorway (SeamlessDoorClips cuts it there): a light
+		// whose reach doesn't touch that space lights nothing seen, and is left out for the frame.
+		// Understone Keep has ~150 lights; a handful reach what its doorway shows.
+		struct Plane
+		{
+			RE::NiPoint3 normal;
+			float        offset;
+		};
+		eastl::fixed_vector<Plane, 5, false> seen;
+		// The room's doorway, from the plugin: centre, normal into the room, horizontal axis, half
+		// width, half height, 1 with the camera in the room; false while nothing is merged there.
+		using RoomDoor_t = bool (*)(int, float*);
+		static const RoomDoor_t mergedRoomDoor = [] {
+			auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+			return module ? reinterpret_cast<RoomDoor_t>(GetProcAddress(module, "SeamlessPortal_MergedRoomDoor")) : nullptr;
+		}();
+		float d[12];
+		if (room >= 0 && mergedRoomDoor && mergedRoomDoor(room, d)) {
+			const struct
+			{
+				RE::NiPoint3 center, normal, right;
+				float        halfWidth, halfHeight;
+				bool         cameraInside;
+			} door{ { d[0], d[1], d[2] }, { d[3], d[4], d[5] }, { d[6], d[7], d[8] }, d[9], d[10], d[11] > 0.5f };
+			const auto eye = eyePositionCached;
+			if (!door.cameraInside && (door.center - eye).Dot(door.normal) > 0.0f) {
+				const auto through = [&](const RE::NiPoint3& a_point, RE::NiPoint3 a_normal) {
+					a_normal.Unitize();
+					return Plane{ a_normal, -a_normal.Dot(a_point) };
+				};
+				const auto edge = [&](const RE::NiPoint3& a_edgePoint, const RE::NiPoint3& a_along) {
+					auto plane = through(eye, (a_edgePoint - eye).Cross(a_along));
+					return plane.normal.Dot(door.center) + plane.offset >= 0.0f ? plane : Plane{ -plane.normal, -plane.offset };
+				};
+				const RE::NiPoint3 up{ 0.0f, 0.0f, 1.0f };
+				seen.push_back(through(door.center, door.normal));
+				seen.push_back(edge(door.center + door.right * door.halfWidth, up));
+				seen.push_back(edge(door.center - door.right * door.halfWidth, up));
+				seen.push_back(edge(door.center + up * door.halfHeight, door.right));
+				seen.push_back(edge(door.center - up * door.halfHeight, door.right));
+			}
+		}
+		// As SeamlessSkyrim's cull trusts bounds (kBoundSlack).
+		constexpr float kSlack = 50.0f;
+		auto convert = [&](RE::BSLight* a_light) {
+			auto* niLight = a_light ? a_light->light.get() : nullptr;
+			if (!niLight)
+				return;
+
+			// Convert before testing the reach: inverse-square lights (most of a Lux interior) keep
+			// 1 in radius.x and get their real radius from the conversion. Testing radius.x
+			// dropped every one of them and left such interiors lit by their dim ambient alone.
+			LightData light = ProcessLight(a_light, niLight);
+			if (light.lightFlags.any(LightFlags::Disabled))
+				return;
+			for (const auto& plane : seen) {
+				if (plane.normal.Dot(niLight->world.translate) + plane.offset < -(light.radius + kSlack))
+					return;
+			}
+			light.fade *= a_light->lodDimmer;
+			// Drop the shadow flags so the shader doesn't sample a shadow mask.
+			light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow);
+			cached->lights.push_back(light);
+			cached->sources.emplace_back(a_light);
+			const auto& at = niLight->world.translate;
+			cached->reach.push_back({ at.x, at.y, at.z, light.radius });
+		};
+		auto& sceneData = scene->GetRuntimeData();
+		for (auto& light : sceneData.activeLights)
+			convert(light.get());
+		for (auto& light : sceneData.activeShadowLights)
+			convert(light.get());
+	}
+
+	static eastl::vector<Candidate> candidates;
+	static eastl::vector<LightData> converted;
+	candidates.clear();
+	converted.clear();
+	const auto& bound = a_pass->geometry->worldBound;
+	for (size_t i = 0; i < cached->reach.size(); i++) {
+		const auto& reach = cached->reach[i];
+		const float  dx = reach.x - bound.center.x, dy = reach.y - bound.center.y, dz = reach.z - bound.center.z;
+		const float  within = reach.w + bound.radius;
+		if (dx * dx + dy * dy + dz * dz >= within * within)
+			continue;
+		const float distance = std::sqrt(dx * dx + dy * dy + dz * dz) - bound.radius;
+		auto*       source = cached->sources[i].get();
+		auto*       niLight = source->light.get();
+		LightData   light = cached->lights[i];
+		// No shadow maps exist for this view. A shadow-casting light (Lux puts strong ones above
+		// roofs and behind windows) would then light everything in its radius through walls;
+		// SeamlessSkyrim estimates how much of it reaches this object instead.
+		if (source->IsShadowLight() && portalLightVisibility) {
+			light.fade *= portalLightVisibility(a_pass->geometry, niLight);
+		}
+		candidates.push_back({ distance, static_cast<uint32_t>(converted.size()), niLight });
+		converted.push_back(light);
+	}
+
+	const auto count = std::min<size_t>(candidates.size(), std::size(strictLightDataTemp.StrictLights));
+	std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
+		[](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+
+	for (size_t i = 0; i < count; i++) {
+		auto& light = converted[candidates[i].index];
+		// The main pass's lights are placed against the eye position cached for it (as in
+		// GeometrySetupConstantPointLights); a portal pass has its own camera.
+		SetLightPosition(light, candidates[i].niLight->world.translate, mergedShape);
+		strictLightDataTemp.StrictLights[i] = light;
+	}
+	strictLightDataTemp.NumStrictLights = static_cast<uint32_t>(count);
+	strictLightDataTemp.ShadowBitMask = 0;
+	return true;
+}
+
 void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass)
 {
 	auto accumulator = *globals::game::currentAccumulator.get();
@@ -491,7 +685,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 	}
 }
 
-void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass*)
+void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass* a_pass)
 {
 	auto shaderCache = globals::shaderCache;
 	auto context = globals::d3d::context;
@@ -499,6 +693,10 @@ void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass*)
 
 	if (!shaderCache->IsEnabled())
 		return;
+
+	// Here rather than in GeometrySetupConstantPointLights: the engine only calls that one for
+	// passes it already gave point lights, which for portal passes is almost none of them.
+	SetupPortalStrictLights(a_pass);
 
 	auto accumulator = *globals::game::currentAccumulator.get();
 

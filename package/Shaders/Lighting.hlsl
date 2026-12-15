@@ -1095,6 +1095,26 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
 
+	// SeamlessSkyrim: masked at the merged doorways, in the main view as the depth prepass masks.
+	if (SharedData::SeamlessMasks(input.Position, input.WorldPosition.xyz, (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection), SEAMLESS_TAG))
+		discard;
+	// Which of the merged rooms a merged shape is in.
+	const uint seamlessRoom = SeamlessShapeRoom;
+
+	// SeamlessSkyrim: a shape of the space merged in behind a door is lit by that space's
+	// directional light and ambient, without the world's shadows.
+	// ...and so is an outdoor shape seen from inside a place (SeamlessSkyrim's sectors), by the outdoors'
+	// light: the frame is lit as the place's interior, and the street through its door was dark.
+	const bool seamlessRemote = SharedData::SeamlessRemoteDirColor(seamlessRoom).w > 0 &&
+	                            SeamlessShapeRemote;
+	const float3 seamlessDirLightDirection = seamlessRemote ? SharedData::SeamlessRemoteDirDirection(seamlessRoom).xyz : DirLightDirection;
+	// Every later use of the shape's light direction takes the merged space's, those of the base's
+	// own features too: no use site to patch, and none to miss when a base adds one.
+#	define DirLightDirection seamlessDirLightDirection
+	// The merged room is drawn with the image space of the space the camera is in; SeamlessSkyrim
+	// scales its lighting so that it doesn't glow when seen from outdoors.
+	const float seamlessLightScale = seamlessRemote ? SharedData::SeamlessRemoteDirDirection(seamlessRoom).w : 1.0;
+
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
 #	if defined(TRUE_PBR)
@@ -2679,7 +2699,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// the snow line and Skylighting reads open sky there, so Snow Cover painted the map white, fully near the screen centre and half
 	// at the edges (its object fade), on any map mesh (MAPHOLD's sheet, other flat maps, the 3D map). The blacklist's node names
 	// ("MAPHOLD sheet" / "MAPHOLD table") did not hold in every setup (Sunny, 29 Nov and 2 Dec 2026), so the map is excluded here.
-	if (SharedData::snowCoverSettings.EnableSnowCover && !SharedData::InMapMenu
+	// SeamlessSkyrim: the snow is the player's space's; a room merged into a snowy street stays dry.
+	if (SharedData::snowCoverSettings.EnableSnowCover && !SharedData::InMapMenu && !(SeamlessShapeRemote)
 #		if !defined(TREE_ANIM)
 		&& !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
 #		endif
@@ -2894,6 +2915,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz);
+	if (seamlessRemote)
+		dirLightColor = Color::DirectionalLight(SharedData::SeamlessRemoteDirColor(seamlessRoom).xyz);  // in the working space
 
 #	if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -2917,7 +2940,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
-	if (inWorld || inReflection)
+	// SeamlessSkyrim: also in a portal pass (behind a city gate the other worldspace's terrain,
+	// SeamlessPortal_SetPortalWorldspace): its mountains shade the low sun there as they do outside.
+	if ((inWorld || inReflection || any(SharedData::SeamlessPortalClip().xyz)) && !seamlessRemote)
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust.xyz, cloudScatter);
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
@@ -2935,10 +2960,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS) && !(defined(DEFERRED) && defined(SKYLIGHTING_SHADOW_VIS) && !defined(TRUE_PBR) && !defined(CS_SKIN_SHADING) && !defined(CS_HAIR_SHADING) && !defined(EYE))
+	// SeamlessSkyrim: also in a portal pass (its far door's clip is set), which has directional
+	// shadows only when the plugin rendered the other side's own (SeamlessPortal_SetPortalShadows).
+	// Without them the low sun's specular glinted on trees the other side's shadows cover.
 #		if defined(DEFERRED)
-	if (!UseSkylightingShadowVisibility() && inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
+	if (!UseSkylightingShadowVisibility() && (inWorld || any(SharedData::SeamlessPortalClip().xyz)) && !inReflection && ShadowSampling::HasDirectionalShadows())
 #		else
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows())
+	if ((inWorld || any(SharedData::SeamlessPortalClip().xyz)) && !inReflection && ShadowSampling::HasDirectionalShadows())
 #		endif
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, dirVSMDetailedShadow);
 #	endif
@@ -3082,6 +3110,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	// SeamlessSkyrim: in an interior the sun's shadows are switched on for the street merged into it
+	// (SeamlessParams().w), with the shadow light turned to the outdoor sun. The interior's own shapes
+	// are lit by its directional light from another direction: unshadowed, as without the street.
+	if (SharedData::SeamlessParams().w > 0 && !seamlessRemote) {
+		dirSoftShadow = 1.0;
+		dirDetailedShadow = 1.0;
+	}
+
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
 	float3 transmissionColor = 0.0.xxx;
@@ -3091,6 +3127,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 lightsSpecularColor = 0.0.xxx;
 
 	float3 lodLandDiffuseColor = 0;
+
+	// A room merged into the world isn't in the world's shadow maps. The street merged into an
+	// interior is, while the sun's shadows are on for it (SeamlessParams().w): those are its own.
+	if (seamlessRemote && !SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom)) {
+		dirDetailedShadow = 1.0;
+		dirSoftShadow = 1.0;
+	}
 
 	// Directiontal Lighting
 	DirectContext dirLightContext;
@@ -3210,7 +3253,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint totalLightCount = LightLimitFix::NumStrictLights;
 	uint clusterIndex = 0;
 	uint lightOffset = 0;
-	if (inWorld && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
+	// SeamlessSkyrim: a room merged into the world is lit by its own lights alone (its strict
+	// lights, LightLimitFix::SetupPortalStrictLights); the world's clustered lights (street
+	// lamps, torches) lit it through its walls.
+	const bool seamlessOwnLights = SeamlessShapeRemote;
+	if (inWorld && !seamlessOwnLights && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
 		numClusteredLights = LightLimitFix::lightGrid[clusterIndex].lightCount;
 		totalLightCount += numClusteredLights;
 		lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
@@ -3376,8 +3423,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif
 
-	diffuseColor += lightsDiffuseColor;
-	specularColor += lightsSpecularColor;
+	diffuseColor += lightsDiffuseColor * seamlessLightScale;
+	specularColor += lightsSpecularColor * seamlessLightScale;
 
 #	if defined(EYE) && defined(VANILLA_EYE_NORMAL)
 	worldNormal.xyz = input.EyeNormal;
@@ -3440,7 +3487,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
+	// SeamlessSkyrim's colours are the game's, as the engine's before Linear Lighting converts them.
+	// The ambient is converted after the directional blend, where the engine's colours are converted
+	// before it: close, not equal, between the axes.
+	float3 directionalAmbientColor = Color::Ambient(max(0, seamlessRemote ? ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(ambientNormal, seamlessRoom))) * seamlessLightScale : mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
 
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
@@ -3496,16 +3546,36 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(IBL)
-	if (SharedData::iblSettings.EnableIBL) {
+	// SeamlessSkyrim: not for a merged interior. IBL replaces the ambient with the outdoor sky's,
+	// which lit the room behind the door like a courtyard; indoors the feature is off.
+	if (SharedData::iblSettings.EnableIBL && !seamlessRemote) {
 		if (!(SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)) {
 			directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -ambientNormal, input.WorldPosition.xyz);
 		}
+	} else if (SharedData::SeamlessStreetShape(seamlessRemote, seamlessRoom) && SharedData::SeamlessStreetIBL()) {
+		// The street merged into an interior, though: it gets the sky's IBL it has outdoors.
+		directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(directionalAmbientColor, -ambientNormal);
 	}
 #	endif
 
+	// SeamlessSkyrim: the light that comes through a merged doorway from its other side. After IBL,
+	// which puts the sky's in place of the ambient: the room's light falling out onto the street was
+	// lost there.
+	const float4 seamlessDoorwayLight = SharedData::SeamlessDoorwayLight(input.WorldPosition.xyz, ambientNormal, seamlessRemote, SeamlessShapeRemote, seamlessRoom);
+	directionalAmbientColor += Color::Ambient(seamlessDoorwayLight.rgb) * seamlessDoorwayLight.w;
+
+	// SeamlessSkyrim: Screen Space GI's light stands in for the ambient (ReplaceAmbient), falling back to
+	// the dynamic cubemap of the camera's space where a ray finds nothing on screen. The street merged
+	// into an interior falls back to its own outdoor IBL instead (diffuseGI.cs.hlsl), as outdoors. A
+	// space with nothing to fall back to keeps its own ambient, as without the replacement: a room
+	// merged into the street, or the street without IBL (it was lit as the inn's warm room).
+	// DeferredCompositeCS.hlsl and composite.cs.hlsl tell its pixels apart by their position; its eyes,
+	// drawn forward, don't take the GI's light from ForwardSSGITexture either.
+	const bool seamlessOwnAmbient = SharedData::SeamlessOwnAmbientShape(seamlessRemote, seamlessRoom);
+
 	bool forwardSSGIAmbient = false;
 #	if !defined(DEFERRED)
-	[branch] if (IsEyeMaterial() && SharedData::ssgiSettings.ReplaceAmbient != 0 && inWorld && !inReflection)
+	[branch] if (IsEyeMaterial() && SharedData::ssgiSettings.ReplaceAmbient != 0 && inWorld && !inReflection && !seamlessOwnAmbient)
 	{
 		uint forwardSSGIWidth, forwardSSGIHeight;
 		ForwardSSGITexture.GetDimensions(forwardSSGIWidth, forwardSSGIHeight);
@@ -3524,7 +3594,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(DEFERRED)
-	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection)
+	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection && !seamlessOwnAmbient)
 		directionalAmbientColor = 0;
 #	else
 	if (forwardSSGIAmbient)
@@ -3717,6 +3787,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
 #		endif
+	if (seamlessRemote)
+		skylightingDiffuse = 1.0;  // the sky's occlusion is the world's
 	Skylighting::ApplySkylighting(color.xyz, directionalAmbientColor, skylightingAlbedo, skylightingDiffuse);
 #	endif
 
@@ -3793,6 +3865,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	{
 		float3 fogColor = input.FogParam.xyz;
 		float fogFactor = input.FogParam.w;
+		// SeamlessSkyrim: the street merged into an interior is fogged as outdoors. The interior's fog,
+		// a few thousand units deep and dark, turned the distant mountains black. Its colours are
+		// uploaded in the working space.
+		float3 seamlessFogColor;
+		float seamlessFogAmount;
+		if (seamlessRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, true, seamlessRoom, seamlessFogColor, seamlessFogAmount)) {
+			fogColor = seamlessFogColor;
+			fogFactor = seamlessFogAmount;
+		}
 #		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
 			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
@@ -3997,7 +4078,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif
 
-	psout.Reflectance = float4(indirectLobeWeights.specular, psout.Diffuse.w);
+	// SeamlessSkyrim: the reflections added in the composite come from the outdoor cubemap (sky);
+	// on a merged room's floor and walls they are turned down with its lights.
+	psout.Reflectance = float4(indirectLobeWeights.specular * (seamlessRemote ? 0.5 * seamlessLightScale : 1.0), psout.Diffuse.w);
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), saturate(1.0 - material.Roughness), psout.Diffuse.w);
 
 #		if defined(SNOW)
@@ -4015,7 +4098,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif
-	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection)
+	if (SharedData::ssgiSettings.ReplaceAmbient != 0 && !inReflection && !seamlessOwnAmbient)
 		masksZ = characterLightFill;
 
 #		if defined(SSS) && defined(SKIN)

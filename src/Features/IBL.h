@@ -28,6 +28,10 @@ public:
 	Texture2D* envIBLTexture = nullptr;
 	Texture2D* skyIBLTexture = nullptr;
 	bool envIBLWritten = true;
+	/** @brief SeamlessSkyrim: the last outdoor IBL, row 0 envIBLTexture's, row 1 skyIBLTexture's, for the
+	 *  street merged into an interior; bound at kOutdoorIBLSlot (IBL.hlsli OutdoorIBLTexture). */
+	Texture2D* outdoorIBLTexture = nullptr;
+	static constexpr UINT kOutdoorIBLSlot = 47;
 	ID3D11ComputeShader* diffuseIBLCS = nullptr;
 	ID3D11ComputeShader* auroraIBLCS = nullptr;
 
@@ -90,12 +94,26 @@ public:
 	eastl::unique_ptr<Texture2D> staticDiffuseIBLTexture = nullptr;
 	eastl::unique_ptr<Texture2D> staticSpecularIBLTexture = nullptr;
 
+	/** @brief SeamlessSkyrim: outdoorIBLTexture was filled at least once. */
+	bool computedOutdoors = false;
+	/** @brief SeamlessSkyrim: the player was carried into another space without a loading screen
+	 *  (SeamlessPortal_SpaceChanged); consumed by the next Prepass. */
+	std::atomic<bool> seamlessSpaceChanged = false;
+	// SeamlessSkyrim: walked out of an interior, the street keeps the IBL it was lit with from
+	// inside until the environment cubemap it is worked out from shows the outdoors.
+	bool lastPrepassInterior = false;
+	bool seamlessHold = false;
+	uint seamlessHoldFrames = 0;
+
 	/** @brief Builds the GPU constant-buffer data, forcing EnableIBL off when IsDisabledForCurrentScene(). */
 	PerFrame GetCommonBufferData() const;
 	/** @brief Returns true when IBL should be suppressed in the current scene per the DisableIn* toggles (loading screens, world map). */
 	bool IsDisabledForCurrentScene() const;
 	/** @brief Returns true when Effects 11 owns IBL (not handed off to CS) with its own image based lighting enabled, overriding these settings. */
 	bool IsManagedByENB() const;
+	/** @brief SeamlessSkyrim: the street merged into an interior is lit with its outdoor IBL now
+	 *  (SharedData::SeamlessStreetIBL), from outdoorIBLTexture. */
+	bool SeamlessStreetIBL() const;
 	/** @brief Returns the diffuse IBL spherical harmonics compute shader, compiling it on first use. */
 	ID3D11ComputeShader* GetDiffuseIBLCS();
 	/** @brief Returns the sky IBL variant that adds the procedural aurora, compiling it on first use; null without Procedural Night Sky. */

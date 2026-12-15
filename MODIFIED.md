@@ -64,3 +64,13 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   words whole ("Inn" but not "Inner Sanctum"), uses the same word lists as Modhold Core's patch, logs its totals per rule,
   logs the fog values of the first three changed buildings the player enters (runtime proof), and can be switched off in
   SKSE/Plugins/CommunityShaders/HoldShaders.ini ([Interior Fog] bFogOffInBuildings, default 1).
+- 2.0.0-hold.18 (15 Dec 2026): Open World (Seamless Skyrim) support. OneManMonkeySquad's Community Shaders patch for
+  Seamless Skyrim (https://github.com/OneManMonkeySquad/CommunityShaders-Seamless, branch `seamless-portal-bs-2.0` at
+  `c359296`, GPL-3.0, the same licence as Community Shaders; written by OneManMonkeySquad) is merged in with its
+  commits and authorship kept. It lets the Seamless Skyrim plugin draw the rooms behind load doors and the street seen
+  from inside with Hold Shaders' lighting (the `SeamlessPortal_*` exports, `SeamlessData` at the end of the shared
+  constant buffer, `Common/Seamless.hlsli`, version 1). Merge changes by SethSaidThat: Snow Cover's map exclusion
+  (hold.8) and the patch's merged-room exclusion both apply in `package/Shaders/Lighting.hlsl`; in
+  `src/Features/PhysicalSky.cpp` upstream's sky-root turn of the sun and moons stays, and the merged street's own
+  directions (already turned into the interior) replace it while the street shows. Without the Seamless Skyrim plugin
+  none of the new exports is called.

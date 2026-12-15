@@ -20,6 +20,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/HDRDisplay.h"
+#include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
@@ -60,10 +61,21 @@ static thread_local std::vector<bool> s_perfEventEmitted;
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
-	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+	constexpr auto seamlessTag = static_cast<uint32_t>(ExtraShaderDescriptors::SeamlessTag);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | seamlessTag);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	// SeamlessSkyrim says what the shape being drawn is to its doorways (a merged room's, the
+	// player's, drawn into a shadow map); Common/Seamless.hlsli reads the bits.
+	using ShapeTag_t = uint32_t (*)(RE::BSRenderPass*);
+	static const ShapeTag_t seamlessShapeTag = [] {
+		auto* module = GetModuleHandleW(L"SeamlessSkyrim.dll");
+		return module ? reinterpret_cast<ShapeTag_t>(GetProcAddress(module, "SeamlessPortal_ShapeTag")) : nullptr;
+	}();
+	if (seamlessShapeTag)
+		permutationData.ExtraShaderDescriptor |= (seamlessShapeTag(a_pass) << kSeamlessTagShift) & seamlessTag;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -1596,6 +1608,87 @@ void State::SetAdapterDescription(const std::wstring& description)
 	adapterDescription = converter.to_bytes(description);
 }
 
+namespace
+{
+	// DALC to SH
+	void SetAmbientSH(State::SharedDataCB& data, const RE::NiTransform& dalcTransform)
+	{
+		const auto& m = dalcTransform.rotate;
+		const auto& t = dalcTransform.translate;
+		float3 dalcColors[6];
+		dalcColors[0] = float3{ m.entry[0][0] + t.x, m.entry[1][0] + t.y, m.entry[2][0] + t.z };     // +X
+		dalcColors[1] = float3{ -m.entry[0][0] + t.x, -m.entry[1][0] + t.y, -m.entry[2][0] + t.z };  // -X
+		dalcColors[2] = float3{ m.entry[0][1] + t.x, m.entry[1][1] + t.y, m.entry[2][1] + t.z };     // +Y
+		dalcColors[3] = float3{ -m.entry[0][1] + t.x, -m.entry[1][1] + t.y, -m.entry[2][1] + t.z };  // -Y
+		dalcColors[4] = float3{ m.entry[0][2] + t.x, m.entry[1][2] + t.y, m.entry[2][2] + t.z };     // +Z
+		dalcColors[5] = float3{ -m.entry[0][2] + t.x, -m.entry[1][2] + t.y, -m.entry[2][2] + t.z };  // -Z
+
+		SphericalHarmonics::SH2Color dalcSH = SphericalHarmonics::DALCToSH(dalcColors);
+		data.AmbientSHR = { dalcSH.r.c0, dalcSH.r.c1[0], dalcSH.r.c1[1], dalcSH.r.c1[2] };
+		data.AmbientSHG = { dalcSH.g.c0, dalcSH.g.c1[0], dalcSH.g.c1[1], dalcSH.g.c1[2] };
+		data.AmbientSHB = { dalcSH.b.c0, dalcSH.b.c1[0], dalcSH.b.c1[1], dalcSH.b.c1[2] };
+	}
+}
+
+void State::BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior)
+{
+	// Everything that isn't lighting (camera, buffer size, frame counters, HDR) stays the world's.
+	SharedDataCB data = sharedData;
+	if (a_sun) {
+		// As UpdateSharedData colours the world's light (Linear Lighting's working space and scale).
+		auto& linearLighting = globals::features::linearLighting;
+		const float intensity = a_sun->GetLightRuntimeData().fade * linearLighting.GetSunlightScale(a_sun);
+		const Util::ColorSpace::LightColor color{ .color = linearLighting.LightColorToWorking(a_sun), .intensity = intensity, .alpha = intensity };
+		data.DirLightColor = color.GetColor();
+		const auto& direction = a_sun->GetWorldDirection();
+		data.DirLightDirection = { -direction.x, -direction.y, -direction.z, 0.0f };
+		data.DirLightDirection.Normalize();
+	}
+	// Depth is turned back into distance with the pass's own near and far (VSM picks its cascade
+	// by it): with the world camera's, a city gate's portal camera, whose near plane stands at the
+	// far gate, gave every pixel a fraction of its distance, and the shadows behind the gate changed
+	// as the player walked up to it.
+	if (portalDepthRange.y > 0.0f) {
+		const float cameraNear = portalDepthRange.x, cameraFar = portalDepthRange.y;
+		data.CameraData = { cameraFar, cameraNear, cameraFar - cameraNear, cameraFar * cameraNear };
+	}
+	data.InInterior = a_interior;
+	data.HideSky = a_interior;
+	// What SeamlessSkyrim sends for the pass: the far door's clip, and the one space it draws.
+	std::ranges::copy(seamlessData[1], data.SeamlessData);
+	// The world's shadow maps are of the world, not of the other side of the door. The other side's
+	// own, when the plugin rendered them: its sun, its cascades around the portal camera.
+	portalShadowsBound = !a_interior && portalShadows.light && portalShadows.shadowMaps && globals::features::volumetricShadows.loaded;
+	data.HasDirectionalShadows = portalShadowsBound;
+	if (portalShadowsBound) {
+		globals::deferred->UploadShadowLight(portalShadows.light);
+		globals::features::volumetricShadows.Build(portalShadows.shadowMaps, portalShadows.volumetricShadowMaps);
+	}
+	// The caller has just loaded the other side's directional ambient (Sky::SetDirectionalAmbientColors).
+	SetAmbientSH(data, globals::game::smState->directionalAmbientTransform);
+	sharedDataCB->Update(data);
+	// Feature settings that depend on interior/exterior follow the space the pass draws.
+	Util::SetInteriorOverride(a_interior);
+	portalSharedDataActive = true;  // read by the features while building their data
+	{
+		auto [features, size] = GetFeatureBufferData(false);
+		featureDataCB->Update(features, size);
+	}
+}
+
+void State::EndPortalSharedData()
+{
+	portalSharedDataActive = false;
+	Util::SetInteriorOverride(std::nullopt);
+	if (std::exchange(portalShadowsBound, false)) {
+		globals::deferred->CopyShadowLightData();
+		globals::features::volumetricShadows.RestoreWorld();
+	}
+	sharedDataCB->Update(sharedData);
+	auto [features, size] = GetFeatureBufferData(lastFeatureDataInWorld);
+	featureDataCB->Update(features, size);
+}
+
 void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] bool a_prepass)
 {
 	if (preExposureFrame != frameCount) {
@@ -1727,21 +1820,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 		}
 
-		// DALC to SH
-		const auto& m = dalcTransform.rotate;
-		const auto& t = dalcTransform.translate;
-		float3 dalcColors[6];
-		dalcColors[0] = float3{ m.entry[0][0] + t.x, m.entry[1][0] + t.y, m.entry[2][0] + t.z };     // +X
-		dalcColors[1] = float3{ -m.entry[0][0] + t.x, -m.entry[1][0] + t.y, -m.entry[2][0] + t.z };  // -X
-		dalcColors[2] = float3{ m.entry[0][1] + t.x, m.entry[1][1] + t.y, m.entry[2][1] + t.z };     // +Y
-		dalcColors[3] = float3{ -m.entry[0][1] + t.x, -m.entry[1][1] + t.y, -m.entry[2][1] + t.z };  // -Y
-		dalcColors[4] = float3{ m.entry[0][2] + t.x, m.entry[1][2] + t.y, m.entry[2][2] + t.z };     // +Z
-		dalcColors[5] = float3{ -m.entry[0][2] + t.x, -m.entry[1][2] + t.y, -m.entry[2][2] + t.z };  // -Z
-
-		SphericalHarmonics::SH2Color dalcSH = SphericalHarmonics::DALCToSH(dalcColors);
-		data.AmbientSHR = { dalcSH.r.c0, dalcSH.r.c1[0], dalcSH.r.c1[1], dalcSH.r.c1[2] };
-		data.AmbientSHG = { dalcSH.g.c0, dalcSH.g.c1[0], dalcSH.g.c1[1], dalcSH.g.c1[2] };
-		data.AmbientSHB = { dalcSH.b.c0, dalcSH.b.c1[0], dalcSH.b.c1[1], dalcSH.b.c1[2] };
+		SetAmbientSH(data, dalcTransform);
 
 		data.HDRData = globals::features::hdrDisplay.GetSharedDataHDR();
 
@@ -1753,10 +1832,17 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		data.MasserColor = lighting.masser.GetColor();
 		data.SecundaColor = lighting.secunda.GetColor();
 		data.TonemapOwner = static_cast<uint>(postProcessingFallback ? TonemapOwner::kPostProcessingFallback : GetTonemapOwner());
-		sharedDataCB->Update(data);
+
+		// SeamlessSkyrim: the doorways and the merged spaces' light, as its plugin laid them out.
+		std::ranges::copy(seamlessData[0], data.SeamlessData);
+
+		if (!portalSharedDataActive) {
+			sharedDataCB->Update(data);
+		}
 	}
 
-	{
+	lastFeatureDataInWorld = a_inWorld;
+	if (!portalSharedDataActive) {
 		auto [data, size] = GetFeatureBufferData(a_inWorld);
 
 		featureDataCB->Update(data, size);

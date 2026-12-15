@@ -1129,6 +1129,15 @@ PS_OUTPUT main(PS_INPUT input)
 #	if !defined(MOTIONVECTORS_NORMALS)
 		float fogFactor = input.FogParam.w;
 		float3 fogColor = input.FogParam.xyz;
+		// SeamlessSkyrim: the street merged into an interior is fogged as outdoors, its effects too
+		// (as in Lighting.hlsl). The interior's fog, a few thousand units deep and dark, turned the
+		// mist banks in front of the distant mountains black.
+		float3 seamlessFogColor;
+		float seamlessFogAmount;
+		if (SeamlessShapeRemote && SharedData::SeamlessRemoteFog(input.WorldPosition.xyz, false, SeamlessShapeRoom, seamlessFogColor, seamlessFogAmount)) {
+			fogColor = seamlessFogColor;
+			fogFactor = seamlessFogAmount;
+		}
 #		if defined(IBL)
 	if (SharedData::iblSettings.EnableIBL) {
 		fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);

@@ -2,6 +2,9 @@
 
 #include "Utils/ColorSpace.h"
 
+// SeamlessSkyrim: float4s its plugin sends for the shaders, as Render::ShaderData there.
+inline constexpr int kSeamlessData = 64;
+
 struct alignas(16) SharedDataCB
 {
 	float4 WaterData[25];
@@ -35,6 +38,8 @@ struct alignas(16) SharedDataCB
 	float RcpPreExposure = 1.0f;
 	float PreviousPreExposure = 1.0f;
 	float PreExposureHistoryRatio = 1.0f;
+	// SeamlessSkyrim: what its plugin sends (SeamlessPortal_SetShaderData), laid out by Common/Seamless.hlsli.
+	float4 SeamlessData[kSeamlessData];
 };
 STATIC_ASSERT_ALIGNAS_16(SharedDataCB);
 

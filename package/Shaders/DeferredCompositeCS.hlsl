@@ -221,7 +221,10 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 	if (abs(depth - FrameBuffer::FarPlaneDepth()) > 1e-6 && SharedData::ssgiSettings.Enabled != 0) {
 		float3 multiBounceSSGIAo = 1.0;
 		ssgiAo = IsSkinMask(MasksTexture[dispatchID.xy].xy) ? SampleSSGIAOSkin(dispatchID.xy) : SampleSSGIAO(dispatchID.xy);
-		if (SharedData::ssgiSettings.ReplaceAmbient == 0)
+		// SeamlessSkyrim: a space merged in behind a door may keep its own ambient (Lighting.hlsl, seamlessOwnAmbient).
+		const bool replaceAmbient = SharedData::ssgiSettings.ReplaceAmbient != 0 &&
+		                            !SharedData::SeamlessOwnAmbientPixel(positionWS.xyz);
+		if (!replaceAmbient)
 			ssgiAo = pow(max(ssgiAo, EPSILON_DIVISION), SharedData::ssgiSettings.AOPower);
 		float3 linAlbedo = ColorManagement::SceneToLinear(albedo / Color::PBRLightingScale);
 		float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
@@ -231,7 +234,7 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 #	endif
 		multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
 
-		if (SharedData::ssgiSettings.ReplaceAmbient != 0) {
+		if (replaceAmbient) {
 			// IL replaces directional ambient in the deferred main view, so there is no ambient term to reconstruct here.
 			linDiffuseColor *= sqrt(multiBounceSSGIAo);
 #	if defined(CAPSULE_SHADOWS)
@@ -240,8 +243,20 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 		} else {
 			float3 directionalAmbientColor = 0;
 
+			// SeamlessSkyrim: the street merged into an interior, seen through the doorway, takes its
+			// ambient's colour from its own light (and the sky's IBL, as outdoors), not from the interior's.
+			const bool seamlessStreet = depth < 1 && SharedData::SeamlessStreetPixel(positionWS.xyz);
+			const float3 seamlessStreetDALC = Color::Ambient(ColorManagement::SRGBToWorking(max(0, SharedData::SeamlessRemoteAmbientFor(normalWS, 0))) * SharedData::SeamlessRemoteDirDirection(0).w);
+
 #	if defined(IBL)
-			if (SharedData::iblSettings.EnableIBL) {
+			if (seamlessStreet && SharedData::SeamlessStreetIBL()) {
+				directionalAmbientColor = ImageBasedLighting::GetStreetDiffuseIBL(seamlessStreetDALC, -normalWS) * albedo;
+
+				directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
+				directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
+				directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
+				directionalAmbientColor = max(0, directionalAmbientColor);
+			} else if (SharedData::iblSettings.EnableIBL && !seamlessStreet) {
 				float3 vanillaDALC = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 
 #		if defined(SKYLIGHTING)
@@ -258,7 +273,7 @@ void SampleSSRTracedSpecular(uint2 pixCoord, out float3 specularRadiance, out fl
 			} else
 #	endif
 			{
-				directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
+				directionalAmbientColor = seamlessStreet ? seamlessStreetDALC : Color::Ambient(max(0, SharedData::GetAmbient(normalWS)));
 				directionalAmbientColor *= albedo;
 
 				directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);

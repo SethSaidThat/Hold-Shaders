@@ -417,8 +417,20 @@ namespace Util
 		return bound.radius * 0.70710678f / distance;
 	}
 
+	namespace
+	{
+		std::optional<bool> interiorOverride;
+	}
+
+	void SetInteriorOverride(std::optional<bool> a_interior)
+	{
+		interiorOverride = a_interior;
+	}
+
 	bool IsInterior()
 	{
+		if (interiorOverride)
+			return *interiorOverride;
 		auto tes = RE::TES::GetSingleton();
 		if (tes && !tes->interiorCell) {
 			if (auto worldSpace = tes->GetRuntimeData2().worldSpace) {
