@@ -3379,6 +3379,42 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	diffuseColor += lightsDiffuseColor;
 	specularColor += lightsSpecularColor;
 
+#	if defined(CHARACTER_LIGHT_LIMITER) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LOD) && !defined(TREE_ANIM)
+	// Character Light Limiter (Icyspring, Nexus 202256, GPL-3.0-or-later): a soft-knee cap on the DIRECT light that reaches
+	// skin, hair and eyes (and, by setting, other skinned meshes), compared in linear space before emission and ambient are added.
+#		if defined(SKIN) || defined(HAIR) || defined(EYE)
+	const bool cllMaterial = true;
+#		else
+	const bool cllMaterial = SharedData::characterLightLimiterSettings.IncludeSkinned != 0 &&
+	                         (Permutation::VertexShaderDescriptor & Permutation::LightingFlags::Skinned) != 0;
+#		endif
+	if (SharedData::characterLightLimiterSettings.Enabled && cllMaterial && inWorld && !Permutation::RenderToUI) {
+		float3 cllDiffuse = diffuseColor;
+#		if defined(TRUE_PBR)
+		cllDiffuse = max(cllDiffuse, coatLightsDiffuseColor);
+#		endif
+		float3 cllSpecular = specularColor;
+#		if !defined(TRUE_PBR)
+		if (HasSpecular())
+			cllSpecular *= MaterialData.y;
+#		endif
+		float3 cllDirect = ColorManagement::SceneToLinear(max(0.0, cllDiffuse + transmissionColor)) + max(0.0, cllSpecular);
+		float cllPeak = max(cllDirect.r, max(cllDirect.g, cllDirect.b));
+		float cllCap = max(0.001, SharedData::characterLightLimiterSettings.MaxDirect);
+		float cllKnee = cllCap * clamp(SharedData::characterLightLimiterSettings.KneeRatio, 0.0, 0.999);
+		if (cllPeak > cllKnee) {
+			float cllWidth = cllCap - cllKnee;
+			float cllLimited = cllKnee + cllWidth * ((cllPeak - cllKnee) / (cllWidth + cllPeak - cllKnee));
+			float cllScale = cllLimited / cllPeak;
+			float cllSceneScale = ColorManagement::LinearToScene(cllScale.xxx).x;
+			diffuseColor *= cllSceneScale;
+			coatLightsDiffuseColor *= cllSceneScale;
+			transmissionColor *= cllSceneScale;
+			specularColor *= cllScale;
+		}
+	}
+#	endif
+
 #	if defined(EYE) && defined(VANILLA_EYE_NORMAL)
 	worldNormal.xyz = input.EyeNormal;
 #	endif  // EYE

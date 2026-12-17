@@ -10,6 +10,7 @@ struct GrassCollision;
 struct GrassLighting;
 struct GrassOptimizations;
 struct HairSpecular;
+struct CharacterLightLimiter;
 struct HiZOcclusion;
 struct HorizonFix;
 struct IBL;
@@ -125,6 +126,7 @@ namespace globals
 		extern GrassLighting grassLighting;
 		extern GrassOptimizations grassOptimizations;
 		extern HairSpecular hairSpecular;
+		extern CharacterLightLimiter characterLightLimiter;
 		extern HiZOcclusion hiZOcclusion;
 		extern HorizonFix horizonFix;
 		extern IBL ibl;

@@ -22,6 +22,7 @@
 #include "Features/HairBacklighting.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
+#include "Features/CharacterLightLimiter.h"
 #include "Features/HeatHaze.h"
 #include "Features/Rainbows.h"
 #include "Features/HiZOcclusion.h"
@@ -96,6 +97,7 @@ namespace globals
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
+		CharacterLightLimiter characterLightLimiter{};
 		HiZOcclusion hiZOcclusion{};
 		HorizonFix horizonFix{};
 		InteriorSun interiorSun{};
