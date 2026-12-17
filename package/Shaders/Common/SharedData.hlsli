@@ -818,6 +818,15 @@ namespace SharedData
 		float2 pad0;
 	};
 
+	// Character Light Limiter (port of Icyspring's CS 2.0.3 build, Nexus 202256, GPL-3.0-or-later)
+	struct CharacterLightLimiterSettings
+	{
+		uint Enabled;
+		float MaxDirect;
+		float KneeRatio;
+		uint IncludeSkinned;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -853,6 +862,7 @@ namespace SharedData
 		PhysSkyData physSkyData;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		WaterCustomizationSettings waterCustomizationSettings;
+		CharacterLightLimiterSettings characterLightLimiterSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

@@ -11,6 +11,7 @@
 #include "Features/GrassLighting.h"
 #include "Features/HairBacklighting.h"
 #include "Features/HairSpecular.h"
+#include "Features/CharacterLightLimiter.h"
 #include "Features/HorizonFix.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
@@ -90,5 +91,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::postProcessing.GetCommonBufferData(),
 		globals::features::physicalSky.cbData,
 		globals::features::viewAtmosphere.settings,
-		globals::features::waterCustomization.GetCommonBufferData());
+		globals::features::waterCustomization.GetCommonBufferData(),
+		globals::features::characterLightLimiter.settings);
 }

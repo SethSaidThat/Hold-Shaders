@@ -22,6 +22,7 @@
 #include "Features/HairBacklighting.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
+#include "Features/CharacterLightLimiter.h"
 #include "Features/HeatHaze.h"
 #include "Features/Rainbows.h"
 #include "Features/HiZOcclusion.h"
@@ -246,6 +247,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::waterCustomization,
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
+		&globals::features::characterLightLimiter,
 		&globals::features::interiorSun,
 		&globals::features::terrainVariation,
 		&globals::features::ibl,
