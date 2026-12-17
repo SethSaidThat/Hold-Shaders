@@ -235,6 +235,71 @@ namespace ShaderDDC
 			return identity;
 		}
 
+		// Another SKSE plugin can point this DLL's d3dcompiler_47.dll imports at its own code and change the shader text before
+		// it compiles (Soaked Through / Wet and Sweat, KSAB). The on-disk source then no longer says what was compiled, so a
+		// cached blob would be reused after such a plugin is added, updated or removed. This lists every compiler import that
+		// points outside d3dcompiler_47.dll, with the module it points into (path, build time, image size). Read on every
+		// lookup: a plugin may hook after the first shaders were compiled, and a key must describe the state at compile time.
+		std::string GetInjectorIdentity()
+		{
+			std::string out;
+			HMODULE self = nullptr;
+			const auto compiler = GetModuleHandleW(L"d3dcompiler_47.dll");
+			if (!compiler || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+								 reinterpret_cast<LPCWSTR>(&GetInjectorIdentity), &self) || !self)
+				return out;
+			const auto base = reinterpret_cast<const uint8_t*>(self);
+			const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+			const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+			if (!dir.VirtualAddress)
+				return out;
+			for (auto desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); desc->Name; ++desc) {
+				if (_stricmp(reinterpret_cast<const char*>(base + desc->Name), "d3dcompiler_47.dll") != 0 || !desc->OriginalFirstThunk)
+					continue;
+				auto names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + desc->OriginalFirstThunk);
+				auto targets = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
+				for (; names->u1.AddressOfData; ++names, ++targets) {
+					if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
+						continue;
+					const auto name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name;
+					HMODULE owner = nullptr;
+					if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+							reinterpret_cast<LPCWSTR>(targets->u1.Function), &owner) || owner == compiler)
+						continue;
+					wchar_t file[MAX_PATH]{};
+					if (owner)
+						GetModuleFileNameW(owner, file, MAX_PATH);
+					uint32_t stamp = 0, image = 0;
+					if (owner) {
+						const auto ob = reinterpret_cast<const uint8_t*>(owner);
+						const auto ont = reinterpret_cast<const IMAGE_NT_HEADERS*>(ob + reinterpret_cast<const IMAGE_DOS_HEADER*>(ob)->e_lfanew);
+						stamp = ont->FileHeader.TimeDateStamp;
+						image = ont->OptionalHeader.SizeOfImage;
+					}
+					out += std::format("{}={}|{:08X}|{:08X};", reinterpret_cast<const char*>(name), Util::WStringToString(file), stamp, image);
+				}
+			}
+			return out;
+		}
+
+		// With a compiler import redirected, the text that gets compiled is what the hooked preprocessor returns, includes and
+		// all (an injector can add #includes of its own files). Preprocess through the import, so the hook runs, and hash that.
+		std::optional<Digest> GetInjectedSourceDigest(const std::filesystem::path& a_source, const D3D_SHADER_MACRO* a_macros)
+		{
+			std::ifstream file(a_source, std::ios::binary);
+			const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+			if (text.empty())
+				return std::nullopt;
+			const auto name = Util::WStringToString(a_source.wstring());
+			winrt::com_ptr<ID3DBlob> preprocessed;
+			winrt::com_ptr<ID3DBlob> errors;
+			if (FAILED(D3DPreprocess(text.data(), text.size(), name.c_str(), a_macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, preprocessed.put(), errors.put())) || !preprocessed)
+				return std::nullopt;
+			Sha256 sha;
+			sha.Update(preprocessed->GetBufferPointer(), preprocessed->GetBufferSize());
+			return sha.Finish();
+		}
+
 		std::wstring ToHex(std::span<const uint8_t> a_bytes)
 		{
 			static constexpr wchar_t kDigits[] = L"0123456789abcdef";
@@ -281,6 +346,15 @@ namespace ShaderDDC
 			key.UpdateText(macro->Definition ? macro->Definition : "");
 		}
 		key.Update(sourceDigest.data(), sourceDigest.size());
+		// Hold Shaders: a plugin that rewrites shader text through our compiler imports makes the key cover it, so adding,
+		// updating or removing it rebuilds the cache by itself. Nothing changes when no import is redirected.
+		if (const auto injectors = GetInjectorIdentity(); !injectors.empty()) {
+			key.UpdateText(injectors);
+			if (const auto injected = GetInjectedSourceDigest(source, a_macros))
+				key.Update(injected->data(), injected->size());
+			else
+				key.UpdateValue(uint32_t{ 0xFFFFFFFF });
+		}
 
 		const auto keyDigest = key.Finish();
 		if (!keyDigest)
