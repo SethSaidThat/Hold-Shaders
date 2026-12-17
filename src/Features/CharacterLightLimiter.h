@@ -8,9 +8,6 @@
 // in Lighting.hlsl (CHARACTER_LIGHT_LIMITER); settings reach it through SharedData::characterLightLimiterSettings.
 struct CharacterLightLimiter : Feature
 {
-private:
-	static constexpr std::string_view MOD_ID = "202256";
-
 public:
 	virtual inline std::string GetName() override { return "Character Light Limiter"; }
 	virtual std::string GetDisplayName() override { return T("feature.character_light_limiter.name", "Character Light Limiter"); }
@@ -29,7 +26,8 @@ public:
 	/** @brief Returns true only for the Lighting shader type. */
 	virtual bool HasShaderDefine(RE::BSShader::Type shaderType) override { return shaderType == RE::BSShader::Type::Lighting; };
 
-	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
+	// Its page on Modhold (requirements on Modhold first): the Hold Shaders port of the feature.
+	virtual inline std::string GetFeatureModLink() override { return "https://modholdmods.com/m/5310"; }
 
 	struct alignas(16) Settings
 	{
