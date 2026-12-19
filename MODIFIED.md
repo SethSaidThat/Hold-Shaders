@@ -69,3 +69,6 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   shader part of Bottled Shaders' 9202b81bd). package/Shaders/ISHDR.hlsl gamma-encodes that picture afterwards, which made the
   noise 4 to 5 times too strong in dark areas: a visible dot pattern. ISHDR adds its own noise after the encode, as before.
 - The shader cache key also covers plugins that rewrite shader text through this DLL's compiler imports (src/ShaderDDC.cpp).
+- 2.0.0-hold.21 (19 Dec 2026): new feature Wade In Water (src/Features/WadeInWater.*, features/Wade In Water): characters slow
+  down in water. Code based on Wade In Water Redone by doodlum (MIT, Copyright (c) 2022 Tim); idea and default numbers from Loki's
+  Wade In Water. No plugin, no spells. The "staging buffers are full" warning (HiZ Occlusion) is written once per 1000 times.

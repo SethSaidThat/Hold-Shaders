@@ -1587,8 +1587,11 @@ void HiZOcclusion::ExecuteVisibilityTests()
 
 		// Check if we have a free staging buffer
 		if (readbackState.numPendingReads >= AsyncReadbackState::BUFFER_COUNT) {
-			logger::warn("All {} staging buffers are full! GPU readback is severely delayed. Skipping oldest buffer.",
-				AsyncReadbackState::BUFFER_COUNT);
+			// Once per 1000 times: a slow GPU can hit this every frame and fill the log
+			static uint32_t fullCount = 0;
+			if (fullCount++ % 1000 == 0)
+				logger::warn("All {} staging buffers are full! GPU readback is severely delayed. Skipping oldest buffer. ({} times so far)",
+					AsyncReadbackState::BUFFER_COUNT, fullCount);
 			const uint32_t oldestIdx = readbackState.readIndex;
 			ReleaseReadbackSlot(oldestIdx);
 			readbackState.readIndex = (oldestIdx + 1) % AsyncReadbackState::BUFFER_COUNT;

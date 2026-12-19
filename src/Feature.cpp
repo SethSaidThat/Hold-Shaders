@@ -63,6 +63,7 @@
 #include "Features/VolumetricShadows.h"
 #include "Features/ReverseZ.h"
 #include "Features/WaterCustomization.h"
+#include "Features/WadeInWater.h"
 #include "Features/WaterEffects.h"
 #include "Features/WetnessEffects.h"
 #include "I18n/I18n.h"
@@ -248,6 +249,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
 		&globals::features::characterLightLimiter,
+		&globals::features::wadeInWater,
 		&globals::features::interiorSun,
 		&globals::features::terrainVariation,
 		&globals::features::ibl,

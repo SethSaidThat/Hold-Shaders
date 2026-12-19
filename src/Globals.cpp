@@ -64,6 +64,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterCustomization.h"
+#include "Features/WadeInWater.h"
 #include "Features/WaterEffects.h"
 #include "Features/ReverseZ.h"
 #include "Features/WetnessEffects.h"
@@ -119,6 +120,7 @@ namespace globals
 		VolumetricLighting volumetricLighting{};
 		ViewAtmosphere viewAtmosphere{};
 		WaterCustomization waterCustomization{};
+		WadeInWater wadeInWater{};
 		WaterEffects waterEffects{};
 		PerformanceOverlay performanceOverlay{};
 		WetnessEffects wetnessEffects{};
