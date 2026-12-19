@@ -40,7 +40,7 @@ jobs:
               run: |
                   mkdir -p out; cd out
                   echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
-                  find ../build/ALL ../dist -name "HoldShaders.dll" -size +1M -print -quit 2>/dev/null | while read -r f; do cp "$f" HoldShaders.dll; sha256sum HoldShaders.dll >> result.txt; done
+                  find ../build/ALL ../dist -name "CommunityShaders.dll" -size +1M -print -quit 2>/dev/null | while read -r f; do cp "$f" CommunityShaders.dll; sha256sum CommunityShaders.dll >> result.txt; done
                   ls ../dist >> result.txt 2>/dev/null || true
                   git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
                   git add -A; git commit -q -m "Build result for $GITHUB_SHA"
