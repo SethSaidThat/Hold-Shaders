@@ -64,3 +64,8 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   words whole ("Inn" but not "Inner Sanctum"), uses the same word lists as Modhold Core's patch, logs its totals per rule,
   logs the fog values of the first three changed buildings the player enters (runtime proof), and can be switched off in
   SKSE/Plugins/CommunityShaders/HoldShaders.ini ([Interior Fog] bFogOffInBuildings, default 1).
+- 2.0.0-hold.20 (19 Dec 2026): Post Processing no longer adds noise to the graded picture while it is still linear
+  (features/Post Processing: ColorGrading/Apply.hlsli, ColorGrading/colorgrading.hlsl, Composite/composite.ps.hlsl, undoing the
+  shader part of Bottled Shaders' 9202b81bd). package/Shaders/ISHDR.hlsl gamma-encodes that picture afterwards, which made the
+  noise 4 to 5 times too strong in dark areas: a visible dot pattern. ISHDR adds its own noise after the encode, as before.
+- The shader cache key also covers plugins that rewrite shader text through this DLL's compiler imports (src/ShaderDDC.cpp).
