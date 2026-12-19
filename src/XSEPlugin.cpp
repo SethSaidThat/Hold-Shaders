@@ -63,7 +63,7 @@ extern "C" DLLEXPORT bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface* a_s
 		Plugin::BUILD_HASH.empty() ? "unknown" : Plugin::BUILD_HASH,
 		Plugin::BUILD_DIRTY ? " (dirty)" : "");
 	logger::info("{}", Plugin::CREDITS);
-	SKSE::AllocTrampoline(1 << 10);
+	SKSE::AllocTrampoline(1 << 11);
 	return Load();
 }
 
