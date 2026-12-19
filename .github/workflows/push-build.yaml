@@ -1,0 +1,47 @@
+# Builds the plugin when this branch is pushed and puts the DLL, its log and the result on the branch "<branch>-out".
+name: Build on push
+on:
+    push:
+        branches: ["*-ci"]
+permissions:
+    contents: read
+concurrency:
+    group: push-build-${{ github.ref }}
+    cancel-in-progress: true
+jobs:
+    build:
+        runs-on: windows-2025
+        permissions:
+            contents: write
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  submodules: recursive
+                  persist-credentials: false
+            - name: Setup Build Environment
+              uses: ./.github/actions/setup-build-environment
+              with:
+                  cache-key-suffix: "cpp-vs2026"
+            - name: Build
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force out | Out-Null
+                  cmake --preset ALL 2>&1 | Tee-Object out/configure.log
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  cmake --build --preset ALL 2>&1 | Tee-Object out/build.log
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+            - name: Hand back the result
+              if: always()
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RESULT: ${{ job.status }}
+              run: |
+                  mkdir -p out; cd out
+                  echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+                  find ../build/ALL ../dist -name "HoldShaders.dll" -size +1M -print -quit 2>/dev/null | while read -r f; do cp "$f" HoldShaders.dll; sha256sum HoldShaders.dll >> result.txt; done
+                  ls ../dist >> result.txt 2>/dev/null || true
+                  git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add -A; git commit -q -m "Build result for $GITHUB_SHA"
+                  git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q -f "https://github.com/$GITHUB_REPOSITORY.git" "out:${GITHUB_REF_NAME}-out"
