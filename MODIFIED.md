@@ -74,3 +74,6 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   Wade In Water. No plugin, no spells. The "staging buffers are full" warning (HiZ Occlusion) is written once per 1000 times.
 - 2.0.0-hold.22 (19 Dec 2026): Snow Deformation leaves no raised snow around the words the Greybeards write on the ground
   (Effects\GreybeardWords), which it used to cover (src/Features/SnowDeformation.*, ScanWords). Code only, no shader changed.
+- 2.0.0-hold.23 (20 Dec 2026): a mod list can name the look it installed ([Look] sListLook in HoldShaders.ini). It is switched on once,
+  when the name changes; after that what the player picks on the Presets page wins (src/Presets/UnifiedPresetCatalog.*,
+  ApplyListLook). Code only, no shader changed.
