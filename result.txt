@@ -1,0 +1,4 @@
+success 97bfc7a482fe3a8981d3c16bc1eab2df75e02761 run 50567457045
+source SethSaidThat/Hold-Shaders 7575d4d2d3b6aa3d5e35a7cc19305a9f2125288b
+e6bcd144128d2771dac47f1bff56c7617594d9999f1e45590b71e31e8a4acbc4 *FeetOfSkyrim.dll
+44686c152dd0710761d1b059d4eae50f2be93eaa13cd58c74cfbf70bc07ef2b4 *FeetOfSkyrim.pdb

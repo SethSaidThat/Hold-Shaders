@@ -1,0 +1,157 @@
+Preset CMake variables:
+
+  CMAKE_CONFIGURATION_TYPES="Debug;RelWithDebInfo"
+  CMAKE_CXX_EXTENSIONS="OFF"
+  CMAKE_CXX_FLAGS="/W4 /sdl /MP /Zc:preprocessor /EHsc /fp:fast /Zc:rvalueCast /permissive- /external:W0"
+  CMAKE_CXX_FLAGS_DEBUG="/Zi /Od /RTC1"
+  CMAKE_CXX_FLAGS_RELWITHDEBINFO="/Zi /O2 /Ob2 /Oi /GL /DNDEBUG"
+  CMAKE_CXX_STANDARD="23"
+  CMAKE_CXX_STANDARD_REQUIRED="ON"
+  CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded$<$<CONFIG:Debug>:Debug>"
+
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- The CXX compiler identification is MSVC 19.44.35230.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Populating commonlibsse
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/commonlibsse-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'commonlibsse-populate'
+  Performing download step (git clone) for 'commonlibsse-populate'
+  Cloning into 'CommonLibSSE'...
+  HEAD is now at 3d8161461 chore(release): 6.7.0 [skip ci]
+  Submodule 'openvr' (https://github.com/ValveSoftware/openvr.git) registered for path 'extern/openvr'
+  Cloning into 'C:/b/FeetOfSkyrim/FeetOfSkyrim/extern/CommonLibSSE/extern/openvr'...
+  Submodule path 'extern/openvr': checked out '60eb187801956ad277f1cae6680e3a410ee0873b'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/commonlibsse-subbuild/CMakeLists.txt
+  Performing update step for 'commonlibsse-populate'
+  -- Already at requested ref: 3d81614617910e7f34b33d8750881811b5e36445
+  No patch step for 'commonlibsse-populate'
+  No configure step for 'commonlibsse-populate'
+  No build step for 'commonlibsse-populate'
+  No install step for 'commonlibsse-populate'
+  No test step for 'commonlibsse-populate'
+  Completed 'commonlibsse-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/commonlibsse-subbuild/CMakeLists.txt
+-- [FetchContent_Populate_No_Submodules] Cloning https://github.com/microsoft/DirectXTK → C:/b/FeetOfSkyrim/FeetOfSkyrim/extern/CommonLibSSE/extern/DirectXTK
+-- Populating spdlog
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/spdlog-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'spdlog-populate'
+  Performing download step (git clone) for 'spdlog-populate'
+  Cloning into 'spdlog'...
+  HEAD is now at 79524ddd spdlog version 1.17.0
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/spdlog-subbuild/CMakeLists.txt
+  Performing update step for 'spdlog-populate'
+  -- Already at requested tag: v1.17.0
+  No patch step for 'spdlog-populate'
+  No configure step for 'spdlog-populate'
+  No build step for 'spdlog-populate'
+  No install step for 'spdlog-populate'
+  No test step for 'spdlog-populate'
+  Completed 'spdlog-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/spdlog-subbuild/CMakeLists.txt
+-- Populating imgui
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.4s)
+-- Generating done (0.1s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/imgui-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'imgui-populate'
+  Performing download step (git clone) for 'imgui-populate'
+  Cloning into 'imgui'...
+  HEAD is now at 6d910d548 Version 1.92.5
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/imgui-subbuild/CMakeLists.txt
+  Performing update step for 'imgui-populate'
+  -- Already at requested tag: v1.92.5
+  No patch step for 'imgui-populate'
+  No configure step for 'imgui-populate'
+  No build step for 'imgui-populate'
+  No install step for 'imgui-populate'
+  No test step for 'imgui-populate'
+  Completed 'imgui-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/imgui-subbuild/CMakeLists.txt
+-- Populating xbyak
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/xbyak-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'xbyak-populate'
+  Performing download step (git clone) for 'xbyak-populate'
+  Cloning into 'xbyak'...
+  HEAD is now at 9d8ff37 Merge branch 'dev'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/xbyak-subbuild/CMakeLists.txt
+  Performing update step for 'xbyak-populate'
+  -- Already at requested tag: v7.30
+  No patch step for 'xbyak-populate'
+  No configure step for 'xbyak-populate'
+  No build step for 'xbyak-populate'
+  No install step for 'xbyak-populate'
+  No test step for 'xbyak-populate'
+  Completed 'xbyak-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/xbyak-subbuild/CMakeLists.txt
+-- Populating json
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.4s)
+-- Generating done (0.0s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/json-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'json-populate'
+  Performing download step (git clone) for 'json-populate'
+  Cloning into 'json'...
+  HEAD is now at 55f93686c Merge branch 'release/3.12.0'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/json-subbuild/CMakeLists.txt
+  Performing update step for 'json-populate'
+  -- Already at requested tag: v3.12.0
+  No patch step for 'json-populate'
+  No configure step for 'json-populate'
+  No build step for 'json-populate'
+  No install step for 'json-populate'
+  No test step for 'json-populate'
+  Completed 'json-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/json-subbuild/CMakeLists.txt
+-- Populating simpleini
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- Configuring done (0.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng/simpleini-subbuild
+MSBuild version 17.14.60+43b635718 for .NET Framework
+
+  1>Checking Build System
+  1>Creating directories for 'simpleini-populate'
+  Performing download step (git clone) for 'simpleini-populate'
+  Cloning into 'simpleini'...
+  HEAD is now at 18fd1db Prepare for v4.25 release (#89)
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/simpleini-subbuild/CMakeLists.txt
+  Performing update step for 'simpleini-populate'
+  -- Already at requested tag: v4.25
+  No patch step for 'simpleini-populate'
+  No configure step for 'simpleini-populate'
+  No build step for 'simpleini-populate'
+  No install step for 'simpleini-populate'
+  No test step for 'simpleini-populate'
+  Completed 'simpleini-populate'
+  Building Custom Rule C:/b/FeetOfSkyrim/build/vs2022-ng/simpleini-subbuild/CMakeLists.txt
+-- Configuring done (98.6s)
+-- Generating done (0.2s)
+-- Build files have been written to: C:/b/FeetOfSkyrim/build/vs2022-ng
