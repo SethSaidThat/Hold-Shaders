@@ -18,7 +18,7 @@ jobs:
               uses: actions/checkout@v4
               with:
                   repository: SethSaidThat/hdtSMP64
-                  ref: 5f5ae1e9bdd3e230e47bd561c5d67420969386e9
+                  ref: 5f4602f797f94ad886bd0b9ee5814453469818a2
                   path: hdtSMP64
                   submodules: recursive
                   persist-credentials: false
@@ -32,7 +32,7 @@ jobs:
                       -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
                       -DVCPKG_MANIFEST_MODE=ON `
                       -DCompiledPluginsPath="$env:GITHUB_WORKSPACE/hdtSMP64/$b/plugins" `
-                      -DPROJECT_BUILD_INFO="modhold-settle-1.2.0-fix435-hanglog-5f5ae1e" `
+                      -DPROJECT_BUILD_INFO="modhold-settle-1.2.0-fix435-hanglog-5f4602f" `
                       -DBUILD_VALIDATOR_TESTS=ON 2>&1 | Tee-Object "$out/configure.log"
                   if ($LASTEXITCODE -ne 0) { exit 1 }
                   cmake --build $b --config Release 2>&1 | Tee-Object "$out/build.log"
@@ -48,7 +48,7 @@ jobs:
               run: |
                   mkdir -p "$GITHUB_WORKSPACE/out"; cd "$GITHUB_WORKSPACE/out"
                   echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
-                  echo "source SethSaidThat/hdtSMP64 5f5ae1e9bdd3e230e47bd561c5d67420969386e9" >> result.txt
+                  echo "source SethSaidThat/hdtSMP64 5f4602f797f94ad886bd0b9ee5814453469818a2" >> result.txt
                   for f in ../hdtSMP64/out/build/vs2022-windows-avx/plugins/SKSE/Plugins/hdtsmp64.dll ../hdtSMP64/out/build/vs2022-windows-avx/plugins/SKSE/Plugins/hdtsmp64.pdb; do if [ -f "$f" ]; then cp "$f" .; fi; done
                   if ls *.dll > /dev/null 2>&1; then
                       sha256sum *.dll *.pdb >> result.txt
