@@ -1,0 +1,60 @@
+# Builds FSMP for Settle (AVX) when this branch is pushed and puts the DLL, its PDB, the logs and the result on the branch "<branch>-out".
+name: Build on push
+on:
+    push:
+        branches: ["fsmp-settle-ci"]
+permissions:
+    contents: read
+concurrency:
+    group: push-build-${{ github.ref }}
+    cancel-in-progress: true
+jobs:
+    build:
+        runs-on: windows-2022
+        permissions:
+            contents: write
+        steps:
+            - name: Checkout the source
+              uses: actions/checkout@v4
+              with:
+                  repository: SethSaidThat/hdtSMP64
+                  ref: 5f5ae1e9bdd3e230e47bd561c5d67420969386e9
+                  path: hdtSMP64
+                  submodules: recursive
+                  persist-credentials: false
+            - name: Configure, build, test
+              shell: pwsh
+              working-directory: hdtSMP64
+              run: |
+                  $out = "$env:GITHUB_WORKSPACE/out"; $b = "out/build/vs2022-windows-avx"
+                  New-Item -ItemType Directory -Force $out, "$b/plugins/SKSE/Plugins" | Out-Null
+                  cmake --preset vs2022-windows-avx `
+                      -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+                      -DVCPKG_MANIFEST_MODE=ON `
+                      -DCompiledPluginsPath="$env:GITHUB_WORKSPACE/hdtSMP64/$b/plugins" `
+                      -DPROJECT_BUILD_INFO="modhold-settle-1.2.0-fix435-hanglog-5f5ae1e" `
+                      -DBUILD_VALIDATOR_TESTS=ON 2>&1 | Tee-Object "$out/configure.log"
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  cmake --build $b --config Release 2>&1 | Tee-Object "$out/build.log"
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  ctest --test-dir $b -C Release --output-on-failure 2>&1 | Tee-Object "$out/tests.log"
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+            - name: Hand back the result
+              if: always()
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RESULT: ${{ job.status }}
+              run: |
+                  mkdir -p "$GITHUB_WORKSPACE/out"; cd "$GITHUB_WORKSPACE/out"
+                  echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+                  echo "source SethSaidThat/hdtSMP64 5f5ae1e9bdd3e230e47bd561c5d67420969386e9" >> result.txt
+                  for f in ../hdtSMP64/out/build/vs2022-windows-avx/plugins/SKSE/Plugins/hdtsmp64.dll ../hdtSMP64/out/build/vs2022-windows-avx/plugins/SKSE/Plugins/hdtsmp64.pdb; do if [ -f "$f" ]; then cp "$f" .; fi; done
+                  if ls *.dll > /dev/null 2>&1; then
+                      sha256sum *.dll *.pdb >> result.txt
+                      7z a -tzip -mx=9 hdtsmp64_avx.zip ./*.dll ./*.pdb > /dev/null
+                      rm ./*.dll ./*.pdb
+                  fi
+                  git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add -A; git commit -q -m "Build result for $GITHUB_SHA"
+                  git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q -f "https://github.com/$GITHUB_REPOSITORY.git" "out:${GITHUB_REF_NAME}-out"
