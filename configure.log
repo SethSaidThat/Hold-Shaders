@@ -1,0 +1,897 @@
+-- Running vcpkg install
+Detecting compiler hash for triplet x64-windows-static-md-release...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+Detecting compiler hash for triplet x64-windows...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+The following packages will be built and installed:
+  * aom:x64-windows-static-md-release@3.13.1#1
+    bshoshany-thread-pool:x64-windows-static-md-release@5.1.0
+    catch2:x64-windows-static-md-release@3.13.0#1
+    clib-util:x64-windows-static-md-release@1.3.7#1 -- D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/clib-util
+    cppwinrt:x64-windows-static-md-release@2.0.250303.1
+    detours:x64-windows-static-md-release@4.0.1#8
+    devbench-api:x64-windows-static-md-release@1.0.0 -- D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/devbench-api
+    directx-headers:x64-windows-static-md-release@1.614.1
+  * directxmath:x64-windows-static-md-release@2026-03-12
+    directxtex[core,dx11]:x64-windows-static-md-release@2025-10-27
+    directxtk:x64-windows-static-md-release@2025-10-27
+  * eabase:x64-windows-static-md-release@2025-08-01
+    eastl:x64-windows-static-md-release@3.27.1
+    effects11:x64-windows-static-md-release@11.29#3
+    efsw:x64-windows-static-md-release@1.5.1
+    fmt:x64-windows-static-md-release@12.1.0
+    imgui[core,docking-experimental,dx11-binding,win32-binding]:x64-windows-static-md-release@1.92.6
+    libavif[aom,core]:x64-windows-static-md-release@1.4.1
+  * libjpeg-turbo:x64-windows-static-md-release@3.1.3
+  * libyuv:x64-windows-static-md-release@1916
+    magic-enum:x64-windows-static-md-release@0.9.7#1
+    nlohmann-json:x64-windows-static-md-release@3.12.0#2
+    pystring:x64-windows-static-md-release@1.1.4
+    rapidcsv:x64-windows-static-md-release@8.90
+    renderdoc:x64-windows-static-md-release@1.43 -- D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/renderdoc
+    spdlog[core,fmt,tz-offset]:x64-windows-static-md-release@1.17.0
+    stb:x64-windows-static-md-release@2024-07-29#1
+    tracy[core,crash-handler,on-demand]:x64-windows-static-md-release@0.14.2-20a293b3 -- D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/tracy
+    unordered-dense:x64-windows-static-md-release@4.8.1
+  * vcpkg-cmake:x64-windows@2024-04-23
+  * vcpkg-cmake-config:x64-windows@2024-05-23
+  * vcpkg-cmake-get-vars:x64-windows@2025-05-29
+    xbyak:x64-windows-static-md-release@7.28
+Additional packages (*) will be modified to complete this operation.
+%VCPKG_BINARY_SOURCES%: warning: The 'x-gha' binary caching backend has been removed. Consider using a NuGet-based binary caching provider instead, see extended documentation at https://learn.microsoft.com/vcpkg/users/binarycaching?WT.mc_id=vcpkg_inproduct_cli.
+  on expression: clear;x-gha,readwrite
+                                      ^
+Installing 1/33 bshoshany-thread-pool:x64-windows-static-md-release@5.1.0...
+bshoshany-thread-pool:x64-windows-static-md-release@5.1.0 package ABI: 8217e237adf62c6ce14363609e808dc1483ccd0cfaa45e383e20c0f2c24613c4
+Building bshoshany-thread-pool:x64-windows-static-md-release@5.1.0...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/bshoshany/thread-pool/archive/v5.1.0.tar.gz -> bshoshany-thread-pool-v5.1.0.tar.gz
+Successfully downloaded bshoshany-thread-pool-v5.1.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/bshoshany-thread-pool-v5.1.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/bshoshany-thread-pool/src/v5.1.0-31ea724873.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/bshoshany-thread-pool_x64-windows-static-md-release/include/BS_thread_pool.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/bshoshany-thread-pool_x64-windows-static-md-release/modules/BS.thread_pool.cppm
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/bshoshany-thread-pool_x64-windows-static-md-release/share/bshoshany-thread-pool/copyright
+-- Performing post-build validation
+Elapsed time to handle bshoshany-thread-pool:x64-windows-static-md-release: 535 ms
+Installing 2/33 clib-util:x64-windows-static-md-release@1.3.7#1...
+clib-util:x64-windows-static-md-release@1.3.7#1 package ABI: 647309d3d1b3e5323941e59a18000c33cb1465056df0121c5942cad77b9c6faa
+Building clib-util:x64-windows-static-md-release@1.3.7#1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/clib-util: info: installing overlay port from here
+Downloading https://github.com/powerof3/CLibUtil/archive/993aa55e7d963ba844d53888302587ebabb69547.tar.gz -> powerof3-CLibUtil-993aa55e7d963ba844d53888302587ebabb69547.tar.gz
+Successfully downloaded powerof3-CLibUtil-993aa55e7d963ba844d53888302587ebabb69547.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/powerof3-CLibUtil-993aa55e7d963ba844d53888302587ebabb69547.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/clib-util/src/ebabb69547-00e1652e50.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/bitmasks.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/constexpr_map.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/detail
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/detail/SimpleIni.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/detail/XoshiroCpp.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/distribution.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/editorID.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/hash.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/hotkeys.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/numeric.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/rng.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/simpleINI.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/singleton.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/string.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/include/ClibUtil/utils.hpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/clib-util_x64-windows-static-md-release/share/clib-util/copyright
+-- Performing post-build validation
+Elapsed time to handle clib-util:x64-windows-static-md-release: 549 ms
+Installing 3/33 cppwinrt:x64-windows-static-md-release@2.0.250303.1...
+cppwinrt:x64-windows-static-md-release@2.0.250303.1 package ABI: 60fd6677a847165d61072c7bd8e5d8621b6bb934a1433dad8cde267461e140cf
+Building cppwinrt:x64-windows-static-md-release@2.0.250303.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://www.nuget.org/api/v2/package/Microsoft.Windows.CppWinRT/2.0.250303.1 -> cppwinrt.2.0.250303.1.zip
+Successfully downloaded cppwinrt.2.0.250303.1.zip
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/cppwinrt.2.0.250303.1.zip
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/cppwinrt/src/cppwinrt-200f16882d.clean
+-- Generating headers for Windows SDK 10.0.26100.0
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/cppwinrt_x64-windows-static-md-release/lib/cppwinrt_fast_forwarder.lib
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/cppwinrt_x64-windows-static-md-release/tools/cppwinrt/cppwinrt.exe
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/cppwinrt_x64-windows-static-md-release/share/cppwinrt/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/cppwinrt_x64-windows-static-md-release/share/cppwinrt/copyright
+-- Performing post-build validation
+Elapsed time to handle cppwinrt:x64-windows-static-md-release: 2.5 s
+Installing 4/33 detours:x64-windows-static-md-release@4.0.1#8...
+detours:x64-windows-static-md-release@4.0.1#8 package ABI: ed531fe081b1ae05ad340678de568f8cb546983f7fd6d861ad9bbcd545490d51
+Building detours:x64-windows-static-md-release@4.0.1#8...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/microsoft/Detours/archive/v4.0.1.tar.gz -> microsoft-Detours-v4.0.1.tar.gz
+Successfully downloaded microsoft-Detours-v4.0.1.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/microsoft-Detours-v4.0.1.tar.gz
+-- Applying patch find-jmp-bounds-arm64.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/detours/src/v4.0.1-2f7d798f9a.clean
+-- Getting CMake variables for x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Up-to-date: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/lib
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/lib/detours.lib
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/include/detours
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/include/detours/detours.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/include/detours/detver.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/share/detours/copyright
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/detours_x64-windows-static-md-release/share/detours/usage
+-- Performing post-build validation
+Elapsed time to handle detours:x64-windows-static-md-release: 4.5 s
+Installing 5/33 vcpkg-cmake-config:x64-windows@2024-05-23...
+vcpkg-cmake-config:x64-windows@2024-05-23 package ABI: 50bfe1e9e5a366372dc2657903d24772a2b17238b32596ca7a896db712f312e5
+Building vcpkg-cmake-config:x64-windows@2024-05-23...
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg_cmake_config_fixup.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/copyright
+-- Skipping post-build validation due to VCPKG_POLICY_EMPTY_PACKAGE
+Elapsed time to handle vcpkg-cmake-config:x64-windows: 50.1 ms
+Installing 6/33 vcpkg-cmake:x64-windows@2024-04-23...
+vcpkg-cmake:x64-windows@2024-04-23 package ABI: e4ac6789f48a005be552eb841b05a9e349640e62b12f5088f490b338d4b820ad
+Building vcpkg-cmake:x64-windows@2024-04-23...
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_configure.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_build.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_install.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/copyright
+-- Performing post-build validation
+Elapsed time to handle vcpkg-cmake:x64-windows: 65 ms
+Installing 7/33 directx-headers:x64-windows-static-md-release@1.614.1...
+directx-headers:x64-windows-static-md-release@1.614.1 package ABI: 12c00e91192e1df8e2528367394aeb2c29173433b1d50bb5e69fe074abeae986
+Building directx-headers:x64-windows-static-md-release@1.614.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/Microsoft/DirectX-Headers/archive/v1.614.1.tar.gz -> Microsoft-DirectX-Headers-v1.614.1.tar.gz
+Successfully downloaded Microsoft-DirectX-Headers-v1.614.1.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectX-Headers-v1.614.1.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directx-headers/src/v1.614.1-958b66fdc8.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directx-headers_x64-windows-static-md-release/lib/pkgconfig/DirectX-Headers.pc
+Downloading msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst, trying https://mirror.msys2.org/mingw/mingw64/mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+Successfully downloaded msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+Downloading msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst, trying https://mirror.msys2.org/msys/x86_64/msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+Successfully downloaded msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directx-headers_x64-windows-static-md-release/share/directx-headers/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directx-headers_x64-windows-static-md-release/share/directx-headers/copyright
+-- Performing post-build validation
+Elapsed time to handle directx-headers:x64-windows-static-md-release: 4.4 s
+Installing 8/33 directxmath:x64-windows-static-md-release@2026-03-12...
+directxmath:x64-windows-static-md-release@2026-03-12 package ABI: f79781bb29e9d14278bc9a1cf748685321f3edf8ada67eed5449ebfa0b278763
+Building directxmath:x64-windows-static-md-release@2026-03-12...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/Microsoft/DirectXMath/archive/apr2025.tar.gz -> Microsoft-DirectXMath-apr2025.tar.gz
+Successfully downloaded Microsoft-DirectXMath-apr2025.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectXMath-apr2025.tar.gz
+-- Applying patch MinGW-fix.patch
+-- Applying patch Linux-SHMath-SAL.patch
+-- Applying patch powerpc64le.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directxmath/src/apr2025-f91e08103a.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md-release/share/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md-release/lib/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md-release/share/pkgconfig/DirectXMath.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md-release/share/directxmath/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md-release/share/directxmath/copyright
+-- Performing post-build validation
+Elapsed time to handle directxmath:x64-windows-static-md-release: 1.4 s
+Installing 9/33 directxtex[core,dx11]:x64-windows-static-md-release@2025-10-27...
+directxtex[core,dx11]:x64-windows-static-md-release@2025-10-27 package ABI: 3ecdb3cce6ed46624afd1ae0699bf398bf14f5eaf7aeeb95a20b0e1faf8ccb87
+Building directxtex[core,dx11]:x64-windows-static-md-release@2025-10-27...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/Microsoft/DirectXTex/archive/oct2025.tar.gz -> Microsoft-DirectXTex-oct2025.tar.gz
+Successfully downloaded Microsoft-DirectXTex-oct2025.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectXTex-oct2025.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directxtex/src/oct2025-77bc3b9854.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtex_x64-windows-static-md-release/lib/pkgconfig/DirectXTex.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtex_x64-windows-static-md-release/share/directxtex/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtex_x64-windows-static-md-release/share/directxtex/copyright
+-- Performing post-build validation
+Elapsed time to handle directxtex:x64-windows-static-md-release: 30 s
+Installing 10/33 eabase:x64-windows-static-md-release@2025-08-01...
+eabase:x64-windows-static-md-release@2025-08-01 package ABI: 4e4350e4c354c7d7f14fa28e3fd2f1e0adf86c96f3de0fe99b252d2842a4557e
+Building eabase:x64-windows-static-md-release@2025-08-01...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/electronicarts/EABase/archive/0699a15efdfd20b6cecf02153bfa5663decb653c.tar.gz -> electronicarts-EABase-0699a15efdfd20b6cecf02153bfa5663decb653c.tar.gz
+Successfully downloaded electronicarts-EABase-0699a15efdfd20b6cecf02153bfa5663decb653c.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/electronicarts-EABase-0699a15efdfd20b6cecf02153bfa5663decb653c.tar.gz
+-- Applying patch fix_cmake_install.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/eabase/src/63decb653c-a61ef51553.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/eabase_x64-windows-static-md-release/share/eabase/copyright
+-- Performing post-build validation
+Elapsed time to handle eabase:x64-windows-static-md-release: 1.4 s
+Installing 11/33 eastl:x64-windows-static-md-release@3.27.1...
+eastl:x64-windows-static-md-release@3.27.1 package ABI: 4b85723e22e84f0bb917b60a1b0bd6e2c9a71f6472d989fe0d90100747454263
+Building eastl:x64-windows-static-md-release@3.27.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/electronicarts/EASTL/archive/3.27.01.tar.gz -> electronicarts-EASTL-3.27.01.tar.gz
+Successfully downloaded electronicarts-EASTL-3.27.01.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/electronicarts-EASTL-3.27.01.tar.gz
+-- Applying patch 0001-fix-cmake-install.patch
+-- Applying patch 0002-fix-error-C2338.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/eastl/src/3.27.01-0962b43d91.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/eastl_x64-windows-static-md-release/share/eastl/copyright
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/eastl_x64-windows-static-md-release/share/eastl/3RDPARTYLICENSES.TXT
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/eastl_x64-windows-static-md-release/share/eastl/CommonCppFlags.cmake
+-- Performing post-build validation
+Elapsed time to handle eastl:x64-windows-static-md-release: 4.1 s
+Installing 12/33 effects11:x64-windows-static-md-release@11.29#3...
+effects11:x64-windows-static-md-release@11.29#3 package ABI: 65a67157787418d38f1e91a20ebb47803d4478882da399a358ec755bbffa3b0c
+Building effects11:x64-windows-static-md-release@11.29#3...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/microsoft/FX11/archive/jun2023.tar.gz -> microsoft-FX11-jun2023.tar.gz
+Successfully downloaded microsoft-FX11-jun2023.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/microsoft-FX11-jun2023.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/effects11/src/jun2023-8f1b6385f5.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/effects11_x64-windows-static-md-release/share/effects11/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/effects11_x64-windows-static-md-release/share/effects11/copyright
+-- Performing post-build validation
+Elapsed time to handle effects11:x64-windows-static-md-release: 5.7 s
+Installing 13/33 efsw:x64-windows-static-md-release@1.5.1...
+efsw:x64-windows-static-md-release@1.5.1 package ABI: 49b005242f42f124e0a9c3085e4b1b1ae9289fd00ccd6387106e2328f177658b
+Building efsw:x64-windows-static-md-release@1.5.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/SpartanJ/efsw/archive/1.5.1.tar.gz -> SpartanJ-efsw-1.5.1.tar.gz
+Successfully downloaded SpartanJ-efsw-1.5.1.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/SpartanJ-efsw-1.5.1.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/efsw/src/1.5.1-a3c067554b.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/efsw_x64-windows-static-md-release/share/efsw/copyright
+-- Performing post-build validation
+Elapsed time to handle efsw:x64-windows-static-md-release: 8.8 s
+Installing 14/33 imgui[core,docking-experimental,dx11-binding,win32-binding]:x64-windows-static-md-release@1.92.6...
+imgui[core,docking-experimental,dx11-binding,win32-binding]:x64-windows-static-md-release@1.92.6 package ABI: ca900a43b6fcb9fd774e09d208d62b53df9edc1fac9d400d2c0fed26d95c2917
+Building imgui[core,docking-experimental,dx11-binding,win32-binding]:x64-windows-static-md-release@1.92.6...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/ocornut/imgui/archive/v1.92.6-docking.tar.gz -> ocornut-imgui-v1.92.6-docking.tar.gz
+Successfully downloaded ocornut-imgui-v1.92.6-docking.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/ocornut-imgui-v1.92.6-docking.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/imgui/src/.6-docking-0556b168f4.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/imgui_x64-windows-static-md-release/share/imgui/copyright
+-- Performing post-build validation
+Elapsed time to handle imgui:x64-windows-static-md-release: 12 s
+Installing 15/33 vcpkg-cmake-get-vars:x64-windows@2025-05-29...
+vcpkg-cmake-get-vars:x64-windows@2025-05-29 package ABI: fc67820d0e62a0a0d6149a808b2b5a12d40586d59d5b7ed35cf22b915c9fac39
+Building vcpkg-cmake-get-vars:x64-windows@2025-05-29...
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/vcpkg_cmake_get_vars.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake_get_vars
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake_get_vars/CMakeLists.txt
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake-get-vars.cmake.in
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/copyright
+-- Performing post-build validation
+Elapsed time to handle vcpkg-cmake-get-vars:x64-windows: 82.1 ms
+Installing 16/33 libjpeg-turbo:x64-windows-static-md-release@3.1.3...
+libjpeg-turbo:x64-windows-static-md-release@3.1.3 package ABI: 877b28b012e5bdc605a09ff923f8471560d1d2178fc43f707152b4ef8f93cb80
+Building libjpeg-turbo:x64-windows-static-md-release@3.1.3...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/libjpeg-turbo/libjpeg-turbo/archive/3.1.3.tar.gz -> libjpeg-turbo-libjpeg-turbo-3.1.3.tar.gz
+Successfully downloaded libjpeg-turbo-libjpeg-turbo-3.1.3.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/libjpeg-turbo-libjpeg-turbo-3.1.3.tar.gz
+-- Applying patch add-options-for-docs-headers.patch
+-- Applying patch workaround_cmake_system_processor.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/libjpeg-turbo/src/3.1.3-03a6b1dd07.clean
+Downloading nasm-3.01-win64.zip, trying https://www.nasm.us/pub/nasm/releasebuilds/3.01/win64/nasm-3.01-win64.zip
+Successfully downloaded nasm-3.01-win64.zip
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libjpeg-turbo_x64-windows-static-md-release/lib/pkgconfig/libjpeg.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libjpeg-turbo_x64-windows-static-md-release/lib/pkgconfig/libturbojpeg.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libjpeg-turbo_x64-windows-static-md-release/share/libjpeg-turbo/copyright
+-- Performing post-build validation
+Elapsed time to handle libjpeg-turbo:x64-windows-static-md-release: 35 s
+Installing 17/33 libyuv:x64-windows-static-md-release@1916...
+libyuv:x64-windows-static-md-release@1916 package ABI: 21dfd517c5af03becd382df2c95bcdfbfe88988e4d82c402cc737ff0c16d8847
+Building libyuv:x64-windows-static-md-release@1916...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+-- Fetching https://chromium.googlesource.com/libyuv/libyuv d98915a654d3564e4802a0004add46221c4e4348...
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/libyuv-d98915a654d3564e4802a0004add46221c4e4348.tar.gz
+-- Applying patch cmake.diff
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/libyuv/src/221c4e4348-91b05942c0.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Getting CMake variables for x64-windows-static-md-release
+-- Loading CMake variables from D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/libyuv/cmake-get-vars_C_CXX-x64-windows-static-md-release.cmake.log
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libyuv_x64-windows-static-md-release/share/libyuv/copyright
+-- Performing post-build validation
+Elapsed time to handle libyuv:x64-windows-static-md-release: 6.4 s
+Installing 18/33 aom:x64-windows-static-md-release@3.13.1#1...
+aom:x64-windows-static-md-release@3.13.1#1 package ABI: c199cb80b6455bb7ec67e8f32dfcd93d9a8e872abdc8d1df8e7629263e9597d3
+Building aom:x64-windows-static-md-release@3.13.1#1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+-- Fetching https://aomedia.googlesource.com/aom d772e334cc724105040382a977ebb10dfd393293...
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/aom-d772e334cc724105040382a977ebb10dfd393293.tar.gz
+-- Applying patch aom-rename-static.diff
+-- Applying patch aom-uninitialized-pointer.diff
+-- Applying patch aom-fix-nasm.diff
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/aom/src/0dfd393293-89a1dfb899.clean
+Downloading https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54201_64bit/strawberry-perl-5.42.0.1-64bit-portable.zip -> strawberry-perl-5.42.0.1-64bit-portable.zip
+Successfully downloaded strawberry-perl-5.42.0.1-64bit-portable.zip
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/aom_x64-windows-static-md-release/lib/pkgconfig/aom.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/aom_x64-windows-static-md-release/share/aom/copyright
+-- Performing post-build validation
+Elapsed time to handle aom:x64-windows-static-md-release: 1.9 min
+Installing 19/33 libavif[aom,core]:x64-windows-static-md-release@1.4.1...
+libavif[aom,core]:x64-windows-static-md-release@1.4.1 package ABI: ba1f276c8c5e664997b73cc7d7353f038248ba25519be6373a13e4d11af09b8f
+Building libavif[aom,core]:x64-windows-static-md-release@1.4.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/AOMediaCodec/libavif/archive/v1.4.1.tar.gz -> AOMediaCodec-libavif-v1.4.1.tar.gz
+Successfully downloaded AOMediaCodec-libavif-v1.4.1.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/AOMediaCodec-libavif-v1.4.1.tar.gz
+-- Applying patch dependencies.diff
+-- Applying patch disable-source-utf8.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/libavif/src/v1.4.1-b432cc6c08.clean
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libavif_x64-windows-static-md-release/lib/pkgconfig/libavif.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/libavif_x64-windows-static-md-release/share/libavif/copyright
+-- Performing post-build validation
+Elapsed time to handle libavif:x64-windows-static-md-release: 5.8 s
+Installing 20/33 magic-enum:x64-windows-static-md-release@0.9.7#1...
+magic-enum:x64-windows-static-md-release@0.9.7#1 package ABI: 0ffe8e39a89d9b117aeb31bc5adfe79a24cdff7ad4a8a443a84bed60031c7b22
+Building magic-enum:x64-windows-static-md-release@0.9.7#1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/Neargye/magic_enum/archive/v0.9.7.tar.gz -> Neargye-magic_enum-v0.9.7.tar.gz
+Successfully downloaded Neargye-magic_enum-v0.9.7.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Neargye-magic_enum-v0.9.7.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/magic-enum/src/v0.9.7-05685ee05c.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/magic-enum_x64-windows-static-md-release/share/pkgconfig/magic_enum.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/magic-enum_x64-windows-static-md-release/share/magic-enum/copyright
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/magic-enum_x64-windows-static-md-release/share/magic-enum/usage
+-- Performing post-build validation
+Elapsed time to handle magic-enum:x64-windows-static-md-release: 1.4 s
+Installing 21/33 nlohmann-json:x64-windows-static-md-release@3.12.0#2...
+nlohmann-json:x64-windows-static-md-release@3.12.0#2 package ABI: 90b229a1dcc08b7fde499f815b92a62277a4657e401a5bbd4976f6d000c63415
+Building nlohmann-json:x64-windows-static-md-release@3.12.0#2...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/nlohmann/json/archive/v3.12.0.tar.gz -> nlohmann-json-v3.12.0.tar.gz
+Successfully downloaded nlohmann-json-v3.12.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/nlohmann-json-v3.12.0.tar.gz
+-- Applying patch fix-4736_char8_t.patch
+-- Applying patch fix-4742_std_optional.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/nlohmann-json/src/v3.12.0-89fed620e6.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/nlohmann-json_x64-windows-static-md-release/share/pkgconfig/nlohmann_json.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/nlohmann-json_x64-windows-static-md-release/share/nlohmann-json/copyright
+-- Performing post-build validation
+Elapsed time to handle nlohmann-json:x64-windows-static-md-release: 1.8 s
+Installing 22/33 pystring:x64-windows-static-md-release@1.1.4...
+pystring:x64-windows-static-md-release@1.1.4 package ABI: 02b8a8533b80aa6b55f456d375a950a14e0bf45ded433bff81ff7373edb99dd2
+Building pystring:x64-windows-static-md-release@1.1.4...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/imageworks/pystring/archive/v1.1.4.tar.gz -> imageworks-pystring-v1.1.4.tar.gz
+Successfully downloaded imageworks-pystring-v1.1.4.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/imageworks-pystring-v1.1.4.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/pystring/src/v1.1.4-dfb47bfe5a.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/pystring_x64-windows-static-md-release/share/pystring/copyright
+-- Performing post-build validation
+Elapsed time to handle pystring:x64-windows-static-md-release: 2.5 s
+Installing 23/33 renderdoc:x64-windows-static-md-release@1.43...
+renderdoc:x64-windows-static-md-release@1.43 package ABI: c61d01fad3fac5ae719612ea9849d709dfa21739264aa34821b4360da662944a
+Building renderdoc:x64-windows-static-md-release@1.43...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/renderdoc: info: installing overlay port from here
+Downloading https://github.com/baldurk/renderdoc/archive/v1.43.tar.gz -> baldurk-renderdoc-v1.43.tar.gz
+Successfully downloaded baldurk-renderdoc-v1.43.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/baldurk-renderdoc-v1.43.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/renderdoc/src/v1.43-803f1fa0d8.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/renderdoc_x64-windows-static-md-release/include/Renderdoc/renderdoc_app.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/renderdoc_x64-windows-static-md-release/share/renderdoc/copyright
+-- Performing post-build validation
+Elapsed time to handle renderdoc:x64-windows-static-md-release: 8.5 s
+Installing 24/33 stb:x64-windows-static-md-release@2024-07-29#1...
+stb:x64-windows-static-md-release@2024-07-29#1 package ABI: 177f776a6d30fcf94bcb31e79fd6d9a142d1e78507fdbfe4bca6e8e44e2c3075
+Building stb:x64-windows-static-md-release@2024-07-29#1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/nothings/stb/archive/f75e8d1cad7d90d72ef7a4661f1b994ef78b4e31.tar.gz -> nothings-stb-f75e8d1cad7d90d72ef7a4661f1b994ef78b4e31.tar.gz
+Successfully downloaded nothings-stb-f75e8d1cad7d90d72ef7a4661f1b994ef78b4e31.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/nothings-stb-f75e8d1cad7d90d72ef7a4661f1b994ef78b4e31.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/stb/src/4ef78b4e31-bf024d35de.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/stb_x64-windows-static-md-release/share/stb/FindStb.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/stb_x64-windows-static-md-release/share/stb/vcpkg-cmake-wrapper.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/stb_x64-windows-static-md-release/share/stb/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/stb_x64-windows-static-md-release/share/stb/copyright
+-- Performing post-build validation
+Elapsed time to handle stb:x64-windows-static-md-release: 919 ms
+Installing 25/33 tracy[core,crash-handler,on-demand]:x64-windows-static-md-release@0.14.2-20a293b3...
+tracy[core,crash-handler,on-demand]:x64-windows-static-md-release@0.14.2-20a293b3 package ABI: 571ffa1cc7aedb7e3a8f47a7aa2896db1985d93de89f9a66e68923612ee1f126
+Building tracy[core,crash-handler,on-demand]:x64-windows-static-md-release@0.14.2-20a293b3...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/tracy: info: installing overlay port from here
+Downloading https://github.com/wolfpld/tracy/archive/20a293b3575118b15a33f5cdea8866df1fb07b64.tar.gz -> wolfpld-tracy-20a293b3575118b15a33f5cdea8866df1fb07b64.tar.gz
+Successfully downloaded wolfpld-tracy-20a293b3575118b15a33f5cdea8866df1fb07b64.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/wolfpld-tracy-20a293b3575118b15a33f5cdea8866df1fb07b64.tar.gz
+-- Applying patch build-tools.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/tracy/src/df1fb07b64-02aa2ae950.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/tracy_x64-windows-static-md-release/share/tracy/copyright
+-- Performing post-build validation
+Elapsed time to handle tracy:x64-windows-static-md-release: 6.9 s
+Installing 26/33 unordered-dense:x64-windows-static-md-release@4.8.1...
+unordered-dense:x64-windows-static-md-release@4.8.1 package ABI: 0c919151403c084d35e37fa38611e8883d2bfa0bfc281f0947ad17144bc96ba1
+Building unordered-dense:x64-windows-static-md-release@4.8.1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/martinus/unordered_dense/archive/v4.8.1.tar.gz -> martinus-unordered_dense-v4.8.1.tar.gz
+Successfully downloaded martinus-unordered_dense-v4.8.1.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/martinus-unordered_dense-v4.8.1.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/unordered-dense/src/v4.8.1-089c133c96.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/unordered-dense_x64-windows-static-md-release/share/unordered-dense/copyright
+-- Performing post-build validation
+Elapsed time to handle unordered-dense:x64-windows-static-md-release: 1.7 s
+Installing 27/33 xbyak:x64-windows-static-md-release@7.28...
+xbyak:x64-windows-static-md-release@7.28 package ABI: 84d53a5cd73b3c83eba9a6f79e4a62556b5a022a1a563ee5c0d2b7d8e243feb1
+Building xbyak:x64-windows-static-md-release@7.28...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/herumi/xbyak/archive/v7.28.tar.gz -> herumi-xbyak-v7.28.tar.gz
+Successfully downloaded herumi-xbyak-v7.28.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/herumi-xbyak-v7.28.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/xbyak/src/v7.28-a06d7369c4.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/xbyak_x64-windows-static-md-release/share/xbyak/copyright
+-- Performing post-build validation
+Elapsed time to handle xbyak:x64-windows-static-md-release: 1.3 s
+Installing 28/33 catch2:x64-windows-static-md-release@3.13.0#1...
+catch2:x64-windows-static-md-release@3.13.0#1 package ABI: cd12975378c7f83ac10f87e49e090182cf0b7e675013a57269c438a334638319
+Building catch2:x64-windows-static-md-release@3.13.0#1...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/catchorg/Catch2/archive/v3.13.0.tar.gz -> catchorg-Catch2-v3.13.0.tar.gz
+Successfully downloaded catchorg-Catch2-v3.13.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/catchorg-Catch2-v3.13.0.tar.gz
+-- Applying patch fix-install-path.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/catch2/src/v3.13.0-981ec6066a.clean
+-- Configuring x64-windows-static-md-release
+CMake Warning at D:/a/Hold-Shaders/Hold-Shaders/build/ALL/vcpkg_installed/x64-windows/share/vcpkg-cmake/vcpkg_cmake_configure.cmake:344 (message):
+  The following variables are not used in CMakeLists.txt:
+
+      CATCH_CONFIG_EXPERIMENTAL_THREAD_SAFE_ASSERTIONS
+
+  Please recheck them and remove the unnecessary options from the
+  `vcpkg_cmake_configure` call.
+
+  If these options should still be passed for whatever reason, please use the
+  `MAYBE_UNUSED_VARIABLES` argument.
+Call Stack (most recent call first):
+  buildtrees/versioning_/versions/catch2/ed80adef87aa5c210cf3b5c3edd870f68b2db2e2/portfile.cmake:20 (vcpkg_cmake_configure)
+  scripts/ports.cmake:206 (include)
+
+
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/catch2_x64-windows-static-md-release/lib/pkgconfig/catch2-with-main.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/catch2_x64-windows-static-md-release/lib/pkgconfig/catch2.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/catch2_x64-windows-static-md-release/share/catch2/copyright
+-- Performing post-build validation
+Elapsed time to handle catch2:x64-windows-static-md-release: 32 s
+Installing 29/33 directxtk:x64-windows-static-md-release@2025-10-27...
+directxtk:x64-windows-static-md-release@2025-10-27 package ABI: 570fc737e1d691321d833b108f325fe253ab5b6e825bd5defdab9d2e43bdf680
+Building directxtk:x64-windows-static-md-release@2025-10-27...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/Microsoft/DirectXTK/archive/oct2025.tar.gz -> Microsoft-DirectXTK-oct2025.tar.gz
+Successfully downloaded Microsoft-DirectXTK-oct2025.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectXTK-oct2025.tar.gz
+-- Applying patch CMake-build-options-improvements.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directxtk/src/oct2025-d895e80ef0.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md-release/lib/pkgconfig/DirectXTK.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md-release/share/directxtk/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md-release/share/directxtk/copyright
+-- Performing post-build validation
+Elapsed time to handle directxtk:x64-windows-static-md-release: 22 s
+Installing 30/33 fmt:x64-windows-static-md-release@12.1.0...
+fmt:x64-windows-static-md-release@12.1.0 package ABI: 55a484889a4aa7959d6ef0787fccf4b83bf096449e887258226682af5ef94bb8
+Building fmt:x64-windows-static-md-release@12.1.0...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/fmtlib/fmt/archive/12.1.0.tar.gz -> fmtlib-fmt-12.1.0.tar.gz
+Successfully downloaded fmtlib-fmt-12.1.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/fmtlib-fmt-12.1.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/fmt/src/12.1.0-54f1f91231.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md-release/lib/pkgconfig/fmt.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md-release/share/fmt/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md-release/share/fmt/copyright
+-- Performing post-build validation
+Elapsed time to handle fmt:x64-windows-static-md-release: 3.6 s
+Installing 31/33 rapidcsv:x64-windows-static-md-release@8.90...
+rapidcsv:x64-windows-static-md-release@8.90 package ABI: 2b7269b4f63b8e4ebacf5318ba7390fe9c94df9f8810791039c2e6748ec48188
+Building rapidcsv:x64-windows-static-md-release@8.90...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/d99kris/rapidcsv/archive/v8.90.tar.gz -> d99kris-rapidcsv-v8.90.tar.gz
+Successfully downloaded d99kris-rapidcsv-v8.90.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/d99kris-rapidcsv-v8.90.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/rapidcsv/src/v8.90-936565c436.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/rapidcsv_x64-windows-static-md-release/share/rapidcsv/copyright
+-- Performing post-build validation
+Elapsed time to handle rapidcsv:x64-windows-static-md-release: 1.4 s
+Installing 32/33 spdlog[core,fmt,tz-offset]:x64-windows-static-md-release@1.17.0...
+spdlog[core,fmt,tz-offset]:x64-windows-static-md-release@1.17.0 package ABI: 2b3c7e919454b8d61b3b81034891aaef2c76b7ec5a32bfc7a779b4b399d11fd5
+Building spdlog[core,fmt,tz-offset]:x64-windows-static-md-release@1.17.0...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+Downloading https://github.com/gabime/spdlog/archive/v1.17.0.tar.gz -> gabime-spdlog-v1.17.0.tar.gz
+Successfully downloaded gabime-spdlog-v1.17.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/gabime-spdlog-v1.17.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/spdlog/src/v1.17.0-2617b3696e.clean
+-- Configuring x64-windows-static-md-release
+-- Building x64-windows-static-md-release-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md-release/lib/pkgconfig/spdlog.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md-release/share/spdlog/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md-release/share/spdlog/copyright
+-- Performing post-build validation
+Elapsed time to handle spdlog:x64-windows-static-md-release: 7.8 s
+Installing 33/33 devbench-api:x64-windows-static-md-release@1.0.0...
+devbench-api:x64-windows-static-md-release@1.0.0 package ABI: 2032abca43b447fe291f49335988ffb307decb8a7a0bf7b2d88698956968ff18
+Building devbench-api:x64-windows-static-md-release@1.0.0...
+D:\a\Hold-Shaders\Hold-Shaders\cmake\triplets\x64-windows-static-md-release.cmake: info: loaded overlay triplet from here
+D:/a/Hold-Shaders/Hold-Shaders/cmake/ports/devbench-api: info: installing overlay port from here
+Downloading https://github.com/alandtse/devbench/archive/c75e7d2ea51f1de5c7469124955bff8d39694d78.tar.gz -> alandtse-devbench-c75e7d2ea51f1de5c7469124955bff8d39694d78.tar.gz
+Successfully downloaded alandtse-devbench-c75e7d2ea51f1de5c7469124955bff8d39694d78.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/alandtse-devbench-c75e7d2ea51f1de5c7469124955bff8d39694d78.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/devbench-api/src/8d39694d78-a38def6cce.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/devbench-api_x64-windows-static-md-release/include/DevBenchAPI.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/devbench-api_x64-windows-static-md-release/share/devbench-api/src/DevBenchAPI.cpp
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/devbench-api_x64-windows-static-md-release/share/devbench-api/devbench-api-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/devbench-api_x64-windows-static-md-release/share/devbench-api/copyright
+-- Performing post-build validation
+Elapsed time to handle devbench-api:x64-windows-static-md-release: 589 ms
+Installed contents are licensed to you by owners. Microsoft is not responsible for, nor does it grant any licenses to, third-party packages.
+Some packages did not declare an SPDX license. Check the `copyright` file for each package for more information about their licensing.
+Packages installed in this vcpkg installation declare the following licenses:
+(MIT OR CC-PDDC)
+Apache-2.0
+BSD-2-Clause
+BSD-3-Clause
+BSL-1.0
+MIT
+bshoshany-thread-pool is header-only and can be used from CMake via:
+
+  find_path(BSHOSHANY_THREAD_POOL_INCLUDE_DIRS "BS_thread_pool.hpp")
+  target_include_directories(main PRIVATE ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS})
+
+clib-util is header-only and can be used from CMake via:
+
+  find_path(CLIB_UTIL_INCLUDE_DIRS "ClibUtil/bitmasks.hpp")
+  target_include_directories(main PRIVATE ${CLIB_UTIL_INCLUDE_DIRS})
+
+The C++/WinRT package provides CMake targets:
+
+    find_package(cppwinrt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::CppWinRT)
+
+The CMake variable CPPWINRT_TOOL is also set to point to the .winmd to header command-line tool.
+
+detours can be used from CMake via:
+
+    find_path(DETOURS_INCLUDE_DIRS "detours/detours.h")
+    find_library(DETOURS_LIBRARY detours REQUIRED)
+
+    target_include_directories(main PRIVATE ${DETOURS_INCLUDE_DIRS})
+    target_link_libraries(main PRIVATE ${DETOURS_LIBRARY})
+
+The DirectX Headers package provides CMake targets:
+
+    find_package(directx-headers CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectX-Headers)
+
+The DirectXTex package provides CMake targets:
+
+    find_package(directxtex CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTex)
+
+eastl provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(EASTL CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE EASTL)
+
+The Effects (FX) system for Direct3D 11 package is compatible with built-in CMake targets:
+
+    find_package(effects11 CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::Effects11)
+
+efsw provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(efsw CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE efsw::efsw)
+
+imgui provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(imgui CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE imgui::imgui)
+
+libavif provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(libavif CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE avif)
+
+libavif provides pkg-config modules:
+
+  # Library for encoding and decoding .avif files
+  libavif
+
+magic-enum provides CMake targets:
+
+    find_package(magic_enum CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE magic_enum::magic_enum)
+
+The package nlohmann-json provides CMake targets:
+
+    find_package(nlohmann_json CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE nlohmann_json::nlohmann_json)
+
+The package nlohmann-json can be configured to not provide implicit conversions via a custom triplet file:
+
+    set(nlohmann-json_IMPLICIT_CONVERSIONS OFF)
+
+For more information, see the docs here:
+    
+    https://json.nlohmann.me/api/macros/json_use_implicit_conversions/
+
+pystring provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(pystring CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE pystring::pystring)
+
+RenderDoc provides an in-application API for frame capture and debugging.
+
+This port provides the renderdoc_app.h header file for compile-time integration.
+
+To use RenderDoc in your application:
+1. Include the header: #include <Renderdoc/renderdoc_app.h>
+2. Load renderdoc.dll at runtime using LoadLibrary
+3. Initialize the API as described in the documentation
+
+To obtain renderdoc.dll:
+- Download the portable zip from: https://renderdoc.org/stable/1.43/RenderDoc_1.43_64.zip
+- Or build from source: https://github.com/baldurk/renderdoc
+- Deploy renderdoc.dll alongside your application
+
+API Documentation: https://renderdoc.org/docs/in_application_api.html
+
+The package stb provides CMake targets:
+
+    find_package(Stb REQUIRED)
+    target_include_directories(main PRIVATE ${Stb_INCLUDE_DIR})
+tracy provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(Tracy CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE Tracy::TracyClient)
+
+unordered-dense provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(unordered_dense CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE unordered_dense::unordered_dense)
+
+xbyak provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(xbyak CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE xbyak::xbyak)
+
+catch2 provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(Catch2 CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+
+catch2 provides pkg-config modules:
+
+  # A modern, C++-native test framework for C++14 and above (links in default main)
+  catch2-with-main
+
+  # A modern, C++-native, test framework for C++14 and above
+  catch2
+
+The DirectX Tool Kit for DX11 package provides CMake targets:
+
+    find_package(directxtk CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTK)
+
+The package fmt provides CMake targets:
+
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt)
+
+    # Or use the header-only version
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt-header-only)
+
+rapidcsv is header-only and can be used from CMake via:
+
+  find_path(RAPIDCSV_INCLUDE_DIRS "rapidcsv.h")
+  target_include_directories(main PRIVATE ${RAPIDCSV_INCLUDE_DIRS})
+
+The package spdlog provides CMake targets:
+
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog)
+
+    # Or use the header-only version
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog_header_only)
+
+devbench-api provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(devbench-api CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE DevBench::API)
+
+All requested installations completed successfully in: 5.5 min
+-- Running vcpkg install - done
+-- The CXX compiler identification is MSVC 19.52.37032.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+Options:
+	Auto plugin deployment: OFF
+	Zip to dist: ON
+	AIO Zip to dist: ON
+	Tracy profiler: OFF
+	Nsight Perf: OFF
+	Build version: 8fe37ec
+	Build branch: hold23-ci
+Options:
+	Enable Xbyak: ON
+	Enable Patch Safety Checks: ON
+	Enable Skyrim SE: ON
+	Enable Skyrim AE: ON
+	Enable Skyrim VR: ON
+	Build Tests: OFF
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed
+-- Looking for pthread_create in pthreads
+-- Looking for pthread_create in pthreads - not found
+-- Looking for pthread_create in pthread
+-- Looking for pthread_create in pthread - not found
+-- Found Threads: TRUE
+-- CommonLibSSE prebuilt bundle was built with a different MSVC toolset (19.51.36256.0) than this one (19.52.37032.0) - building from source instead of risking an unresolved-STL-symbol link.
+-- The C compiler identification is MSVC 19.52.37032.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Found nlohmann_json: D:/a/Hold-Shaders/Hold-Shaders/build/ALL/vcpkg_installed/x64-windows-static-md-release/share/nlohmann_json/nlohmann_jsonConfig.cmake (found version "3.12.0")
+-- Found OpenMP_CXX: -openmp (found version "2.0")
+-- Found OpenMP: TRUE (found version "2.0")
+-- Found JPEG: D:/a/Hold-Shaders/Hold-Shaders/build/ALL/vcpkg_installed/x64-windows-static-md-release/lib/jpeg.lib (found version "62")
+NRD: v4.17.3
+-- NRD_SUPPORTS_CHECKERBOARD
+-- NRD_SUPPORTS_HISTORY_CONFIDENCE
+-- NRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX
+-- NRD_SUPPORTS_ANTIFIREFLY
+-- REBLUR_PERFORMANCE_MODE
+-- NRD_NORMAL_ENCODING = 2
+-- NRD_ROUGHNESS_ENCODING = 1
+-- shadermake;mathlib ...
+NRD: downloading dependencies:
+-- ShaderMake: downloading DXC v1.8.2505...
+-- SHADERMAKE_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/shadermake-build/build/Release/ShaderMake.exe'
+-- SHADERMAKE_FXC_PATH = 'C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/fxc.exe'
+-- SHADERMAKE_DXC_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/dxc-src/bin/x64/dxc.exe'
+-- SHADERMAKE_DXC_VK_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/dxc-src/bin/x64/dxc.exe'
+-- SHADERMAKE_SLANG_PATH = ''
+-- NRD_EMBEDS_DXBC_SHADERS
+NRD: shaders path 'D:/a/Hold-Shaders/Hold-Shaders/extern/NRD/_Shaders'
+NRD: output path ''
+NRD: MathLib path 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/mathlib-src'
+-- Building FidelityFX SDK with DX11 & DX12 & VK backends
+-- Found Python3: C:/hostedtoolcache/windows/Python/3.15.3/x64/python3.exe (found suitable version "3.15.3", minimum required is "3.10") found components: Interpreter
+Preparing AIO package in D:/a/Hold-Shaders/Hold-Shaders/build/ALL/aio
+When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'
+Copying base CommunityShader into D:/a/Hold-Shaders/Hold-Shaders/build/ALL/zip.
+Zipping D:/a/Hold-Shaders/Hold-Shaders/build/ALL/zip to D:/a/Hold-Shaders/Hold-Shaders/dist/CommunityShaders-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Camera FX to D:/a/Hold-Shaders/Hold-Shaders/dist/Camera FX-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Capsule Shadows to D:/a/Hold-Shaders/Hold-Shaders/dist/Capsule Shadows-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Character Light Limiter to D:/a/Hold-Shaders/Hold-Shaders/dist/Character Light Limiter-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Detail Maps to D:/a/Hold-Shaders/Hold-Shaders/dist/Detail Maps-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Effects11 to D:/a/Hold-Shaders/Hold-Shaders/dist/Effects11-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Exponential Height Fog to D:/a/Hold-Shaders/Hold-Shaders/dist/Exponential Height Fog-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Footstep Particles to D:/a/Hold-Shaders/Hold-Shaders/dist/Footstep Particles-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Fur Shells to D:/a/Hold-Shaders/Hold-Shaders/dist/Fur Shells-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Grass Optimizations to D:/a/Hold-Shaders/Hold-Shaders/dist/Grass Optimizations-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/HDR Display to D:/a/Hold-Shaders/Hold-Shaders/dist/HDR Display-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Hair Backlighting to D:/a/Hold-Shaders/Hold-Shaders/dist/Hair Backlighting-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Hair Specular to D:/a/Hold-Shaders/Hold-Shaders/dist/Hair Specular-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Heat Haze to D:/a/Hold-Shaders/Hold-Shaders/dist/Heat Haze-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/HiZ Occlusion to D:/a/Hold-Shaders/Hold-Shaders/dist/HiZ Occlusion-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Landscape Seams to D:/a/Hold-Shaders/Hold-Shaders/dist/Landscape Seams-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Physical Sky to D:/a/Hold-Shaders/Hold-Shaders/dist/Physical Sky-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Post Processing to D:/a/Hold-Shaders/Hold-Shaders/dist/Post Processing-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Procedural Lightning to D:/a/Hold-Shaders/Hold-Shaders/dist/Procedural Lightning-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Procedural Night Sky to D:/a/Hold-Shaders/Hold-Shaders/dist/Procedural Night Sky-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Rainbows to D:/a/Hold-Shaders/Hold-Shaders/dist/Rainbows-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Screen Space GI to D:/a/Hold-Shaders/Hold-Shaders/dist/Screen Space GI-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Screen Space Reflections to D:/a/Hold-Shaders/Hold-Shaders/dist/Screen Space Reflections-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Skin to D:/a/Hold-Shaders/Hold-Shaders/dist/Skin-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Skylighting to D:/a/Hold-Shaders/Hold-Shaders/dist/Skylighting-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Snow Cover to D:/a/Hold-Shaders/Hold-Shaders/dist/Snow Cover-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Snow Deformation to D:/a/Hold-Shaders/Hold-Shaders/dist/Snow Deformation-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Blending to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Blending-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Helper to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Helper-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Variation to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Variation-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Upscaling to D:/a/Hold-Shaders/Hold-Shaders/dist/Upscaling-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Wade In Water to D:/a/Hold-Shaders/Hold-Shaders/dist/Wade In Water-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Wetness Effects to D:/a/Hold-Shaders/Hold-Shaders/dist/Wetness Effects-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/packs/Detail Maps Pack to D:/a/Hold-Shaders/Hold-Shaders/dist/Detail Maps Pack-2026-12-20T18-05Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/build/ALL/aio to D:/a/Hold-Shaders/Hold-Shaders/dist/HoldShaders_AIO-2026-12-20T18-05Z.7z
+When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'
+*************************************************************
+Hold Shaders configuration complete
+To prepare a package of AIO (.7z when 7-Zip is found), Core, or Features
+  Build cmake targets:
+    - Package-Core: Core package
+    - Package-AIO-Manual: AIO package (manual)
+    - Package-<Feature>: Individual feature packages
+    - Package-DetailMapsPack: Detail Maps Pack (not in the AIO)
+  Or use cmake --install for custom deployment:
+    cmake --install ./build/ALL --prefix <TARGET_DIR>
+Try switching to build preset 'Dev' for faster iteration time
+*************************************************************
+-- Configuring done (385.1s)
+-- Generating done (1.4s)
+-- Build files have been written to: D:/a/Hold-Shaders/Hold-Shaders/build/ALL
