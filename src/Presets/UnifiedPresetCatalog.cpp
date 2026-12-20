@@ -56,6 +56,8 @@ namespace
 
 	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
+	// Hold Shaders: the look a mod list chose, and the last one that was switched on for the player.
+	constexpr const char* kListLookKey = "holdListLook";
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 	std::string GetEffects11PresetId(const std::string& packId)
@@ -316,12 +318,47 @@ std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(const std::fil
 	return path;
 }
 
+// Hold Shaders: a mod list can name the look it installed, in Data\\SKSE\\Plugins\\CommunityShaders\\HoldShaders.ini:
+// [Look] sListLook = <folder name under Presets>. It is switched on once, when the name changes. From then on what the player
+// picks on the Presets page wins, and it stays as it is until the list names another look (or none).
+void UnifiedPresetCatalog::ApplyListLook()
+{
+	CSimpleIniA ini;
+	ini.SetUnicode();
+	std::string wanted;
+	if (ini.LoadFile(L"Data\\SKSE\\Plugins\\CommunityShaders\\HoldShaders.ini") >= 0)
+		wanted = ini.GetValue("Look", "sListLook", "");
+	// Looked up like every other pack: in Data as the game sees it and beside this DLL. A mod manager keeps the look in its own folder.
+	if (!wanted.empty() && (!IsPackFolderId(wanted) || Util::PathHelpers::GetUnifiedPackPaths(wanted).empty())) {
+		logger::warn("[Presets] The list's look '{}' isn't installed", wanted);
+		wanted.clear();
+	}
+	if (wanted == listLook)
+		return;
+	// the look the list named before goes, unless the player has moved on to another one
+	if (!listLook.empty()) {
+		std::erase(baselinePackIds, listLook);
+		if (activePackId == listLook)
+			activePackId.clear();
+	}
+	if (!wanted.empty()) {
+		activePackId = wanted;
+		std::erase(baselinePackIds, wanted);
+		baselinePackIds.push_back(wanted);  // last one wins, so it lies on top of the Hold Shaders look
+		activePipeline = PostProcessingMode::Mode::PostProcessing;
+		++pipelineRevision;
+	}
+	logger::info("[Presets] The list's look: '{}' (was '{}')", wanted.empty() ? "(none)" : wanted, listLook.empty() ? "(none)" : listLook);
+	listLook = wanted;
+}
+
 void UnifiedPresetCatalog::LoadActiveState()
 {
 	activePackId.clear();
 	baselinePackIds.clear();
 	activePipeline.reset();
 	pipelineRevision = 0;
+	listLook.clear();
 	sceneControlOverrides = json::object();
 	// Older builds kept the state beside the presets, where updating the mod deleted it.
 	std::optional<json> state;
@@ -337,6 +374,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 		std::error_code ec;
 		if (std::filesystem::is_directory(Util::PathHelpers::GetUnifiedPresetsRealPath() / kHoldShadersDefaultPackId, ec))
 			baselinePackIds.emplace_back(kHoldShadersDefaultPackId);
+		ApplyListLook();
 		return;
 	}
 	try {
@@ -348,6 +386,8 @@ void UnifiedPresetCatalog::LoadActiveState()
 		activePackId = state->value("activePackId", "");
 		if (!IsActivePackId(activePackId))
 			activePackId.clear();
+		if (const auto look = state->find(kListLookKey); look != state->end() && look->is_string())
+			listLook = look->get<std::string>();
 		if (const auto pipeline = state->find(kPipelineKey); pipeline != state->end() && pipeline->is_string())
 			activePipeline = magic_enum::enum_cast<PostProcessingMode::Mode>(pipeline->get<std::string>());
 		if (const auto revision = state->find(kPipelineRevisionKey); revision != state->end() && revision->is_number_unsigned())
@@ -365,6 +405,7 @@ void UnifiedPresetCatalog::LoadActiveState()
 		pipelineRevision = 0;
 		sceneControlOverrides = json::object();
 	}
+	ApplyListLook();
 }
 
 json UnifiedPresetCatalog::SerializeActiveState() const
@@ -372,6 +413,8 @@ json UnifiedPresetCatalog::SerializeActiveState() const
 	json state;
 	state["activePackId"] = activePackId;
 	state[kBaselinePackIdsKey] = baselinePackIds;
+	if (!listLook.empty())
+		state[kListLookKey] = listLook;
 	if (activePipeline) {
 		state[kPipelineKey] = magic_enum::enum_name(*activePipeline);
 		state[kPipelineRevisionKey] = pipelineRevision;

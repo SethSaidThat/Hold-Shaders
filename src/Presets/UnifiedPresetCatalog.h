@@ -219,6 +219,7 @@ private:
 
 	/** @brief Reads the persisted active pack state from SettingsUser.json, clearing it when missing or bad. */
 	void LoadActiveState();
+	void ApplyListLook();  // Hold Shaders
 	/** @brief Writes the active pack state into its SettingsUser.json section, leaving the rest of the file alone.
 	 *  @return False when the user config could not be read or written. */
 	bool SaveActiveState() const;
@@ -245,6 +246,7 @@ private:
 	std::vector<std::string> baselinePackIds;
 	std::optional<PostProcessingMode::Mode> activePipeline;
 	uint32_t pipelineRevision = 0;
+	std::string listLook;  // Hold Shaders: the look a mod list named that is already switched on
 	/// Pack id → the user's Effects 11 handoff choices for it, over the pack's own sceneControl.
 	nlohmann::json sceneControlOverrides = nlohmann::json::object();
 
