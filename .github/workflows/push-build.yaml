@@ -1,0 +1,48 @@
+# Builds Feet of Skyrim when this branch is pushed and puts the DLL, its PDB, the logs and the result on the branch "<branch>-out".
+name: Build on push
+on:
+    push:
+        branches: ["feet-of-skyrim-ci"]
+permissions:
+    contents: read
+concurrency:
+    group: push-build-${{ github.ref }}
+    cancel-in-progress: true
+jobs:
+    build:
+        runs-on: windows-2022
+        permissions:
+            contents: write
+        steps:
+            - name: Get the source, configure, build
+              shell: pwsh
+              run: |
+                  $out = "$env:GITHUB_WORKSPACE/out"
+                  New-Item -ItemType Directory -Force $out, C:/b | Out-Null
+                  git clone -q --branch feet-of-skyrim-1.7.104 "https://github.com/$env:GITHUB_REPOSITORY.git" C:/b/FeetOfSkyrim
+                  Set-Location C:/b/FeetOfSkyrim
+                  git checkout -q 7575d4d2d3b6aa3d5e35a7cc19305a9f2125288b
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  cmake --preset vs2022-ng 2>&1 | Tee-Object "$out/configure.log"
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  cmake --build --preset vs2022-ng-rel 2>&1 | Tee-Object "$out/build.log"
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+            - name: Hand back the result
+              if: always()
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RESULT: ${{ job.status }}
+              run: |
+                  mkdir -p "$GITHUB_WORKSPACE/out"; cd "$GITHUB_WORKSPACE/out"
+                  echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+                  echo "source SethSaidThat/Hold-Shaders 7575d4d2d3b6aa3d5e35a7cc19305a9f2125288b" >> result.txt
+                  for f in /c/b/FeetOfSkyrim/.bin/x64-release/FeetOfSkyrim.dll /c/b/FeetOfSkyrim/.bin/x64-release/FeetOfSkyrim.pdb; do if [ -f "$f" ]; then cp "$f" .; fi; done
+                  if ls *.dll > /dev/null 2>&1; then
+                      sha256sum *.dll *.pdb >> result.txt
+                      7z a -tzip -mx=9 FeetOfSkyrim.zip ./*.dll ./*.pdb > /dev/null
+                      rm ./*.dll ./*.pdb
+                  fi
+                  git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add -A; git commit -q -m "Build result for $GITHUB_SHA"
+                  git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q -f "https://github.com/$GITHUB_REPOSITORY.git" "out:${GITHUB_REF_NAME}-out"
