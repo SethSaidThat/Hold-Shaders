@@ -1,0 +1,56 @@
+{
+  "general": {
+    "enabled": true,
+    "forceEnableOnStairs": true,
+    "forceEnableWhileMoving": true,
+    "ostimIntegration": true,
+    "debugLogging": false
+  },
+  "seeding": {
+    "extraRaycasts": true,
+    "dynamicSeeding": true,
+    "toeReachScale": 0.85,
+    "applyToPlayer": true,
+    "applyToNPCs": true
+  },
+  "suppress": {
+    "whileSwimming": true,
+    "whileSitting": true,
+    "whileMounted": true,
+    "inKillmove": true,
+    "whenRagdolled": true
+  },
+  "adaptiveGains": {
+    "enabled": false,
+    "steepInclineDegrees": 35.0,
+    "ascendMult": 1.5,
+    "descendMult": 1.5,
+    "plantedMult": 1.25
+  },
+  "stairJitter": {
+    "groundSlewLimit": true,
+    "groundSmoothing": 0.6,
+    "maxGroundSlew": 8.0,
+    "clampAnkleHeight": false,
+    "maxAnkleRaise": 25.0,
+    "maxAnkleLower": 20.0
+  },
+  "experimental": {
+    "synthesizeFootIk": false
+  },
+  "gains": {
+    "applyToGameSettings": false,
+    "groundAscending": 0.1,
+    "groundDescending": 0.2,
+    "footPlanted": 0.2,
+    "footRaised": 0.1,
+    "footUnlock": 0.2,
+    "worldFromModelFeedback": 0.02,
+    "errorUpDownBias": 0.5,
+    "alignWorldFromModel": 0.05,
+    "hipOrientation": 0.8,
+    "maxKneeAngleDifference": 1.5,
+    "ankleOrientation": 0.5,
+    "onOff": 0.1
+  }
+}

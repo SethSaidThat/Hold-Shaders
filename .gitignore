@@ -1,0 +1,9 @@
+/build/
+/.bin/
+/.lib/
+/.vs/
+/_reference/
+*.user
+CMakeUserPresets.json
+/FeetOfSkyrim/extern/
+/FeetOfSkyrim/include/version.h

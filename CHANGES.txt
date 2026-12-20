@@ -1,0 +1,17 @@
+Feet of Skyrim, rebuilt for Skyrim 1.7.104
+==========================================
+This is a changed version of Feet of Skyrim by TwistedModding.
+Original: https://github.com/TwistedModding/FeetOfSkyrim, commit 67e2a7122d
+Licence: GPL-3.0, the same as the original (LICENSE.md).
+
+Changed on 19 December 2026 by SethSaidThat:
+- cmake/submodule/CommonLibSSE/ng-alandtse_config.cmake, one line: CommonLibSSE-NG goes from
+  commit 0aeb311 (January 2026) to v6.7.0 (3d81614, August 2026). The older library counts only
+  1.6 as the new game and stops Skyrim 1.7 at start. The newer one knows 1.7 and its address file.
+- The author's prebuilt DLL, PDB and release zip in data/ are left out of this copy.
+
+The plugin's own code, settings and text files are unchanged.
+
+Build (Visual Studio 2022, CMake 3.24 or newer, Git):
+  cmake --preset vs2022-ng
+  cmake --build --preset vs2022-ng-rel

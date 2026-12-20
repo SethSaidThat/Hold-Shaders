@@ -1,0 +1,8 @@
+{
+  "project": [ "defaultmale", "defaultfemale" ],
+  "toeReachScale": 0.9,
+  "legs": [
+    [ -1.0, 15.0, -3.0 ],
+    [ -1.0, 15.0, -3.0 ]
+  ]
+}
