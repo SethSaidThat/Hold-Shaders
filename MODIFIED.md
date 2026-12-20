@@ -72,3 +72,5 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - 2.0.0-hold.21 (19 Dec 2026): new feature Wade In Water (src/Features/WadeInWater.*, features/Wade In Water): characters slow
   down in water. Code based on Wade In Water Redone by doodlum (MIT, Copyright (c) 2022 Tim); idea and default numbers from Loki's
   Wade In Water. No plugin, no spells. The "staging buffers are full" warning (HiZ Occlusion) is written once per 1000 times.
+- 2.0.0-hold.22 (19 Dec 2026): Snow Deformation leaves no raised snow around the words the Greybeards write on the ground
+  (Effects\GreybeardWords), which it used to cover (src/Features/SnowDeformation.*, ScanWords). Code only, no shader changed.

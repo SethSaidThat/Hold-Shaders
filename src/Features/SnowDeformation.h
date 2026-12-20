@@ -390,6 +390,8 @@ private:
 	void UpdateField();
 	void GatherStamps();
 	void MeasureBlanket();
+	void ScanWords();
+	[[nodiscard]] bool NearWord(float a_x, float a_y) const;
 	void AppendActorStamps(RE::Actor* a_actor, const RE::NiPoint3& a_anchor, std::vector<Stamp>& a_stamps);
 	const std::vector<CachedShape>& ActorCollisions(RE::Actor* a_actor, RE::NiAVObject* a_root);
 	void AppendObjectStamps(std::vector<Stamp>& a_stamps);
@@ -444,6 +446,8 @@ private:
 	std::vector<BlanketRequest> blanketRequests;
 	std::vector<BlanketRequest> blanketScratch;
 	std::vector<BlanketResult> blanketResults;
+	std::vector<std::array<float, 3>> wordSpots;  // the Greybeards' words on the ground: x, y, reach (main thread)
+	uint32_t wordScanCountdown = 0;
 	uint32_t blanketCapCursor = 0;
 	RE::FormID blanketWorldspace = 0;
 	int32_t blanketMinX = 0;

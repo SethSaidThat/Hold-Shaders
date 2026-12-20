@@ -55,6 +55,8 @@ namespace
 	constexpr float kCapClearance = 4.0f;
 	constexpr uint32_t kCapRaysPerFrame = 32;
 	constexpr uint64_t kCapRefreshFrames = 1024;
+	constexpr uint32_t kWordScanFrames = 30;
+	constexpr float kWordReach = 4096.0f;
 	constexpr float kObjectReach = 576.0f;
 	constexpr uint64_t kObjectScanFrames = 12;
 	constexpr size_t kMaxObjectRefs = 256;
@@ -1377,6 +1379,7 @@ void SnowDeformation::GatherStamps()
 		AppendHeatStamps(gatherStamps);
 	}
 	UpdateActorSinks(actors);
+	ScanWords();
 	MeasureBlanket();
 	dirtyScratch.clear();
 	for (auto it = actorShapes.begin(); it != actorShapes.end();)
@@ -1384,6 +1387,69 @@ void SnowDeformation::GatherStamps()
 
 	std::scoped_lock lock(stampLock);
 	pendingStamps.swap(gatherStamps);
+}
+
+bool SnowDeformation::NearWord(float a_x, float a_y) const
+{
+	for (const auto& [x, y, reach] : wordSpots) {
+		const float dx = a_x - x;
+		const float dy = a_y - y;
+		if (dx * dx + dy * dy < reach * reach)
+			return true;
+	}
+	return false;
+}
+
+// The words the Greybeards write on the ground are flat effect meshes at the land's own height, so the raised blanket hides them.
+// No blanket around them while they are there (report 421).
+void SnowDeformation::ScanWords()
+{
+	auto tes = globals::game::tes;
+	auto player = globals::game::player;
+	if (wordScanCountdown > 0) {
+		--wordScanCountdown;
+		return;
+	}
+	wordScanCountdown = kWordScanFrames;
+
+	std::vector<std::array<float, 3>> found;
+	if (tes && player && player->Is3DLoaded() && settings.BlanketHeight > 0.0f) {
+		tes->ForEachReferenceInRange(player, kWordReach, [&](RE::TESObjectREFR* a_ref) {
+			auto base = a_ref ? a_ref->GetBaseObject() : nullptr;
+			if (!base || !base->Is(RE::FormType::Activator) || a_ref->IsDisabled() || a_ref->IsMarkedForDeletion() || !a_ref->Is3DLoaded())
+				return RE::BSContainer::ForEachResult::kContinue;
+			auto model = base->As<RE::TESModel>();
+			const char* path = model ? model->GetModel() : nullptr;
+			if (!path || _strnicmp(path, "Effects\\GreybeardWords", 22) != 0)
+				return RE::BSContainer::ForEachResult::kContinue;
+			auto root = a_ref->Get3D();
+			const float radius = root && std::isfinite(root->worldBound.radius) ? root->worldBound.radius : 0.0f;
+			const auto position = a_ref->GetPosition();
+			found.push_back({ position.x, position.y, std::clamp(radius, 64.0f, 320.0f) + 1.5f * kBlanketCell });
+			return found.size() < 8 ? RE::BSContainer::ForEachResult::kContinue : RE::BSContainer::ForEachResult::kStop;
+		});
+		std::sort(found.begin(), found.end());
+	}
+	if (found == wordSpots)
+		return;
+
+	// the patches around words that came or went are measured again at once, the rest keep their turn
+	auto changed = wordSpots;
+	changed.insert(changed.end(), found.begin(), found.end());
+	wordSpots.swap(found);
+	std::scoped_lock lock(stampLock);
+	for (const auto& [x, y, reach] : changed) {
+		for (int32_t cy = static_cast<int32_t>(std::floor((y - reach) / kBlanketCell)); cy <= static_cast<int32_t>(std::ceil((y + reach) / kBlanketCell)); ++cy) {
+			for (int32_t cx = static_cast<int32_t>(std::floor((x - reach) / kBlanketCell)); cx <= static_cast<int32_t>(std::ceil((x + reach) / kBlanketCell)); ++cx) {
+				BlanketResult result{};
+				result.x = cx;
+				result.y = cy;
+				result.hasCap = true;
+				result.cap = NearWord(static_cast<float>(cx) * kBlanketCell, static_cast<float>(cy) * kBlanketCell) ? 0.0f : 1.0f;
+				blanketResults.push_back(result);
+			}
+		}
+	}
 }
 
 void SnowDeformation::MeasureBlanket()
@@ -1418,7 +1484,7 @@ void SnowDeformation::MeasureBlanket()
 		}
 		if (request.wantCap && landValid) {
 			result.hasCap = true;
-			result.cap = height > 0.0f ? MeshCap(tes, point.x, point.y, landZ, height) : 1.0f;
+			result.cap = NearWord(point.x, point.y) ? 0.0f : (height > 0.0f ? MeshCap(tes, point.x, point.y, landZ, height) : 1.0f);
 		}
 		results.push_back(result);
 	}
