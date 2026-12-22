@@ -99,7 +99,7 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   fallback, used by Kajiya-Kay's facing normal, the Marschner ambient light direction and the hair ambient normal;
   `cosThetaD` floored at 0.05). Results for every other input are unchanged.
   Tree Wind: kojak747's Tree Wind feature from Community Shaders (GPL-3.0; `bae20c6e3` "feat: add Tree Wind feature (#2991)",
-  `36e3bd779` (#3240), `129da0f8e` (#3238), `7e53d43e8` (#3297): Tree Wind 1.0.0, before the shared Wind service), cherry-picked
+  `36e3bd779` (#3240), `129da0f8e` (#3238), `ff64d2512` (#3234), `7e53d43e8` (#3297): Tree Wind 1.0.0, before the shared Wind service), cherry-picked
   with authorship kept: `src/Features/TreeWind*`, `features/Tree Wind`, and its vertex offsets in `package/Shaders/Lighting.hlsl`,
   `Utility.hlsl` and `DistantTree.hlsl`. Merge changes by SethSaidThat: Lighting's vertex shader takes both the fur-shell
   instance id and the tree-wind vertex id when both apply; DistantTree's swayed billboards keep this line's cloud-scatter shadow
