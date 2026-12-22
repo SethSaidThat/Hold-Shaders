@@ -17,6 +17,7 @@
 #include "State.h"
 #include "Util.h"
 
+#include "PostProcessing/RaceMenuProbe.h"
 #include "PostProcessing/RasterPass.h"
 
 #include "Features/HDRDisplay.h"
@@ -784,6 +785,11 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 	if (globals::features::linearLighting.IsLinearLightingActive() &&
 		(globals::state->permutationData.RenderToUI || globals::state->IsMainOrLoadingMenuOpen()))
 		return std::nullopt;
+	// Hold Shaders (F2216): the one-off RaceMenu log, after its open event; reads only, changes nothing
+	if (!globals::state->permutationData.RenderToUI) {
+		const auto& probeTarget = globals::game::renderer->GetRuntimeData().renderTargets[isrefraction || a_input == RE::RENDER_TARGETS::kMAIN_COPY ? RE::RENDER_TARGETS::kMAIN_COPY : RE::RENDER_TARGETS::kMAIN];
+		RaceMenuProbe::OnSceneFrame(*this, probeTarget.texture, probeTarget.SRV);
+	}
 	auto& ll = globals::features::linearLighting;
 	const bool linear = ll.IsLinearLightingActive();
 	if (bypass && (!linear || globals::features::effects11.IsActive()))
@@ -1046,4 +1052,9 @@ void PostProcessing::PostPostLoad()
 	stl::write_vfunc<0x1, VanillaBlur_Render>(RE::VTABLE_ImageSpaceEffectBlur[0]);
 	stl::write_vfunc<0x2, BSImagespaceShaderRefraction_SetupTechnique>(RE::VTABLE_BSImagespaceShaderRefraction[0]);
 	ImageSpaceModifiers::Install();
+}
+
+void PostProcessing::DataLoaded()
+{
+	RaceMenuProbe::Register();
 }

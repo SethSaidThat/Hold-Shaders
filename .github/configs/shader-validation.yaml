@@ -35,6 +35,7 @@ file_common_defines:
         CSHADER: []
     DistantTree.hlsl:
         PSHADER:
+            - TREE_WIND
             - IBL
             - SCREEN_SPACE_SHADOWS
             - LIGHT_LIMIT_FIX
@@ -48,6 +49,7 @@ file_common_defines:
             - WATER_EFFECTS
             - SSS
         VSHADER:
+            - TREE_WIND
             - IBL
             - SCREEN_SPACE_SHADOWS
             - LIGHT_LIMIT_FIX
@@ -179,6 +181,7 @@ file_common_defines:
             - EXTENDED_MATERIALS
             - EXTENDED_TRANSLUCENCY
         VSHADER:
+            - TREE_WIND
             - TERRAIN_SHADOWS
             - CS_HAIR
             - DYNAMIC_CUBEMAPS
@@ -230,6 +233,7 @@ file_common_defines:
         PSHADER:
             - SHADOWSPLITCOUNT=3
         VSHADER:
+            - TREE_WIND
             - SHADOWSPLITCOUNT=3
         CSHADER: []
 warnings:

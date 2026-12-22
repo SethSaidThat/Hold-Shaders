@@ -92,3 +92,19 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   psout.Diffuse.w);` stays as Community Shaders has it and the patch's turn-down of a merged room's reflections is applied
   on the line after it (same result), because other mods (Soaked Through) find their place in this shader by that line.
   Without the Seamless Skyrim plugin none of the new exports is called.
+- 2.0.0-hold.25 (22 Dec 2026): three changes, one shader release.
+  Hair: two guards from Community Shaders, ported to this line's `features/Hair Specular/Shaders/Hair/Hair.hlsli` and
+  `package/Shaders/Lighting.hlsl`: PR #3583 "guard zero strand directions" (`ReorientTangent` and the flow-map strand
+  direction no longer normalise a zero vector) and PR #3582 "guard Marschner along a strand" (`GetHairFacingNormal` with a
+  fallback, used by Kajiya-Kay's facing normal, the Marschner ambient light direction and the hair ambient normal;
+  `cosThetaD` floored at 0.05). Results for every other input are unchanged.
+  Tree Wind: kojak747's Tree Wind feature from Community Shaders (GPL-3.0; `bae20c6e3` "feat: add Tree Wind feature (#2991)",
+  `36e3bd779` (#3240), `129da0f8e` (#3238), `7e53d43e8` (#3297): Tree Wind 1.0.0, before the shared Wind service), cherry-picked
+  with authorship kept: `src/Features/TreeWind*`, `features/Tree Wind`, and its vertex offsets in `package/Shaders/Lighting.hlsl`,
+  `Utility.hlsl` and `DistantTree.hlsl`. Merge changes by SethSaidThat: Lighting's vertex shader takes both the fur-shell
+  instance id and the tree-wind vertex id when both apply; DistantTree's swayed billboards keep this line's cloud-scatter shadow
+  term (`GetWorldShadow(..., cloudScatter)` at the rest position); the feature's page link is its Modhold page. It only runs when
+  its add-on files (`Shaders/Features/TreeWind.ini`, `Shaders/TreeWind/TreeWind.hlsli`) are installed.
+  Logging: `src/Features/PostProcessing/RaceMenuProbe.*` writes one snapshot to HoldShaders.log each time the RaceSex Menu opens
+  (focus node and its parents, head bones, focus point and distance, autofocus, Depth of Field's focus, auto exposure values, a
+  NaN/Inf count of the HDR frame). Reads only.

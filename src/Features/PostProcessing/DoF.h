@@ -150,6 +150,16 @@ struct DoF : public PostProcessFeature
 	float debugFocusPlane = 0.0f;
 	uint currentRef = 0;
 
+	/// Hold Shaders (F2216): the last RaceMenu focus inputs, read by the one-off RaceMenu log (RaceMenuProbe).
+	struct RaceMenuFocus
+	{
+		unsigned frame = ~0u;
+		bool autoFocus = false;
+		float2 focusCoord = float2(0.5f, 0.5f);
+		float manualFocusKM = 0.0f;
+		float focalLength = 0.0f;
+	} raceMenuFocus;
+
 private:
 	bool EnsurePostSmoothingTargets(const D3D11_TEXTURE2D_DESC& colorDesc);
 	std::chrono::steady_clock::time_point nextPostSmoothingAttempt{};

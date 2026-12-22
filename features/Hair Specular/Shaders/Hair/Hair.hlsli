@@ -13,9 +13,22 @@ namespace Hair
 
 	float3 ReorientTangent(float3 T, float3 N)
 	{
-		// Reorient tangent to be orthogonal to normal
-		float3 T_reoriented = normalize(T - N * dot(T, N));
-		return T_reoriented;
+		// Reorient tangent to be orthogonal to normal. Nothing is left when the tangent is zero (zero-UV-area
+		// triangles) or lies along the normal: any direction on the surface stands in (Community Shaders #3583)
+		const float3 onSurface = T - N * dot(T, N);
+		const float lengthSq = dot(onSurface, onSurface);
+		const float3 anySurfaceDirection = normalize(cross(N, abs(N.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+		return lengthSq > EPSILON_LENGTH_SQ ? onSurface * rsqrt(lengthSq) : anySurfaceDirection;
+	}
+
+	// Faces the viewer and lies perpendicular to the strand. Seen straight along the strand every such direction
+	// faces the viewer equally, so a fixed one stands in instead of normalising zero (Community Shaders #3582)
+	float3 GetHairFacingNormal(float3 T, float3 V)
+	{
+		const float3 facing = V - T * dot(V, T);
+		const float lengthSq = dot(facing, facing);
+		const float3 anyPerpendicular = normalize(cross(T, abs(T.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+		return lengthSq > EPSILON_LENGTH_SQ ? facing * rsqrt(lengthSq) : anyPerpendicular;
 	}
 
 	// [Kajiya et al. 1989, "Rendering fur with three dimensional textures."]
@@ -128,7 +141,9 @@ namespace Hair
 
 		float cosThetaL = sqrt(max(0, 1 - NdotL * NdotL));
 		float cosThetaV = sqrt(max(0, 1 - NdotV * NdotV));
-		float cosThetaD = sqrt((1 + cosThetaL * cosThetaV + NdotV * NdotL) / 2.0);
+		// The lobes divide by cosThetaD: it reaches 0 with the strand pointing at the viewer and a light straight
+		// behind it, and rounding can make the root's argument slightly negative (Community Shaders #3582)
+		float cosThetaD = max(sqrt(saturate((1 + cosThetaL * cosThetaV + NdotV * NdotL) * 0.5)), 0.05);
 
 		const float3 Lp = L - NdotL * N;
 		const float3 Vp = V - NdotV * N;
@@ -185,12 +200,11 @@ namespace Hair
 	float3 GetHairDiffuseAttenuationKajiyaKay(float3 N, float3 V, float3 L, float shadow, float3 baseColor, float2 disk = float2(0.0, 1.0))
 	{
 		float NdotL = dot(N, L);
-		float NdotV = dot(N, V);
 		float3 S = 0;
 
 		float diffuseKajiya = 1.0 - LightDisk::MeanAbsCosine(NdotL, disk);
 
-		float3 fakeN = normalize(V - N * NdotV);
+		float3 fakeN = GetHairFacingNormal(N, V);
 		const float wrap = 1;
 		float wrappedNdotL = LightDisk::WrappedCosine(dot(fakeN, L), wrap, 0.25, disk);
 		float diffuseScatter = (1 / Math::PI) * lerp(wrappedNdotL, diffuseKajiya, 0.33);
@@ -248,7 +262,7 @@ namespace Hair
 				const float shift = TexTangentShift.SampleLevel(SampColorSampler, uv, 0).x - 0.5;
 				T = ShiftTangent(T, N, shift);
 			}
-			float3 L = normalize(V - T * dot(V, T));
+			float3 L = GetHairFacingNormal(T, V);
 
 			lobeWeights.diffuse = D_Marschner(L, V, T, 1 - saturate(material.Shininess * 0.01), material.BaseColor, 0.2, 0) * Math::PI * SharedData::hairSpecularSettings.SpecularIndirectMult;
 			lobeWeights.diffuse += GetHairDiffuseAttenuationKajiyaKay(T, V, L, 1, material.BaseColor) * Math::PI * SharedData::hairSpecularSettings.DiffuseIndirectMult;

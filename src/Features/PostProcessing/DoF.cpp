@@ -721,6 +721,7 @@ void DoF::Draw(TextureInfo& inout_tex)
 			manualFocus = Util::Units::GameUnitsToMeters(resolver->GetDistanceToReference(player)) * 0.001f;
 		}
 		debugFocusPlane = manualFocus;
+		raceMenuFocus = { state->frameCount, autoFocus, focusCoord, manualFocus, focusLen };
 	}
 
 	// No-op the whole frame until the core kernels are ready -- a partial

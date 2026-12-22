@@ -162,6 +162,7 @@ struct PostProcessing : Feature
 	virtual void Reset() override;
 
 	virtual void PostPostLoad() override;
+	virtual void DataLoaded() override;
 	virtual void Prepass() override;
 
 	/// Returns the untouched scene target when ISHDR must tonemap it directly.

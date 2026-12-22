@@ -14,9 +14,6 @@
  */
 struct TreeWind : Feature
 {
-private:
-	static constexpr std::string_view MOD_ID = "195280";
-
 public:
 	struct Settings
 	{
@@ -73,7 +70,7 @@ public:
 		return t == RE::BSShader::Type::Lighting || t == RE::BSShader::Type::Utility || t == RE::BSShader::Type::DistantTree;
 	}
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLandscapeAndTextures; }
-	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
+	virtual inline std::string GetFeatureModLink() override { return "https://modholdmods.com/m/5049"; }
 
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{
