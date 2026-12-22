@@ -77,13 +77,18 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - 2.0.0-hold.23 (20 Dec 2026): a mod list can name the look it installed ([Look] sListLook in HoldShaders.ini). It is switched on once,
   when the name changes; after that what the player picks on the Presets page wins (src/Presets/UnifiedPresetCatalog.*,
   ApplyListLook). Code only, no shader changed.
-- 2.0.0-hold.18 (15 Dec 2026): Open World (Seamless Skyrim) support. OneManMonkeySquad's Community Shaders patch for
-  Seamless Skyrim (https://github.com/OneManMonkeySquad/CommunityShaders-Seamless, branch `seamless-portal-bs-2.0` at
-  `c359296`, GPL-3.0, the same licence as Community Shaders; written by OneManMonkeySquad) is merged in with its
-  commits and authorship kept. It lets the Seamless Skyrim plugin draw the rooms behind load doors and the street seen
-  from inside with Hold Shaders' lighting (the `SeamlessPortal_*` exports, `SeamlessData` at the end of the shared
-  constant buffer, `Common/Seamless.hlsli`, version 1). Merge changes by SethSaidThat: Snow Cover's map exclusion
-  (hold.8) and the patch's merged-room exclusion both apply in `package/Shaders/Lighting.hlsl`; in
-  `src/Features/PhysicalSky.cpp` upstream's sky-root turn of the sun and moons stays, and the merged street's own
-  directions (already turned into the interior) replace it while the street shows. Without the Seamless Skyrim plugin
-  none of the new exports is called.
+- 2.0.0-hold.24 (22 Dec 2026): Open World (Seamless Skyrim) support. OneManMonkeySquad's Community Shaders patch for
+  Seamless Skyrim (https://github.com/OneManMonkeySquad/CommunityShaders-Seamless, branch `seamless-portal-bs-2.0.7` at
+  `a55da215e`, the patch Open World / Seamless Skyrim 0.14.0 ships for Bottled Shaders 2.0.7; GPL-3.0, the same licence as
+  Community Shaders; written by OneManMonkeySquad) is merged in with its commits and authorship kept. It lets the Seamless
+  Skyrim plugin draw the rooms behind load doors and the street seen from inside with Hold Shaders' lighting (the
+  `SeamlessPortal_*` exports, `SeamlessData` at the end of the shared constant buffer, `Common/Seamless.hlsli`, portal data
+  version 1, the version Seamless Skyrim 0.14.0 checks for in both the DLL and the shader file). It was first merged as
+  hold.18 (15 Dec 2026, from `c359296`), which was never released; hold.19 to hold.23 were made without it, and all their
+  changes stay. Merge changes by SethSaidThat: Snow Cover's map exclusion (hold.8) and the patch's merged-room exclusion
+  both apply in `package/Shaders/Lighting.hlsl`; in `src/Features/PhysicalSky.cpp` upstream's sky-root turn of the sun and
+  moons stays, and the merged street's own directions (already turned into the interior) replace it while the street
+  shows; in `package/Shaders/Lighting.hlsl` the line `psout.Reflectance = float4(indirectLobeWeights.specular,
+  psout.Diffuse.w);` stays as Community Shaders has it and the patch's turn-down of a merged room's reflections is applied
+  on the line after it (same result), because other mods (Soaked Through) find their place in this shader by that line.
+  Without the Seamless Skyrim plugin none of the new exports is called.

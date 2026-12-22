@@ -4115,8 +4115,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 
 	// SeamlessSkyrim: the reflections added in the composite come from the outdoor cubemap (sky);
-	// on a merged room's floor and walls they are turned down with its lights.
-	psout.Reflectance = float4(indirectLobeWeights.specular * (seamlessRemote ? 0.5 * seamlessLightScale : 1.0), psout.Diffuse.w);
+	// on a merged room's floor and walls they are turned down with its lights. (Hold Shaders: the line
+	// above the scale stays as Community Shaders has it, because other mods, Soaked Through among
+	// them, find their place in this shader by it.)
+	psout.Reflectance = float4(indirectLobeWeights.specular, psout.Diffuse.w);
+	psout.Reflectance.xyz *= seamlessRemote ? 0.5 * seamlessLightScale : 1.0;
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), saturate(1.0 - material.Roughness), psout.Diffuse.w);
 
 #		if defined(SNOW)
