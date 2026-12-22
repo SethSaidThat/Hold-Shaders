@@ -1,0 +1,63 @@
+# Builds the plugin when this branch is pushed and puts the DLL, its log and the result on the branch "<branch>-out".
+name: Build on push
+on:
+    push:
+        branches: ["*-ci"]
+permissions:
+    contents: read
+concurrency:
+    group: push-build-${{ github.ref }}
+    cancel-in-progress: true
+jobs:
+    build:
+        runs-on: windows-2025
+        permissions:
+            contents: write
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  submodules: recursive
+                  persist-credentials: false
+            - name: Setup Build Environment
+              uses: ./.github/actions/setup-build-environment
+              with:
+                  cache-key-suffix: "cpp-vs2026"
+            - name: Build
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force out | Out-Null
+                  cmake --preset ALL 2>&1 | Tee-Object out/configure.log
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  cmake --build --preset ALL 2>&1 | Tee-Object out/build.log
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+            - name: Setup Python
+              uses: actions/setup-python@v6
+              with:
+                  python-version: "3.11"
+            - name: Validate shaders
+              id: shaders
+              continue-on-error: true
+              shell: pwsh
+              run: |
+                  pip install git+https://github.com/alandtse/hlslkit.git 2>&1 | Out-Null
+                  cmake --build --preset ALL --target prepare_shaders 2>&1 | Tee-Object out/prepare_shaders.log | Out-Null
+                  $fxc = (Get-Command fxc.exe -ErrorAction SilentlyContinue).Source
+                  if (-not $fxc) { $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+                  hlslkit-compile --fxc "$fxc" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config .github/configs/shader-validation.yaml --suppress-warnings X1519 2>&1 | Tee-Object out/shader_validation.log | Select-Object -Last 40
+                  "shader validation exit $LASTEXITCODE" | Out-File -Append out/shader_result.txt
+                  Get-ChildItem build/ShaderCache -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName ("out/sv_" + $_.Name) }
+            - name: Hand back the result
+              if: always()
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RESULT: ${{ job.status }}
+              run: |
+                  mkdir -p out; cd out
+                  echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+                  find ../build/ALL ../dist -name "CommunityShaders.dll" -size +1M -print -quit 2>/dev/null | while read -r f; do cp "$f" CommunityShaders.dll; sha256sum CommunityShaders.dll >> result.txt; done
+                  ls ../dist >> result.txt 2>/dev/null || true
+                  git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git add -A; git commit -q -m "Build result for $GITHUB_SHA"
+                  git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q -f "https://github.com/$GITHUB_REPOSITORY.git" "out:${GITHUB_REF_NAME}-out"
