@@ -1,0 +1,321 @@
+-- Running vcpkg install
+Detecting compiler hash for triplet x64-windows-static-md-release...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+Detecting compiler hash for triplet x64-windows...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+The following packages are already installed:
+  * aom:x64-windows-static-md-release@3.13.1#1
+    bshoshany-thread-pool:x64-windows-static-md-release@5.1.0
+    catch2:x64-windows-static-md-release@3.13.0#1
+    clib-util:x64-windows-static-md-release@1.3.7#1
+    cppwinrt:x64-windows-static-md-release@2.0.250303.1
+    detours:x64-windows-static-md-release@4.0.1#8
+    devbench-api:x64-windows-static-md-release@1.0.0
+    directx-headers:x64-windows-static-md-release@1.614.1
+  * directxmath:x64-windows-static-md-release@2026-03-12
+    directxtex[core,dx11]:x64-windows-static-md-release@2025-10-27
+    directxtk:x64-windows-static-md-release@2025-10-27
+  * eabase:x64-windows-static-md-release@2025-08-01
+    eastl:x64-windows-static-md-release@3.27.1
+    effects11:x64-windows-static-md-release@11.29#3
+    efsw:x64-windows-static-md-release@1.5.1
+    fmt:x64-windows-static-md-release@12.1.0
+    imgui[core,win32-binding,dx11-binding,docking-experimental]:x64-windows-static-md-release@1.92.6
+    libavif[core,aom]:x64-windows-static-md-release@1.4.1
+  * libjpeg-turbo:x64-windows-static-md-release@3.1.3
+  * libyuv:x64-windows-static-md-release@1916
+    magic-enum:x64-windows-static-md-release@0.9.7#1
+    nlohmann-json:x64-windows-static-md-release@3.12.0#2
+    pystring:x64-windows-static-md-release@1.1.4
+    rapidcsv:x64-windows-static-md-release@8.90
+    renderdoc:x64-windows-static-md-release@1.43
+    spdlog[core,tz-offset,fmt]:x64-windows-static-md-release@1.17.0
+    stb:x64-windows-static-md-release@2024-07-29#1
+    tracy[core,on-demand,crash-handler]:x64-windows-static-md-release@0.14.2-20a293b3
+    unordered-dense:x64-windows-static-md-release@4.8.1
+  * vcpkg-cmake:x64-windows@2024-04-23
+  * vcpkg-cmake-config:x64-windows@2024-05-23
+  * vcpkg-cmake-get-vars:x64-windows@2025-05-29
+    xbyak:x64-windows-static-md-release@7.28
+%VCPKG_BINARY_SOURCES%: warning: The 'x-gha' binary caching backend has been removed. Consider using a NuGet-based binary caching provider instead, see extended documentation at https://learn.microsoft.com/vcpkg/users/binarycaching?WT.mc_id=vcpkg_inproduct_cli.
+  on expression: clear;x-gha,readwrite
+                                      ^
+bshoshany-thread-pool is header-only and can be used from CMake via:
+
+  find_path(BSHOSHANY_THREAD_POOL_INCLUDE_DIRS "BS_thread_pool.hpp")
+  target_include_directories(main PRIVATE ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS})
+
+clib-util is header-only and can be used from CMake via:
+
+  find_path(CLIB_UTIL_INCLUDE_DIRS "ClibUtil/bitmasks.hpp")
+  target_include_directories(main PRIVATE ${CLIB_UTIL_INCLUDE_DIRS})
+
+The C++/WinRT package provides CMake targets:
+
+    find_package(cppwinrt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::CppWinRT)
+
+The CMake variable CPPWINRT_TOOL is also set to point to the .winmd to header command-line tool.
+
+detours can be used from CMake via:
+
+    find_path(DETOURS_INCLUDE_DIRS "detours/detours.h")
+    find_library(DETOURS_LIBRARY detours REQUIRED)
+
+    target_include_directories(main PRIVATE ${DETOURS_INCLUDE_DIRS})
+    target_link_libraries(main PRIVATE ${DETOURS_LIBRARY})
+
+The DirectX Headers package provides CMake targets:
+
+    find_package(directx-headers CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectX-Headers)
+
+The DirectXTex package provides CMake targets:
+
+    find_package(directxtex CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTex)
+
+eastl provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(EASTL CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE EASTL)
+
+The Effects (FX) system for Direct3D 11 package is compatible with built-in CMake targets:
+
+    find_package(effects11 CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::Effects11)
+
+efsw provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(efsw CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE efsw::efsw)
+
+imgui provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(imgui CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE imgui::imgui)
+
+libavif provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(libavif CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE avif)
+
+libavif provides pkg-config modules:
+
+  # Library for encoding and decoding .avif files
+  libavif
+
+magic-enum provides CMake targets:
+
+    find_package(magic_enum CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE magic_enum::magic_enum)
+
+The package nlohmann-json provides CMake targets:
+
+    find_package(nlohmann_json CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE nlohmann_json::nlohmann_json)
+
+The package nlohmann-json can be configured to not provide implicit conversions via a custom triplet file:
+
+    set(nlohmann-json_IMPLICIT_CONVERSIONS OFF)
+
+For more information, see the docs here:
+    
+    https://json.nlohmann.me/api/macros/json_use_implicit_conversions/
+
+pystring provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(pystring CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE pystring::pystring)
+
+RenderDoc provides an in-application API for frame capture and debugging.
+
+This port provides the renderdoc_app.h header file for compile-time integration.
+
+To use RenderDoc in your application:
+1. Include the header: #include <Renderdoc/renderdoc_app.h>
+2. Load renderdoc.dll at runtime using LoadLibrary
+3. Initialize the API as described in the documentation
+
+To obtain renderdoc.dll:
+- Download the portable zip from: https://renderdoc.org/stable/1.43/RenderDoc_1.43_64.zip
+- Or build from source: https://github.com/baldurk/renderdoc
+- Deploy renderdoc.dll alongside your application
+
+API Documentation: https://renderdoc.org/docs/in_application_api.html
+
+The package stb provides CMake targets:
+
+    find_package(Stb REQUIRED)
+    target_include_directories(main PRIVATE ${Stb_INCLUDE_DIR})
+tracy provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(Tracy CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE Tracy::TracyClient)
+
+unordered-dense provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(unordered_dense CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE unordered_dense::unordered_dense)
+
+xbyak provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(xbyak CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE xbyak::xbyak)
+
+catch2 provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(Catch2 CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)
+
+catch2 provides pkg-config modules:
+
+  # A modern, C++-native test framework for C++14 and above (links in default main)
+  catch2-with-main
+
+  # A modern, C++-native, test framework for C++14 and above
+  catch2
+
+The DirectX Tool Kit for DX11 package provides CMake targets:
+
+    find_package(directxtk CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTK)
+
+The package fmt provides CMake targets:
+
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt)
+
+    # Or use the header-only version
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt-header-only)
+
+rapidcsv is header-only and can be used from CMake via:
+
+  find_path(RAPIDCSV_INCLUDE_DIRS "rapidcsv.h")
+  target_include_directories(main PRIVATE ${RAPIDCSV_INCLUDE_DIRS})
+
+The package spdlog provides CMake targets:
+
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog)
+
+    # Or use the header-only version
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog_header_only)
+
+devbench-api provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(devbench-api CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE DevBench::API)
+
+All requested installations completed successfully in: 1.45 ms
+-- Running vcpkg install - done
+Options:
+	Auto plugin deployment: OFF
+	Zip to dist: ON
+	AIO Zip to dist: ON
+	Tracy profiler: OFF
+	Nsight Perf: OFF
+	Build version: 869b2c5
+	Build branch: hold25-ci
+Options:
+	Enable Xbyak: ON
+	Enable Patch Safety Checks: ON
+	Enable Skyrim SE: ON
+	Enable Skyrim AE: ON
+	Enable Skyrim VR: ON
+	Build Tests: OFF
+-- CommonLibSSE prebuilt bundle was built with a different MSVC toolset (19.51.36256.0) than this one (19.52.37032.0) - building from source instead of risking an unresolved-STL-symbol link.
+NRD: v4.17.3
+-- NRD_SUPPORTS_CHECKERBOARD
+-- NRD_SUPPORTS_HISTORY_CONFIDENCE
+-- NRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX
+-- NRD_SUPPORTS_ANTIFIREFLY
+-- REBLUR_PERFORMANCE_MODE
+-- NRD_NORMAL_ENCODING = 2
+-- NRD_ROUGHNESS_ENCODING = 1
+NRD: downloading dependencies:
+-- shadermake;mathlib ...
+-- ShaderMake: downloading DXC v1.8.2505...
+-- SHADERMAKE_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/shadermake-build/build/Release/ShaderMake.exe'
+-- SHADERMAKE_FXC_PATH = 'C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/fxc.exe'
+-- SHADERMAKE_DXC_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/dxc-src/bin/x64/dxc.exe'
+-- SHADERMAKE_DXC_VK_PATH = 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/dxc-src/bin/x64/dxc.exe'
+-- SHADERMAKE_SLANG_PATH = ''
+-- NRD_EMBEDS_DXBC_SHADERS
+NRD: shaders path 'D:/a/Hold-Shaders/Hold-Shaders/extern/NRD/_Shaders'
+NRD: output path ''
+NRD: MathLib path 'D:/a/Hold-Shaders/Hold-Shaders/build/ALL/_deps/mathlib-src'
+-- Building FidelityFX SDK with DX11 & DX12 & VK backends
+Preparing AIO package in D:/a/Hold-Shaders/Hold-Shaders/build/ALL/aio
+When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'
+Copying base CommunityShader into D:/a/Hold-Shaders/Hold-Shaders/build/ALL/zip.
+Zipping D:/a/Hold-Shaders/Hold-Shaders/build/ALL/zip to D:/a/Hold-Shaders/Hold-Shaders/dist/CommunityShaders-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Camera FX to D:/a/Hold-Shaders/Hold-Shaders/dist/Camera FX-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Capsule Shadows to D:/a/Hold-Shaders/Hold-Shaders/dist/Capsule Shadows-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Character Light Limiter to D:/a/Hold-Shaders/Hold-Shaders/dist/Character Light Limiter-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Detail Maps to D:/a/Hold-Shaders/Hold-Shaders/dist/Detail Maps-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Effects11 to D:/a/Hold-Shaders/Hold-Shaders/dist/Effects11-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Exponential Height Fog to D:/a/Hold-Shaders/Hold-Shaders/dist/Exponential Height Fog-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Footstep Particles to D:/a/Hold-Shaders/Hold-Shaders/dist/Footstep Particles-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Fur Shells to D:/a/Hold-Shaders/Hold-Shaders/dist/Fur Shells-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Grass Optimizations to D:/a/Hold-Shaders/Hold-Shaders/dist/Grass Optimizations-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/HDR Display to D:/a/Hold-Shaders/Hold-Shaders/dist/HDR Display-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Hair Backlighting to D:/a/Hold-Shaders/Hold-Shaders/dist/Hair Backlighting-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Hair Specular to D:/a/Hold-Shaders/Hold-Shaders/dist/Hair Specular-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Heat Haze to D:/a/Hold-Shaders/Hold-Shaders/dist/Heat Haze-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/HiZ Occlusion to D:/a/Hold-Shaders/Hold-Shaders/dist/HiZ Occlusion-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Landscape Seams to D:/a/Hold-Shaders/Hold-Shaders/dist/Landscape Seams-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Physical Sky to D:/a/Hold-Shaders/Hold-Shaders/dist/Physical Sky-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Post Processing to D:/a/Hold-Shaders/Hold-Shaders/dist/Post Processing-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Procedural Lightning to D:/a/Hold-Shaders/Hold-Shaders/dist/Procedural Lightning-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Procedural Night Sky to D:/a/Hold-Shaders/Hold-Shaders/dist/Procedural Night Sky-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Rainbows to D:/a/Hold-Shaders/Hold-Shaders/dist/Rainbows-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Screen Space GI to D:/a/Hold-Shaders/Hold-Shaders/dist/Screen Space GI-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Screen Space Reflections to D:/a/Hold-Shaders/Hold-Shaders/dist/Screen Space Reflections-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Skin to D:/a/Hold-Shaders/Hold-Shaders/dist/Skin-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Skylighting to D:/a/Hold-Shaders/Hold-Shaders/dist/Skylighting-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Snow Cover to D:/a/Hold-Shaders/Hold-Shaders/dist/Snow Cover-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Snow Deformation to D:/a/Hold-Shaders/Hold-Shaders/dist/Snow Deformation-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Blending to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Blending-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Helper to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Helper-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Terrain Variation to D:/a/Hold-Shaders/Hold-Shaders/dist/Terrain Variation-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Tree Wind to D:/a/Hold-Shaders/Hold-Shaders/dist/Tree Wind-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Upscaling to D:/a/Hold-Shaders/Hold-Shaders/dist/Upscaling-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Wade In Water to D:/a/Hold-Shaders/Hold-Shaders/dist/Wade In Water-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/features/Wetness Effects to D:/a/Hold-Shaders/Hold-Shaders/dist/Wetness Effects-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/packs/Detail Maps Pack to D:/a/Hold-Shaders/Hold-Shaders/dist/Detail Maps Pack-2026-12-22T20-23Z.zip
+Zipping D:/a/Hold-Shaders/Hold-Shaders/build/ALL/aio to D:/a/Hold-Shaders/Hold-Shaders/dist/HoldShaders_AIO-2026-12-22T20-23Z.7z
+When using AUTO_PLUGIN_DEPLOYMENT option, you need to set environment variable 'CommunityShadersOutputDir'
+*************************************************************
+Hold Shaders configuration complete
+To prepare a package of AIO (.7z when 7-Zip is found), Core, or Features
+  Build cmake targets:
+    - Package-Core: Core package
+    - Package-AIO-Manual: AIO package (manual)
+    - Package-<Feature>: Individual feature packages
+    - Package-DetailMapsPack: Detail Maps Pack (not in the AIO)
+  Or use cmake --install for custom deployment:
+    cmake --install ./build/ALL --prefix <TARGET_DIR>
+Try switching to build preset 'Dev' for faster iteration time
+*************************************************************
+-- Configuring done (28.4s)
+-- Generating done (1.6s)
+CMake Warning:
+  Manually-specified variables were not used by the project:
+
+    CMAKE_TOOLCHAIN_FILE
+
+
+-- Build files have been written to: D:/a/Hold-Shaders/Hold-Shaders/build/ALL

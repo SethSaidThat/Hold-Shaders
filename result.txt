@@ -1,0 +1,38 @@
+success 869b2c55ddac2efa474c790a288bca034e1ce69e run 51159844437
+2b7f96f6b9a9e9868feb88e25fa83ff2f2bdc172574d73ccecd6307fe6691101 *CommunityShaders.dll
+Camera FX-2026-12-22T20-23Z.zip
+Capsule Shadows-2026-12-22T20-23Z.zip
+Character Light Limiter-2026-12-22T20-23Z.zip
+CommunityShaders-2026-12-22T20-23Z.zip
+Detail Maps Pack-2026-12-22T20-23Z.zip
+Detail Maps-2026-12-22T20-23Z.zip
+Effects11-2026-12-22T20-23Z.zip
+Exponential Height Fog-2026-12-22T20-23Z.zip
+Footstep Particles-2026-12-22T20-23Z.zip
+Fur Shells-2026-12-22T20-23Z.zip
+Grass Optimizations-2026-12-22T20-23Z.zip
+HDR Display-2026-12-22T20-23Z.zip
+Hair Backlighting-2026-12-22T20-23Z.zip
+Hair Specular-2026-12-22T20-23Z.zip
+Heat Haze-2026-12-22T20-23Z.zip
+HiZ Occlusion-2026-12-22T20-23Z.zip
+HoldShaders_AIO-2026-12-22T20-23Z.7z
+Landscape Seams-2026-12-22T20-23Z.zip
+Physical Sky-2026-12-22T20-23Z.zip
+Post Processing-2026-12-22T20-23Z.zip
+Procedural Lightning-2026-12-22T20-23Z.zip
+Procedural Night Sky-2026-12-22T20-23Z.zip
+Rainbows-2026-12-22T20-23Z.zip
+Screen Space GI-2026-12-22T20-23Z.zip
+Screen Space Reflections-2026-12-22T20-23Z.zip
+Skin-2026-12-22T20-23Z.zip
+Skylighting-2026-12-22T20-23Z.zip
+Snow Cover-2026-12-22T20-23Z.zip
+Snow Deformation-2026-12-22T20-23Z.zip
+Terrain Blending-2026-12-22T20-23Z.zip
+Terrain Helper-2026-12-22T20-23Z.zip
+Terrain Variation-2026-12-22T20-23Z.zip
+Tree Wind-2026-12-22T20-23Z.zip
+Upscaling-2026-12-22T20-23Z.zip
+Wade In Water-2026-12-22T20-23Z.zip
+Wetness Effects-2026-12-22T20-23Z.zip
