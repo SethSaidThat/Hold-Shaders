@@ -97,12 +97,21 @@ public:
 	ID3D11ComputeShader* GetComputeMainCompositeInterior();
 
 	/**
+	 * @brief SeamlessSkyrim: compiles both composite shaders on a background thread, once. Without a
+	 * loading screen, the first frame in the other kind of space otherwise compiled one on the
+	 * main thread (~150 ms).
+	 */
+	void PrecompileComposites();
+
+	/**
 	 * @brief Uploads directional shadow parameters from BSShadowDirectionalLight to the t98 structured buffer.
 	 *
 	 * Reads cascade splits and world-to-shadow projections. Called during EarlyPrepasses
 	 * once shadow maps have been rendered.
 	 */
 	void CopyShadowLightData();
+	/** @brief Uploads one shadow light's parameters to t98 (SeamlessSkyrim: also a portal pass's own sun). */
+	void UploadShadowLight(RE::BSShadowDirectionalLight* a_light);
 
 	/** @brief Retains the engine's directional shadow array for later medium passes. */
 	void CaptureDirectionalShadowMap();
@@ -118,6 +127,7 @@ public:
 	ID3D11ComputeShader* mainCompositeCS = nullptr;
 	ID3D11ComputeShader* mainCompositeInteriorCS = nullptr;
 	bool postWaterHookInstalled = false;
+	std::mutex           compositeLock;  // the composites may be compiled on a background thread
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
 	Buffer* directionalShadowLights = nullptr;

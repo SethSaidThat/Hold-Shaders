@@ -50,7 +50,11 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		// SeamlessSkyrim: what its plugin sends (SeamlessPortal_SetShaderData), laid out by Common/Seamless.hlsli.
+		float4 SeamlessData[64];
 	};
+
+#include "Common/Seamless.hlsli"
 
 	struct GrassLightingSettings
 	{
@@ -199,7 +203,7 @@ namespace SharedData
 		float MinDiffuseVisibility;
 		float MinSpecularVisibility;
 		uint AccumulateOcclusion;  // 0 on zenith frames, whose capture is not a sky visibility sample
-		uint pad0;
+		uint SeamlessSettle;  // SeamlessSkyrim: 1 for the frames after walking out of a doorway, see UpdateProbesCS
 	};
 
 	struct CloudShadowsSettings

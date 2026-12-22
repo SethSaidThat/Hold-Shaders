@@ -114,6 +114,13 @@ public:
 	RE::NiPoint3 GetCelestialDirection(const RE::Sky* sky, Caster caster) const;
 
 	/**
+	 * @brief SeamlessSkyrim: the sun, Masser and Secunda as they stand outdoors now (sun, then the moons),
+	 * turned into the interior the street is merged into, for Physical Sky's sky through the doorway.
+	 * False while the sky has no climate (a game loaded indoors).
+	 */
+	bool SeamlessStreetDirections(const RE::NiMatrix3& a_toInterior, RE::NiPoint3 (&o_dirs)[3]) const;
+
+	/**
 	 * @brief Moon selected by the "Moon light source" setting, when it is currently visible.
 	 * While Sky Sync steers the light at night, this is the moon the shadow fader is moving to, so moon rays follow the shadows.
 	 * @return Caster::Masser or Caster::Secunda, or Caster::Zenith when the chosen moon is hidden or faded out.
@@ -133,6 +140,26 @@ public:
 
 	/** @brief Blend of the bodies the directional light comes from, for discs and transmittance that should follow the light rather than the shadow direction. */
 	DirectionalLightBlend GetDirectionalLightBlend() const;
+	/**
+	 * @brief SeamlessSkyrim: where the sun stands outdoors at a_hour, as the shadows outdoors have it
+	 * (the sun's path, the low sun held at the minimum elevation), while the player is indoors and
+	 * the sky updates no sun.
+	 * @param a_vanillaSunPosition The sun's position as vanilla's Sun::Update puts it at a_hour (not
+	 * needed here: this Sky Sync computes vanilla's path itself).
+	 * @param o_towardSun The direction toward the sun.
+	 * @return False when Sky Sync is off, or the sun is under the horizon (the moons cast then).
+	 */
+	bool OutdoorSunDirection(float a_hour, const RE::NiPoint3& a_vanillaSunPosition, RE::NiPoint3& o_towardSun) const;
+
+	/**
+	 * @brief SeamlessSkyrim: the sunlight on the street shown in an interior (or the one the player
+	 * stands in), as Sky Sync makes it outdoors (dimmed under the horizon, the moons' night colour,
+	 * the caster fades, Physical Sky's colours), without the lightning.
+	 * @param io_sunlight In: the weather's sunlight colour at this hour, as vanilla blends it. Out: Sky Sync's.
+	 * @param o_working Set when io_sunlight is Physical Sky's, in the working space as ApplyLightColor sets it.
+	 * @return False when Sky Sync doesn't run (off, or indoors without the street): io_sunlight is left.
+	 */
+	bool SeamlessStreetSunlight(RE::NiColor& io_sunlight, bool& o_working) const;
 
 private:
 	enum class CellFlagExt : uint16_t
@@ -217,6 +244,7 @@ private:
 	RE::TESWorldSpace* currentCellWorldspace = nullptr;
 	bool worldspaceDisabled = false;  // currentCellWorldspace is in DisabledWorldspaces
 	bool active = false;              // the last Update steered the light, so the colour hooks may apply its state
+	bool seamlessStreet = false;      // the last Update ran for the street shown in an interior, steering nothing
 	float sunAngle = 90.0f;
 	float currentSkyRotation = D3D11_FLOAT32_MAX;
 	bool skyRotationApplied = false;  // survives the game-load cache reset until the root is restored
@@ -245,6 +273,9 @@ private:
 
 	/** @brief Writes Physical Sky's caster colour to the sun light, scaled like the weather sunlight in OnSkyUpdateColors. */
 	void ApplyLightColor(const RE::Sky* sky) const;
+
+	/** @brief Physical Sky's caster colours blended across the fade, as ApplyLightColor sets them before the light factor. */
+	RE::NiColor LightBodiesColor() const;
 
 	/** @brief The fade's { source, target } bodies, with a zenith end replaced by the body at the other end, and the sun when both are the zenith. */
 	std::pair<Caster, Caster> GetLightBodies() const;
@@ -300,6 +331,11 @@ private:
 
 	/** @brief Fades the sun disc and glare in from the effective horizon, replacing Sun::Update's clock-based fade that runs on well after sunrise. */
 	static void FadeSunAtHorizon(const RE::Sky* sky, float sunHeight);
+	/** @brief The sun disc's alpha FadeSunAtHorizon gives it. */
+	static float SunDiscFade(float sunHeight);
+
+	/** @brief The current and last weathers' night colours, weighted by the weather transition only. */
+	static RE::Sky::COLOR_BLEND NightBlend(const RE::Sky* sky, RE::TESWeather::ColorType type);
 
 	void ProcessMoon(const RE::Sky* sky, Caster type, RE::NiPoint3 dirs[], float intensities[]);
 

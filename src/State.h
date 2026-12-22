@@ -438,7 +438,11 @@ public:
 		IsSecunda = 1 << 23,
 		IsStarField = 1 << 24,
 		IsGalaxyLayer = 1 << 25,
+		// SeamlessSkyrim: the tag its plugin gives the shape being drawn (SeamlessPortal_ShapeTag), in
+		// five bits this fork leaves free; Permutation::ExtraFlags::SeamlessShift in the shaders.
+		SeamlessTag = 31 << 26,
 	};
+	static constexpr uint32_t kSeamlessTagShift = 26;
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
 	enum class ExtraFeatureDescriptors : uint32_t
@@ -541,6 +545,30 @@ public:
 
 	std::unique_ptr<ConstantBuffer> sharedDataCB;
 	std::unique_ptr<ConstantBuffer> featureDataCB;
+
+	// SeamlessSkyrim: the shared data is computed once per frame for the world (sharedData). A door
+	// portal is drawn after the world with its own light scene (another cell's directional light and
+	// ambient), so for that pass the lighting part is replaced and afterwards the world's data put back.
+	bool         portalSharedDataActive = false;
+
+	// SeamlessSkyrim: what its plugin sends for the shaders (SeamlessPortal_SetShaderData), copied into
+	// the shared data as it is: [0] for the world's passes, [1] for a portal pass.
+	float4       seamlessData[2][kSeamlessData]{};
+	bool         lastFeatureDataInWorld = false;
+	// SeamlessSkyrim: the sun's shadows of the space the next portal pass draws, rendered by the
+	// plugin with that space's own shadow light into textures of its own (SeamlessPortal_SetPortalShadows).
+	struct PortalShadows
+	{
+		RE::BSShadowDirectionalLight* light = nullptr;
+		ID3D11ShaderResourceView*     shadowMaps = nullptr;            // as the engine's kSHADOWMAPS_ESRAM
+		ID3D11ShaderResourceView*     volumetricShadowMaps = nullptr;  // as kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM
+	} portalShadows;
+	bool         portalShadowsBound = false;
+	// SeamlessSkyrim: the near and far distance of the camera the next portal passes draw with
+	// (SeamlessPortal_SetPortalCamera); far 0: the world camera's.
+	float2       portalDepthRange{};
+	void         BeginPortalSharedData(RE::NiDirectionalLight* a_sun, bool a_interior);
+	void         EndPortalSharedData();
 
 	PermutationCB permutationData{};
 	PermutationCB permutationDataPrevious{};
