@@ -414,6 +414,9 @@ void State::Reset()
 {
 	globals::profiler->EndFrame();
 
+	// Hold Shaders hold.27 (report 981): the player for the next frame comes from the game, never from data load.
+	globals::RefreshPlayer();
+
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
 	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();

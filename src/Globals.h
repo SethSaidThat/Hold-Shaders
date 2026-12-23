@@ -264,7 +264,13 @@ namespace globals
 		extern float* cameraFar;
 		extern float* deltaTime;
 		extern RE::BSUtilityShader* utilityShader;
+		// Hold Shaders hold.27 (report 981): the game's player as of this frame, set by RefreshPlayer() (every frame and at each
+		// load or new game), and null while the game is throwing its data away. Never keep it across frames.
 		extern RE::PlayerCharacter* player;
+		/** @brief True while the game is resetting (Main resetGame / fullReset): forms may be freed and made again. */
+		bool IsResetting();
+		/** @brief The live player from the game, or null while it is resetting. Use this in code that can run before RefreshPlayer(). */
+		RE::PlayerCharacter* GetPlayer();
 		extern RE::Sky* sky;
 		extern RE::UI* ui;
 		extern RE::Calendar* calendar;
@@ -314,6 +320,8 @@ namespace globals
 	void ReInit();
 	/** @brief Caches late-binding game singletons (player, sky, INI settings) after Skyrim's data files are loaded. */
 	void OnDataLoaded();
+	/** @brief Reads the player from the game again (Hold Shaders hold.27, report 981). Called every frame and at each load or new game. */
+	void RefreshPlayer();
 	/** @brief Signals shader compilation to stop when the game window is closing. */
 	void OnGameWindowClose();
 	/**

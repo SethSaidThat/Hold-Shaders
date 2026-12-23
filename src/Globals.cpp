@@ -290,7 +290,7 @@ namespace globals
 	{
 		using namespace game;
 		RefreshTES();
-		player = RE::PlayerCharacter::GetSingleton();
+		RefreshPlayer();
 		tes = RE::TES::GetSingleton();
 		sky = RE::Sky::GetSingleton();
 		utilityShader = RE::BSUtilityShader::GetSingleton();
@@ -301,6 +301,34 @@ namespace globals
 
 		bShadowsOnGrass = RE::GetINISetting("bShadowsOnGrass:Display");
 		shadowMaskQuarter = RE::GetINISetting("iShadowMaskQuarter:Display");
+	}
+
+	// Hold Shaders hold.27 (Modhold report 981, 23 Dec 2026): the player is read from the game, never kept from data load.
+	// Skyrim 1.7.104 can throw all its plugin data away and read it again after the game has started: at a new game (report
+	// 981: HOLDLOG "DATA RESET (noticed when a new game began)"), after the question about a save with another load order or
+	// switched-off content, and from the Creations menu. SKSE sends no second kDataLoaded, so the pointer kept at data load
+	// pointed at the freed player: SnowDeformation::IsActiveContext called Is3DLoaded() through its empty vtable (call
+	// [rax+0x380], rax = 0, CommunityShaders.dll+0x417197 in hold.25) on the first frame of the new game.
+	namespace game
+	{
+		bool IsResetting()
+		{
+			const auto* main = RE::Main::GetSingleton();
+			if (!main)
+				return false;
+			const auto& data = main->GetRuntimeData();
+			return data.resetGame || data.fullReset;
+		}
+
+		RE::PlayerCharacter* GetPlayer()
+		{
+			return IsResetting() ? nullptr : RE::PlayerCharacter::GetSingleton();
+		}
+	}
+
+	void RefreshPlayer()
+	{
+		game::player = game::GetPlayer();
 	}
 
 	void OnGameWindowClose()

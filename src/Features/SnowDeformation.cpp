@@ -950,7 +950,8 @@ bool SnowDeformation::IsActiveContext() const
 {
 	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !globals::shaderCache->IsEnabled())
 		return false;
-	auto player = globals::game::player;
+	// Hold Shaders hold.27 (report 981): the live player, none while the game resets its data (the kept one was freed there).
+	auto player = globals::game::GetPlayer();
 	if (!player || !player->Is3DLoaded() || Util::IsInterior())
 		return false;
 	auto cell = player->GetParentCell();
@@ -1345,7 +1346,7 @@ void SnowDeformation::GatherStamps()
 
 	gatherStamps.clear();
 	std::vector<RE::ActorPtr> actors;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // hold.27 (report 981): live, none during a data reset
 	if (player && player->Is3DLoaded()) {
 		const RE::NiPoint3 anchor = player->GetPosition();
 		AppendImpactStamps(gatherStamps);
@@ -1405,7 +1406,7 @@ bool SnowDeformation::NearWord(float a_x, float a_y) const
 void SnowDeformation::ScanWords()
 {
 	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // hold.27 (report 981): live, none during a data reset
 	if (wordScanCountdown > 0) {
 		--wordScanCountdown;
 		return;
@@ -1498,7 +1499,7 @@ void SnowDeformation::MeasureBlanket()
 void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 {
 	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // hold.27 (report 981): live, none during a data reset
 	if (!tes || !player || a_stamps.size() >= kMaxStamps)
 		return;
 
@@ -1654,7 +1655,7 @@ void SnowDeformation::AppendImpactStamps(std::vector<Stamp>& a_stamps)
 void SnowDeformation::BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps)
 {
 	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // hold.27 (report 981): live, none during a data reset
 	if (!tes || !player || a_event.space != SpaceOf(player) || player->GetPosition().GetSquaredDistance(a_event.position) > kImpactReach * kImpactReach)
 		return;
 	float landZ = 0.0f;
@@ -2185,7 +2186,9 @@ void SnowDeformation::UpdateField()
 	if (globals::state->isMapMenuOpen || !EnsureShaders() || !beforeTexture || !globals::state->sharedDataCB || !globals::state->featureDataCB)
 		return;
 
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // hold.27 (report 981): the same live player IsActiveContext() checked
+	if (!player)
+		return;
 	auto worldspaceForm = player->GetWorldspace();
 	if (!worldspaceForm)
 		return;

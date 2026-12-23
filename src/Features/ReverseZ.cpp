@@ -726,8 +726,21 @@ namespace
 			stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(a_target);
 			return;
 		}
-		BSGraphics_State_BuildCameraStateData::func = a_target;
+		// Hold Shaders hold.27 (hold.26 review): 1.7.104 has exactly two calls. Another count there means a mod moved or added
+		// one: say so in the log, the hook still goes on every site found.
+		if (const auto version = REL::Module::get().version(); version.major() == 1 && version.minor() == 7 && version.patch() == 104 && sites.size() != 2)
+			logger::warn("ReverseZ: found {} calls or jumps to BuildCameraStateData on 1.7.104, expected 2 (another mod may have moved or added one)", sites.size());
 		auto& trampoline = SKSE::GetTrampoline();
+		// Each write_call<5> / write_branch<5> can take a 14-byte jump from the trampoline (counted for every site, the safe
+		// side; CommonLib may share one jump per target). If it can't hold all of them, no site is
+		// written (a half-written set would send some calls past Reverse Z) and the old detour on the entry is used instead.
+		constexpr std::size_t kBytesPerSite = 14;
+		if (trampoline.free_size() < sites.size() * kBytesPerSite) {
+			logger::warn("ReverseZ: the trampoline has {} bytes free, {} needed for {} call sites; hooking BuildCameraStateData's entry instead", trampoline.free_size(), sites.size() * kBytesPerSite, sites.size());
+			stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(a_target);
+			return;
+		}
+		BSGraphics_State_BuildCameraStateData::func = a_target;
 		for (const auto& [site, isCall] : sites) {
 			if (isCall)
 				trampoline.write_call<5>(site, BSGraphics_State_BuildCameraStateData::thunk);

@@ -126,3 +126,11 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   calls in SetCameraData, id 77503 +0x8B, and id 77506 +0x12E), no longer with a detour on the function's first bytes. The
   function's entry keeps the game's own bytes (1.7.104: `48 8B C4 48 89 58 08 48 89 68 10`), so Portal Spheres can hook it again;
   our thunk calls the entry, so its hook runs inside ours. With no such call found, the old entry detour is used.
+- 2.0.0-hold.27 (23 Dec 2026), report 981: the player is read from the game, never kept from data load. Skyrim 1.7.104 can
+  throw its plugin data away and read it again after the start (at a new game, after the load-order or switched-off-content
+  question, from the Creations menu); SKSE sends no second kDataLoaded, so `globals::game::player` pointed at the freed player
+  and Snow Deformation's `IsActiveContext` crashed in `Is3DLoaded()` on the first frame of a new game. `globals::RefreshPlayer()`
+  (src/Globals.cpp) reads it again every frame (State::Reset), at kNewGame and at kPostLoadGame; `globals::game::GetPlayer()`
+  gives the live player, or none while the game's Main resetGame/fullReset flags are set, and Snow Deformation uses it. Reverse Z
+  (hold.26 review): a log warning when 1.7.104 shows a call count other than 2, and a trampoline free-size check before the call
+  sites are written (too little room: the old entry detour, no site half-written).
