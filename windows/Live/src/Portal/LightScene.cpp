@@ -180,6 +180,15 @@ namespace Portal::LightScene
 		// stayed active in a scene used again for the next space. So the update is run here, once to
 		// make the scene take removals and once to carry them out, without its per-light upkeep
 		// (walking the scene again for every light that moved).
+		// The removal (ID 106333) leaves a light paired with the shapes it lights; only its
+		// destructor undoes that (ClearGeometryList, ID 108285), when its last reference goes. Until
+		// then the shapes' light data keeps a raw pointer to it, and the next cull copies it into
+		// their passes: Modhold report 977 (1.7.104) crashed drawing an interior seen through a
+		// window, BSEffectShader::SetupGeometry (ID 107527 + 0x4EA) reading a pass light whose
+		// memory was already freed (its vtable slot the heap's link to the next 0x140 block).
+		// Undone here, the shapes build their passes without it from the next cull on. The same fix
+		// as Seamless Skyrim 0724cc61 (19 Dec 2026, its 0.14.1).
+		ForEachLight(a_scene, [](RE::BSLight* a_light) { a_light->ClearGeometryList(); });
 		const bool disabled = std::exchange(data.disableLightUpdate, true);
 		UpdateLights(a_scene);
 		a_scene->RemoveAllLights();

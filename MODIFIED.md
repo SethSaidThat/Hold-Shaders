@@ -126,3 +126,9 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   calls in SetCameraData, id 77503 +0x8B, and id 77506 +0x12E), no longer with a detour on the function's first bytes. The
   function's entry keeps the game's own bytes (1.7.104: `48 8B C4 48 89 58 08 48 89 68 10`), so Portal Spheres can hook it again;
   our thunk calls the entry, so its hook runs inside ours. With no such call found, the old entry detour is used.
+- Hold Windows 1.1.2-hold.2 (23 Dec 2026), Modhold report 977: `LightScene::Clear` (windows/Live/src/Portal/LightScene.cpp)
+  takes each light of a scene it lets go out of its shapes' light lists itself (`BSLight::ClearGeometryList`, Address Library
+  101298 / 108285) before the removal. The removal leaves the pairs, and a light freed later stayed in the shapes' passes: a
+  crash in BSEffectShader::SetupGeometry (ID 107527 + 0x4EA) drawing a room seen through a window. The same change as Seamless
+  Skyrim commit 0724cc61 (19 Dec 2026, GPL-3.0). Source: tag `hold-windows-1.1.2-hold.2`,
+  https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.2/windows
