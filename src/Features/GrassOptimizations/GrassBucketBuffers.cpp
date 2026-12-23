@@ -20,6 +20,17 @@ void GrassOptimizations::SetupResources()
 		ctx1 = nullptr;
 	}
 
+	// Hold Shaders hold.28 (report 1008): the optimized draws bind constant buffer windows (VS/PSSetConstantBuffers1 with
+	// offsets). That is part of feature level 11_1, and only an option on 11_0 cards (GTX 6xx/7xx, GTX 750 Ti). Without it
+	// the calls would bind the whole buffer from its start, so grass keeps the game's own draws on such a card.
+	if (ctx1) {
+		D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+		if (FAILED(globals::d3d::device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) || !options.ConstantBufferOffsetting) {
+			logger::warn("[GRASS OPTIMIZATIONS] this graphics card can't bind constant buffer offsets (Direct3D 11.1 option): grass is drawn the game's own way");
+			ctx1 = nullptr;
+		}
+	}
+
 	ownsGrass.store(ctx1 && GetCullCS(), std::memory_order_release);
 }
 

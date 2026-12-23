@@ -12,6 +12,18 @@ namespace Effects11Util
 	static constexpr UINT kMaxRTVs = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;
 	static constexpr UINT kMaxViewports = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 
+	// Hold Shaders hold.28 (report 1008): a feature level 11_0 device (GTX 6xx/7xx, GTX 750 Ti) has 8 compute UAV slots, not
+	// 64. A get or set over 8 is an invalid call there and the runtime drops it, so the UAVs would not come back.
+	inline UINT ComputeUAVSlotCount(ID3D11DeviceContext* ctx)
+	{
+		ID3D11Device* device = nullptr;
+		ctx->GetDevice(&device);
+		const bool has11_1 = device && device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1;
+		if (device)
+			device->Release();
+		return has11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+	}
+
 	template <typename T>
 	inline void SafeRelease(T*& ptr)
 	{
@@ -81,6 +93,7 @@ namespace Effects11Util
 		ID3D11ShaderResourceView* csSRVs[kMaxSRVs] = {};
 		ID3D11SamplerState* csSamplers[kMaxSamplers] = {};
 		ID3D11UnorderedAccessView* csUAVs[kMaxUAVs] = {};
+		UINT csUAVCount = kMaxUAVs;
 
 		void Save(ID3D11DeviceContext* ctx)
 		{
@@ -113,7 +126,8 @@ namespace Effects11Util
 			ctx->CSGetConstantBuffers(0, kMaxCBs, csCBs);
 			ctx->CSGetShaderResources(0, kMaxSRVs, csSRVs);
 			ctx->CSGetSamplers(0, kMaxSamplers, csSamplers);
-			ctx->CSGetUnorderedAccessViews(0, kMaxUAVs, csUAVs);
+			csUAVCount = ComputeUAVSlotCount(ctx);
+			ctx->CSGetUnorderedAccessViews(0, csUAVCount, csUAVs);
 		}
 
 		void Restore(ID3D11DeviceContext* ctx)
@@ -145,7 +159,7 @@ namespace Effects11Util
 			ctx->CSSetConstantBuffers(0, kMaxCBs, csCBs);
 			ctx->CSSetShaderResources(0, kMaxSRVs, csSRVs);
 			ctx->CSSetSamplers(0, kMaxSamplers, csSamplers);
-			ctx->CSSetUnorderedAccessViews(0, kMaxUAVs, csUAVs, nullptr);
+			ctx->CSSetUnorderedAccessViews(0, csUAVCount, csUAVs, nullptr);
 		}
 
 		void Release()

@@ -627,7 +627,9 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 	pAdapter->GetDesc(&adapterDesc);
 	globals::state->SetAdapterDescription(adapterDesc.Description);
 
-	const D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_1;
+	// Hold Shaders hold.28 (report 1008, GTX 750 Ti): 11_0 is allowed after 11_1, as in Upscaling.cpp. Feature level 11_1
+	// only gave the game no device on Kepler / first-generation Maxwell cards, and it stopped at every start.
+	static constexpr D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
 
 	DXGI_SWAP_CHAIN_DESC modifiedDesc = *pSwapChainDesc;
 
@@ -646,14 +648,33 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChain(
 		DriverType,
 		Software,
 		Flags,
-		&featureLevel,
-		1,
+		featureLevels,
+		static_cast<UINT>(std::size(featureLevels)),
 		SDKVersion,
 		&modifiedDesc,
 		ppSwapChain,
 		ppDevice,
 		pFeatureLevel,
 		ppImmediateContext);
+
+	// hold.28: the card refused our swap chain (10-bit HDR format / flip model): make the game's own one instead of failing.
+	if (FAILED(ret) && globals::features::hdrDisplay.loaded) {
+		logger::warn("[HDR] D3D11CreateDeviceAndSwapChain failed (0x{:08X}) with the HDR swap chain; trying again with the game's own swap chain", static_cast<uint32_t>(ret));
+		ret = ptrD3D11CreateDeviceAndSwapChain(pAdapter,
+			DriverType,
+			Software,
+			Flags,
+			featureLevels,
+			static_cast<UINT>(std::size(featureLevels)),
+			SDKVersion,
+			pSwapChainDesc,
+			ppSwapChain,
+			ppDevice,
+			pFeatureLevel,
+			ppImmediateContext);
+	}
+	if (SUCCEEDED(ret) && ppDevice && *ppDevice && (*ppDevice)->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1)
+		logger::warn("Direct3D feature level 11_0 on this graphics card (not 11_1, e.g. GTX 6xx/7xx, GTX 750 Ti): Hold Shaders runs on 11_0");
 
 	return ret;
 }

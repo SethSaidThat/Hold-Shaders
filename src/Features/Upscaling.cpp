@@ -49,6 +49,25 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
 
+// Hold Shaders hold.28 (Modhold report 1008, GTX 750 Ti): the device used to be asked for feature level 11_1 ONLY. Kepler
+// and first-generation Maxwell cards (GTX 6xx/7xx, GTX 745/750/750 Ti) are feature level 11_0, so the game got no device,
+// showed its DirectX 11 error box and stopped at every start (C000000D, then abort). 11_0 is now allowed after 11_1; the
+// device still gets 11_1 on every card that has it. The few 11.1-only calls check what the device has (Effects11 state
+// backup's UAV count, Grass Optimizations' constant buffer offsets).
+static constexpr D3D_FEATURE_LEVEL kHoldFeatureLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+
+static void LogHoldFeatureLevel(ID3D11Device* a_device)
+{
+	if (!a_device)
+		return;
+	const auto level = a_device->GetFeatureLevel();
+	const int major = (static_cast<int>(level) >> 12) & 0xF, minor = (static_cast<int>(level) >> 8) & 0xF;
+	if (level < D3D_FEATURE_LEVEL_11_1)
+		logger::warn("[Upscaling] This graphics card has Direct3D feature level {}_{}, not 11_1 (older cards such as GTX 6xx/7xx and GTX 750 Ti): Hold Shaders runs on {}_{}", major, minor, major, minor);
+	else
+		logger::info("[Upscaling] Direct3D feature level {}_{}", major, minor);
+}
+
 void ApplyLegacyFsr4RuntimeSelectionMigration(Upscaling::Settings& a_settings, FidelityFX::Fsr4AdapterSupport a_adapterSupport)
 {
 	if (a_settings.fsr4RuntimeSelectionSchemaVersion >= Upscaling::kFsr4RuntimeSelectionSchemaVersion)
@@ -91,6 +110,8 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 
 	upscaling.LoadUpscalingSDKs();
 
+	const DXGI_SWAP_CHAIN_DESC gameSwapChainDesc = *pSwapChainDesc;  // hold.28: what the game asked for, for the fallback below
+
 	// FLIP_DISCARD requires BufferCount >= 2 and a flip-model-compatible (non-sRGB) format.
 	pSwapChainDesc->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 	if (pSwapChainDesc->BufferCount < 2)
@@ -128,7 +149,12 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	upscaling.lowRefreshRate = refreshRate < 120;
 	upscaling.isWindowed = pSwapChainDesc->Windowed;
 
-	const D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_1;
+	// hold.28: frame generation's D3D12 proxy needs a D3D12 feature level 12_0 device (DX12SwapChain.cpp). Ask first (a null
+	// device pointer only tests support) instead of throwing at start on a card that has no 12_0.
+	if (shouldProxy && FAILED(D3D12CreateDevice(pAdapter, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr))) {
+		logger::warn("[Frame Generation] This graphics card has no Direct3D 12 feature level 12_0: frame generation is off, the normal D3D11 path is used");
+		shouldProxy = false;
+	}
 
 	if (shouldProxy) {
 		logger::info("[Frame Generation] Frame Generation enabled, using D3D12 proxy");
@@ -139,8 +165,8 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 				DriverType,
 				Software,
 				Flags,
-				&featureLevel,
-				1,
+				kHoldFeatureLevels,
+				static_cast<UINT>(std::size(kHoldFeatureLevels)),
 				SDKVersion,
 				ppDevice,
 				pFeatureLevel,
@@ -180,8 +206,8 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 		DriverType,
 		Software,
 		Flags,
-		&featureLevel,
-		1,
+		kHoldFeatureLevels,
+		static_cast<UINT>(std::size(kHoldFeatureLevels)),
 		SDKVersion,
 		pSwapChainDesc,
 		ppSwapChain,
@@ -189,7 +215,34 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 		pFeatureLevel,
 		ppImmediateContext);
 
-	if (upscaling.IsBackendInitialized()) {
+	// hold.28: if the card refuses our swap chain (the 10-bit HDR format or the flip model), make the game's own swap chain
+	// instead of handing the game a failure it can't start from. HDR Display reads the swap chain's real format and stays
+	// in SDR on an 8-bit one.
+	if (FAILED(ret)) {
+		logger::warn("[Upscaling] D3D11CreateDeviceAndSwapChain failed (0x{:08X}) with format {} and swap effect {}; trying again with the game's own swap chain (format {})",
+			static_cast<uint32_t>(ret), static_cast<int>(pSwapChainDesc->BufferDesc.Format), static_cast<int>(pSwapChainDesc->SwapEffect), static_cast<int>(gameSwapChainDesc.BufferDesc.Format));
+		*pSwapChainDesc = gameSwapChainDesc;
+		ret = ptrD3D11CreateDeviceAndSwapChainUpscaling(pAdapter,
+			DriverType,
+			Software,
+			Flags,
+			kHoldFeatureLevels,
+			static_cast<UINT>(std::size(kHoldFeatureLevels)),
+			SDKVersion,
+			pSwapChainDesc,
+			ppSwapChain,
+			ppDevice,
+			pFeatureLevel,
+			ppImmediateContext);
+		if (FAILED(ret))
+			logger::error("[Upscaling] D3D11CreateDeviceAndSwapChain failed again (0x{:08X}): the game cannot start Direct3D 11 on this card", static_cast<uint32_t>(ret));
+	}
+
+	if (SUCCEEDED(ret) && ppDevice)
+		LogHoldFeatureLevel(*ppDevice);
+
+	// hold.28: Streamline only gets a device that exists (it was handed a null device when creation failed).
+	if (SUCCEEDED(ret) && ppDevice && *ppDevice && upscaling.IsBackendInitialized()) {
 		upscaling.UpgradeBackendInterface((void**)&(*ppDevice));
 		upscaling.UpgradeBackendInterface((void**)&(*ppSwapChain));
 		upscaling.SetBackendD3DDevice(*ppDevice);

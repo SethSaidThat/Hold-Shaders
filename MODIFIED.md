@@ -138,3 +138,9 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   again at kNewGame and kPostLoadGame (`RefreshForms`), so they never point at freed sets after a data reset and True PBR puts
   its default-land replacement on the new record; while the reset flags are set Terrain Helper skips that land's swap. Hi-Z
   Occlusion and Combat Lens read the player through `GetPlayer()`.
+- 2.0.0-hold.28 (24 Dec 2026), report 1008: the D3D11 device is asked for feature level 11_1 and then 11_0
+  (src/Features/Upscaling.cpp, src/Hooks.cpp), no longer 11_1 alone, so Kepler and first-generation Maxwell cards (GTX 6xx/7xx,
+  GTX 750 Ti) get a device and the game starts. One log line names the level. If the card refuses the HDR swap chain the game's
+  own swap chain is made instead; Streamline is only handed a device that exists; frame generation's D3D12 proxy is only used
+  when the card has D3D12 feature level 12_0. On 11_0: Effects11's state backup saves and restores 8 compute UAV slots, not 64,
+  and Grass Optimizations keeps the game's grass draws when the card can't bind constant buffer offsets.
