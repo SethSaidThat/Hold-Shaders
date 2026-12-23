@@ -1,0 +1,321 @@
+Preparing worktree (detached HEAD 57b913ae1)
+HEAD is now at 57b913ae1 Version 2.3.1
+Cloning into 'D:/a/Hold-Shaders/base/extern/CommonLibSSE'...
+Cloning into 'D:/a/Hold-Shaders/base/extern/GreenSock-AS2'...
+Submodule path 'extern/CommonLibSSE': checked out 'fd60ebdfeabcc5b5c2832a1a7bf3c318c03df0d3'
+Submodule 'openvr' (https://github.com/ValveSoftware/openvr.git) registered for path 'extern/CommonLibSSE/extern/openvr'
+Cloning into 'D:/a/Hold-Shaders/base/extern/CommonLibSSE/extern/openvr'...
+Submodule path 'extern/CommonLibSSE/extern/openvr': checked out '60eb187801956ad277f1cae6680e3a410ee0873b'
+Submodule path 'extern/GreenSock-AS2': checked out 'cad14d031564f9c668309056619465721f7d4cb4'
+Preset CMake variables:
+
+  CMAKE_BUILD_TYPE:STRING="Debug"
+  CMAKE_CXX_FLAGS="/EHsc /MP /W4 /WX"
+  CMAKE_MSVC_RUNTIME_LIBRARY:STRING="MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+  CMAKE_TOOLCHAIN_FILE:STRING="D:\a\Hold-Shaders\b\vcpkg/scripts/buildsystems/vcpkg.cmake"
+  COPY_OUTPUT="OFF"
+  VCPKG_OVERLAY_TRIPLETS:PATH="D:/a/Hold-Shaders/base/cmake/triplets"
+  VCPKG_TARGET_TRIPLET:STRING="x64-windows-static-md-v143"
+
+-- Running vcpkg install
+Detecting compiler hash for triplet x64-windows...
+Compiler found: C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe
+Detecting compiler hash for triplet x64-windows-static-md-v143...
+Compiler found: C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe
+The following packages will be built and installed:
+  * directxmath:x64-windows-static-md-v143@2026-06-12
+    directxtk:x64-windows-static-md-v143@2026-05-07#1
+    fmt:x64-windows-static-md-v143@12.2.0
+    rapidcsv:x64-windows-static-md-v143@8.99
+    rsm-binary-io:x64-windows-static-md-v143@2.0.6
+    simpleini:x64-windows-static-md-v143@4.25
+    spdlog[core,fmt,tz-offset]:x64-windows-static-md-v143@1.17.0
+    tomlplusplus:x64-windows-static-md-v143@3.4.0#1
+  * vcpkg-cmake:x64-windows@2024-04-23
+  * vcpkg-cmake-config:x64-windows@2024-05-23
+  * vcpkg-cmake-get-vars:x64-windows@2025-05-29
+  * vcpkg-tool-meson:x64-windows@1.9.0#10
+Additional packages (*) will be modified to complete this operation.
+%VCPKG_BINARY_SOURCES%: warning: The 'x-gha' binary caching backend has been removed. Consider using a NuGet-based binary caching provider instead, see extended documentation at https://learn.microsoft.com/vcpkg/users/binarycaching?WT.mc_id=vcpkg_inproduct_cli.
+  on expression: clear;x-gha,readwrite
+                                      ^
+Installing 1/12 vcpkg-cmake-config:x64-windows@2024-05-23...
+vcpkg-cmake-config:x64-windows@2024-05-23 package ABI: a04bfb020533f766ba76b13cd25d8c7135f071eeb9ae4ed60acc7f30b8c2b0d9
+Building vcpkg-cmake-config:x64-windows@2024-05-23...
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg_cmake_config_fixup.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/copyright
+-- Skipping post-build validation due to VCPKG_POLICY_EMPTY_PACKAGE
+Elapsed time to handle vcpkg-cmake-config:x64-windows: 30.4 ms
+Installing 2/12 vcpkg-cmake:x64-windows@2024-04-23...
+vcpkg-cmake:x64-windows@2024-04-23 package ABI: 5382a2c06b5ec546411784cd2495585eddab69a5885837bb7ecb0bdc6aa1eafa
+Building vcpkg-cmake:x64-windows@2024-04-23...
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_configure.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_build.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_install.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/copyright
+-- Performing post-build validation
+Elapsed time to handle vcpkg-cmake:x64-windows: 29.4 ms
+Installing 3/12 directxmath:x64-windows-static-md-v143@2026-06-12...
+directxmath:x64-windows-static-md-v143@2026-06-12 package ABI: 5ac82d55e59f5cd9125f8e3986e60298a106e235834530298be93b0fb8fdf0dc
+Building directxmath:x64-windows-static-md-v143@2026-06-12...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached Microsoft-DirectXMath-jun2026.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/directxmath/src/jun2026-d9b23f80e1.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/Microsoft-DirectXMath-jun2026.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/directxmath/src/jun2026-d9b23f80e1.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-dbg
+-- Building x64-windows-static-md-v143-rel
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/share/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/lib/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/share/pkgconfig/DirectXMath.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/debug/lib/pkgconfig/DirectXMath.pc
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/share/directxmath/usage
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/directxmath_x64-windows-static-md-v143/share/directxmath/copyright
+-- Performing post-build validation
+Elapsed time to handle directxmath:x64-windows-static-md-v143: 958 ms
+Installing 4/12 directxtk:x64-windows-static-md-v143@2026-05-07#1...
+directxtk:x64-windows-static-md-v143@2026-05-07#1 package ABI: 463fd2cf96bb5b45d0e140d0c0e5dc6db527f056578ef00e010952ff38fb4b9d
+Building directxtk:x64-windows-static-md-v143@2026-05-07#1...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached Microsoft-DirectXTK-may2026.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/directxtk/src/may2026-a68e548ea6.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/Microsoft-DirectXTK-may2026.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/directxtk/src/may2026-a68e548ea6.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-dbg
+-- Building x64-windows-static-md-v143-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/directxtk_x64-windows-static-md-v143/lib/pkgconfig/DirectXTK.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/directxtk_x64-windows-static-md-v143/debug/lib/pkgconfig/DirectXTK.pc
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/directxtk_x64-windows-static-md-v143/share/directxtk/usage
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/directxtk_x64-windows-static-md-v143/share/directxtk/copyright
+-- Performing post-build validation
+Elapsed time to handle directxtk:x64-windows-static-md-v143: 26 s
+Installing 5/12 fmt:x64-windows-static-md-v143@12.2.0...
+fmt:x64-windows-static-md-v143@12.2.0 package ABI: d86d49da388c6f72a707a874b991bfd0e4e258f8447c3281259cc265e1d8da08
+Building fmt:x64-windows-static-md-v143@12.2.0...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached fmtlib-fmt-12.2.0.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/fmt/src/12.2.0-16a8f6dd71.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/fmtlib-fmt-12.2.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/fmt/src/12.2.0-16a8f6dd71.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-dbg
+-- Building x64-windows-static-md-v143-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/fmt_x64-windows-static-md-v143/lib/pkgconfig/fmt.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/fmt_x64-windows-static-md-v143/debug/lib/pkgconfig/fmt.pc
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/fmt_x64-windows-static-md-v143/share/fmt/usage
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/fmt_x64-windows-static-md-v143/share/fmt/copyright
+-- Performing post-build validation
+Elapsed time to handle fmt:x64-windows-static-md-v143: 3.5 s
+Installing 6/12 rapidcsv:x64-windows-static-md-v143@8.99...
+rapidcsv:x64-windows-static-md-v143@8.99 package ABI: a6141a30694e04a63670b4fa02c9876e4d382b6fcc202999932ff216a6bb77f4
+Building rapidcsv:x64-windows-static-md-v143@8.99...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached d99kris-rapidcsv-v8.99.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/rapidcsv/src/v8.99-fcbbd6a5ea.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/d99kris-rapidcsv-v8.99.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/rapidcsv/src/v8.99-fcbbd6a5ea.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-rel
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/rapidcsv_x64-windows-static-md-v143/share/rapidcsv/copyright
+-- Performing post-build validation
+Elapsed time to handle rapidcsv:x64-windows-static-md-v143: 698 ms
+Installing 7/12 rsm-binary-io:x64-windows-static-md-v143@2.0.6...
+rsm-binary-io:x64-windows-static-md-v143@2.0.6 package ABI: e7a9d26b3e40bbaf75d3dd8147990153a228f2b8ad1df314fc3657fbd891f741
+Building rsm-binary-io:x64-windows-static-md-v143@2.0.6...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached Ryan-rsm-McKenzie-binary_io-2.0.6.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/rsm-binary-io/src/2.0.6-425081b830.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/Ryan-rsm-McKenzie-binary_io-2.0.6.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/rsm-binary-io/src/2.0.6-425081b830.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-dbg
+-- Building x64-windows-static-md-v143-rel
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/rsm-binary-io_x64-windows-static-md-v143/share/rsm-binary-io/copyright
+-- Performing post-build validation
+Elapsed time to handle rsm-binary-io:x64-windows-static-md-v143: 4.1 s
+Installing 8/12 simpleini:x64-windows-static-md-v143@4.25...
+simpleini:x64-windows-static-md-v143@4.25 package ABI: 73185904fcdd0b6d8c082675eda34384960fcafee7e6663b0511dfa21605a9bf
+Building simpleini:x64-windows-static-md-v143@4.25...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached brofield-simpleini-v4.25.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/simpleini/src/v4.25-ce9cf217ce.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/brofield-simpleini-v4.25.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/simpleini/src/v4.25-ce9cf217ce.clean
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/simpleini_x64-windows-static-md-v143/include/SimpleIni.h
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/simpleini_x64-windows-static-md-v143/include/ConvertUTF.h
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/simpleini_x64-windows-static-md-v143/include/ConvertUTF.c
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/simpleini_x64-windows-static-md-v143/share/simpleini/copyright
+-- Performing post-build validation
+Elapsed time to handle simpleini:x64-windows-static-md-v143: 156 ms
+Installing 9/12 spdlog[core,fmt,tz-offset]:x64-windows-static-md-v143@1.17.0...
+spdlog[core,fmt,tz-offset]:x64-windows-static-md-v143@1.17.0 package ABI: cb8731649d6e6bda2d4206d88795d0255244995be65c08e5a32239694516d9cc
+Building spdlog[core,fmt,tz-offset]:x64-windows-static-md-v143@1.17.0...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Using cached gabime-spdlog-v1.17.0.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/spdlog/src/v1.17.0-2617b3696e.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/gabime-spdlog-v1.17.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/spdlog/src/v1.17.0-2617b3696e.clean
+-- Configuring x64-windows-static-md-v143
+-- Building x64-windows-static-md-v143-dbg
+-- Building x64-windows-static-md-v143-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/spdlog_x64-windows-static-md-v143/lib/pkgconfig/spdlog.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/spdlog_x64-windows-static-md-v143/debug/lib/pkgconfig/spdlog.pc
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/spdlog_x64-windows-static-md-v143/share/spdlog/usage
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/spdlog_x64-windows-static-md-v143/share/spdlog/copyright
+-- Performing post-build validation
+Elapsed time to handle spdlog:x64-windows-static-md-v143: 8.1 s
+Installing 10/12 vcpkg-cmake-get-vars:x64-windows@2025-05-29...
+vcpkg-cmake-get-vars:x64-windows@2025-05-29 package ABI: c34f61dc1f400ce42d69761168ed441acdc2abf8656350d5430d8ac246c5687a
+Building vcpkg-cmake-get-vars:x64-windows@2025-05-29...
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/vcpkg_cmake_get_vars.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake_get_vars
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake_get_vars/CMakeLists.txt
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/cmake-get-vars.cmake.in
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-cmake-get-vars_x64-windows/share/vcpkg-cmake-get-vars/copyright
+-- Performing post-build validation
+Elapsed time to handle vcpkg-cmake-get-vars:x64-windows: 32.4 ms
+Installing 11/12 vcpkg-tool-meson:x64-windows@1.9.0#10...
+vcpkg-tool-meson:x64-windows@1.9.0#10 package ABI: e7548d0ba032519bffb996c6d8e6c39108e78b7300fd04e70c9393d2f364e9d9
+Building vcpkg-tool-meson:x64-windows@1.9.0#10...
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/vcpkg-tool-meson_x64-windows/share/vcpkg-tool-meson/copyright
+-- Found Python version '3.14.2 at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/python/python-3.14.2-x64-1/python.exe'
+-- Using meson: D:/a/Hold-Shaders/b/vcpkg/downloads/tools/meson-1.9.0-633807/meson.py
+-- Performing post-build validation
+Elapsed time to handle vcpkg-tool-meson:x64-windows: 42.5 ms
+Installing 12/12 tomlplusplus:x64-windows-static-md-v143@3.4.0#1...
+tomlplusplus:x64-windows-static-md-v143@3.4.0#1 package ABI: 57dd963157095a3f1726ae97a12d4327feb5318de8ff1924e74549b024ca6c17
+Building tomlplusplus:x64-windows-static-md-v143@3.4.0#1...
+D:\a\Hold-Shaders\base\cmake\triplets\x64-windows-static-md-v143.cmake: info: loaded overlay triplet from here
+-- Found Python version '3.14.2 at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/python/python-3.14.2-x64-1/python.exe'
+-- Using meson: D:/a/Hold-Shaders/b/vcpkg/downloads/tools/meson-1.9.0-633807/meson.py
+-- Using cached marzer-tomlplusplus-v3.4.0.tar.gz
+-- Cleaning sources at D:/a/Hold-Shaders/b/vcpkg/buildtrees/tomlplusplus/src/v3.4.0-52dc53a92a.clean. Use --editable to skip cleaning for the packages you specify.
+-- Extracting source D:/a/Hold-Shaders/b/vcpkg/downloads/marzer-tomlplusplus-v3.4.0.tar.gz
+-- Applying patch fix-android-fileapi.patch
+-- Using source at D:/a/Hold-Shaders/b/vcpkg/buildtrees/tomlplusplus/src/v3.4.0-52dc53a92a.clean
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/b/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Configuring x64-windows-static-md-v143-dbg
+-- Getting CMake variables for x64-windows-static-md-v143
+-- Loading CMake variables from D:/a/Hold-Shaders/b/vcpkg/buildtrees/tomlplusplus/cmake-get-vars_C_CXX-x64-windows-static-md-v143.cmake.log
+-- Configuring x64-windows-static-md-v143-dbg done
+-- Configuring x64-windows-static-md-v143-rel
+-- Configuring x64-windows-static-md-v143-rel done
+-- Package x64-windows-static-md-v143-dbg
+-- Package x64-windows-static-md-v143-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/tomlplusplus_x64-windows-static-md-v143/lib/pkgconfig/tomlplusplus.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/b/vcpkg/packages/tomlplusplus_x64-windows-static-md-v143/debug/lib/pkgconfig/tomlplusplus.pc
+-- Installing: D:/a/Hold-Shaders/b/vcpkg/packages/tomlplusplus_x64-windows-static-md-v143/share/tomlplusplus/copyright
+-- Performing post-build validation
+Elapsed time to handle tomlplusplus:x64-windows-static-md-v143: 11 s
+Installed contents are licensed to you by owners. Microsoft is not responsible for, nor does it grant any licenses to, third-party packages.
+Packages installed in this vcpkg installation declare the following licenses:
+Apache-2.0
+BSD-3-Clause
+MIT
+The DirectX Tool Kit for DX11 package provides CMake targets:
+
+    find_package(directxtk CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTK)
+
+The package fmt provides CMake targets:
+
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt)
+
+    # Or use the header-only version
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt-header-only)
+
+rapidcsv provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(rapidcsv CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE rapidcsv::rapidcsv)
+
+rsm-binary-io provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(binary_io CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE binary_io::binary_io)
+
+simpleini is header-only and can be used from CMake via:
+
+  find_path(SIMPLEINI_INCLUDE_DIRS "ConvertUTF.c")
+  target_include_directories(main PRIVATE ${SIMPLEINI_INCLUDE_DIRS})
+
+The package spdlog provides CMake targets:
+
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog)
+
+    # Or use the header-only version
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog_header_only)
+
+tomlplusplus provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(tomlplusplus CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE tomlplusplus::tomlplusplus)
+
+tomlplusplus provides pkg-config modules:
+
+  # TOML config file parser and serializer for C++
+  tomlplusplus
+
+All requested installations completed successfully in: 55 s
+-- Running vcpkg install - done
+-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.20348.
+-- The CXX compiler identification is MSVC 19.44.35230.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Searching for CommonLibSSE using file include/REL/Relocation.h
+D:/a/Hold-Shaders/base/extern/CommonLibSSE
+-- Found CommonLibSSE in D:/a/Hold-Shaders/base/extern/CommonLibSSE; adding
+CommonLibSSEPath
+D:/a/Hold-Shaders/base/extern/CommonLibSSE
+Options:
+	Enable Xbyak: OFF
+	Enable Patch Safety Checks: ON
+	Enable Skyrim SE: ON
+	Enable Skyrim AE: ON
+	Enable Skyrim VR: OFF
+	Build Tests: OFF
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed
+-- Looking for pthread_create in pthreads
+-- Looking for pthread_create in pthreads - not found
+-- Looking for pthread_create in pthread
+-- Looking for pthread_create in pthread - not found
+-- Found Threads: TRUE
+-- The C compiler identification is MSVC 19.44.35230.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Configuring done (65.1s)
+-- Generating done (0.3s)
+-- Build files have been written to: D:/a/Hold-Shaders/base/build
