@@ -6,7 +6,16 @@
 
 void TerrainHelper::DataLoaded()
 {
+	RefreshForms();
+}
+
+// Hold Shaders hold.27 (report 981 review): the game can throw all its forms away and read them again after the start (1.7.104
+// data reset). The texture set kept from data load is freed memory then, and GetSeasonalSwap / GetTexturePath read through it
+// whenever outdoor land loads. It is looked up again at kNewGame and kPostLoadGame (XSEPlugin.cpp).
+void TerrainHelper::RefreshForms()
+{
 	// Get the default landscape texture set for terrain helper
+	defaultLandTexture = nullptr;
 	const auto defaultLandTextureSet = RE::TESForm::LookupByEditorID<RE::BGSTextureSet>("LandscapeDefault");
 	if (defaultLandTextureSet != nullptr) {
 		logger::info("[Terrain Helper] LandscapeDefault EDID texture set found");
@@ -28,6 +37,11 @@ bool TerrainHelper::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* land)
 
 	if (land == nullptr || land->loadedData == nullptr || land->loadedData->mesh[0] == nullptr) {
 		// this is not terrain or vanilla material failed
+		return false;
+	}
+
+	if (globals::game::IsResetting()) {
+		// hold.27: the game is throwing its forms away; defaultLandTexture may be freed until RefreshForms runs. Skip this land's swap.
 		return false;
 	}
 

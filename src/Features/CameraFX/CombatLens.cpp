@@ -509,7 +509,7 @@ namespace CameraFXLens
 	void CombatLens::ScanActiveEffects()
 	{
 		persistentFire = persistentFrost = persistentShock = 0.0f;
-		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* player = globals::game::GetPlayer();  // hold.27: none during a data reset
 		auto* magicTarget = player ? player->AsMagicTarget() : nullptr;
 		auto* effects = magicTarget ? magicTarget->GetActiveEffectList() : nullptr;
 		if (!effects)

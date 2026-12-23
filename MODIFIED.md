@@ -134,3 +134,7 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   gives the live player, or none while the game's Main resetGame/fullReset flags are set, and Snow Deformation uses it. Reverse Z
   (hold.26 review): a log warning when 1.7.104 shows a call count other than 2, and a trampoline free-size check before the call
   sites are written (too little room: the old entry detour, no site half-written).
+  Same release, from its review: Terrain Helper's `LandscapeDefault` and True PBR's `DefaultPBRLand` texture sets are looked up
+  again at kNewGame and kPostLoadGame (`RefreshForms`), so they never point at freed sets after a data reset and True PBR puts
+  its default-land replacement on the new record; while the reset flags are set Terrain Helper skips that land's swap. Hi-Z
+  Occlusion and Combat Lens read the player through `GetPlayer()`.

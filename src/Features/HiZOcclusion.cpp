@@ -706,7 +706,7 @@ void HiZOcclusion::Reset()
 	}
 
 	grabbedReference = nullptr;
-	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+	if (auto* player = globals::game::GetPlayer()) {  // hold.27: none during a data reset
 		if (auto grabbed = player->GetPlayerRuntimeData().grabData.grabbedObject.get())
 			grabbedReference = grabbed.get();
 	}
@@ -2098,7 +2098,7 @@ bool HiZOcclusion::IsShadowCasterOccluded(RE::BSGeometry* geometry) const
 
 bool HiZOcclusion::IsPlayerAttachedGeometry(RE::BSGeometry* geometry, RE::TESObjectREFR* refr) const
 {
-	auto* player = RE::PlayerCharacter::GetSingleton();
+	auto* player = globals::game::GetPlayer();  // hold.27: none during a data reset
 	if (!player)
 		return false;
 

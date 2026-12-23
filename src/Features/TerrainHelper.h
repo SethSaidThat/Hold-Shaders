@@ -40,13 +40,15 @@ public:
 	std::unordered_map<uint32_t, std::vector<RE::BSGeometry*>> extendedSlotUsers;
 	std::unordered_map<RE::BSGeometry*, uint32_t> extendedSlotGeometries;
 	std::vector<ExtendedSlots> retiredSlots;
-	RE::BGSTextureSet* defaultLandTexture;
+	RE::BGSTextureSet* defaultLandTexture = nullptr;
 	bool enabled = false;
 
 	/** @brief Installs the TESObjectLAND material setup hook early for compatibility with TruePBR. */
 	virtual void Load() override;
 	/** @brief Looks up the default landscape texture set and enables the feature if found. */
 	virtual void DataLoaded() override;
+	/** @brief Looks the default landscape texture set up again (hold.27: after a 1.7.104 data reset, at kNewGame / kPostLoadGame). */
+	void RefreshForms();
 	/** @brief Installs the BSLightingShader material setup hook after plugin load. */
 	virtual void PostPostLoad() override;
 	virtual void Reset() override;

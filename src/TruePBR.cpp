@@ -1414,7 +1414,7 @@ bool TruePBR::IsPBRLand(const RE::TESObjectLAND* land)
 			if (IsPBRTextureSet(Util::GetSeasonalSwap(land->loadedData->defQuadTextures[quadIndex]->textureSet))) {
 				return true;
 			}
-		} else if (defaultPbrLandTextureSet != nullptr) {
+		} else if (defaultPbrLandTextureSet != nullptr && !globals::game::IsResetting()) {
 			return true;
 		}
 		for (uint32_t textureIndex = 0; textureIndex < 6; ++textureIndex) {
@@ -2004,7 +2004,16 @@ void TruePBR::PostPostLoad()
 
 void TruePBR::DataLoaded()
 {
+	RefreshForms();
+}
+
+// Hold Shaders hold.27 (report 981 review): after a 1.7.104 data reset the default land texture record is made again from the
+// plugins and the DefaultPBRLand set kept from data load is freed. Look it up again and put the replacement on the new record
+// (called at data load, kNewGame and kPostLoadGame; setting the same pointer again when nothing was reset changes nothing).
+void TruePBR::RefreshForms()
+{
 	defaultPbrLandTextureSet = RE::TESForm::LookupByEditorID<RE::BGSTextureSet>("DefaultPBRLand");
+	defaultLandTextureSetReplaced = false;
 	SetupDefaultPBRLandTextureSet();
 }
 
