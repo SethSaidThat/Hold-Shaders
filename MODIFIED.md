@@ -118,3 +118,6 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   HoldWindows.ini, and off it hooks nothing; it stays off when Windows NG's own WindowsNG.dll is installed too; its messages
   name Hold Windows and Hold Shaders; the push build builds it beside CommunityShaders.dll. It draws through this fork's
   SeamlessPortal patch (data version 1, the same `Seamless.hlsli`).
+  Source of Hold Windows 1.1.2-hold.1 (HoldWindows.dll sha256 ca3115a6857e9250e8dc93b486c50ade29a48c54ba3111831d3876bfbdcf019d,
+  built from commit 6d190bb13, whose `windows/` is the same as this tag's): tag `hold-windows-1.1.2-hold.1`,
+  https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.1/windows
