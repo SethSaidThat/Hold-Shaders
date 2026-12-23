@@ -1,0 +1,3808 @@
+#include "Portal/RemoteCell.h"
+#include <span>
+#include "Portal/CellCleanup.h"
+#include "Portal/StreetLOD.h"
+#include "Portal/ActorScope.h"
+#include "Portal/StreetGround.h"
+#include "Portal/StreetReload.h"
+#include "FrameHooks.h"
+#include "Portal/TimeSkip.h"
+
+#include "Portal/Havok.h"
+#include "Portal/ItemTravel.h"
+
+#include "Hooks.h"
+#include "Portal/StreetPhysics.h"
+#include "Portal/DoorPair.h"
+#include "Portal/DoorPolicy.h"
+#include "Portal/LightScene.h"
+#include "Portal/Pristine.h"
+#include "Probe.h"
+
+namespace
+{
+	using CellState = RE::TESObjectCELL::CellState;
+
+	// Set around our own attach of a remote cell (RemoteCell::AttachOne, AttachGraphHook).
+	bool attachingRemote = false;
+
+	// Looking between cells during a remote attach requires the street's
+	// world, even on a save loaded indoors. Only this thread needs it.
+	void AttachToScene(RE::TESObjectCELL* cell, RE::NiNode* root)
+	{
+		static REL::Relocation<void (*)(RE::TESObjectCELL*, RE::NiNode*)> attach{ REL::RelocationID(18518, 18976) };
+		Portal::StreetLOD::AttachWorld world(cell->IsExteriorCell() ? cell->GetRuntimeData().worldSpace : nullptr);
+		attach(cell, root);
+	}
+
+	// Set around our own detach of a cell (KeepHeld).
+	bool detachingRemote = false;
+
+	// Set around Prewarm's attach and detach of a cell (QuietAttachEventHook).
+	thread_local bool prewarming = false;
+
+	// The engine's detach (ID 19130), for a cell we let go of while the player stays where they are.
+	void DetachCell(RE::TESObjectCELL* a_cell, bool a_arg)
+	{
+		static REL::Relocation<void (*)(RE::TESObjectCELL*, bool)> detach{ REL::RelocationID(18655, 19130) };
+		// Persistent references can look up a neighbouring cell as they leave.
+		// Indoors TES has no worldspace, just as when attaching this street.
+		Portal::StreetLOD::AttachWorld world(a_cell->IsExteriorCell() ? a_cell->GetRuntimeData().worldSpace : nullptr);
+		const bool previous = detachingRemote;
+		detachingRemote = true;
+		detach(a_cell, a_arg);
+		detachingRemote = previous;
+	}
+
+	// The grid's edge cells left for after a walk out (RemoteCell::deferGridEdge). ring: how far
+	// from the grid's centre, in cells along x plus along y.
+	struct DeferredGridCell
+	{
+		RE::TESObjectCELL* cell;
+		RE::FormID         id;
+		RE::NiNode*        root;
+		int                ring;
+		bool               water = false;  // its auto water left for its attach (GridWaterHook)
+
+		bool Current() const
+		{
+			return id && cell && RE::TESForm::LookupByID<RE::TESObjectCELL>(id) == cell;
+		}
+	};
+	std::vector<DeferredGridCell> deferredGrid;
+	// Form IDs only. A time skip invalidates the previous street's occupants.
+	std::vector<RE::FormID> wakeEdges;
+
+	DeferredGridCell* Deferred(const RE::TESObjectCELL* a_cell)
+	{
+		const auto it = std::ranges::find(deferredGrid, a_cell, &DeferredGridCell::cell);
+		return it != deferredGrid.end() && a_cell && it->id == a_cell->GetFormID() ? &*it : nullptr;
+	}
+
+	// An edge cell dropped unattached gets its auto water from whoever attaches it next: the engine
+	// makes it only while the cell's flag says it hasn't been made, and set it when we skipped it.
+	void DropDeferred(const DeferredGridCell& a_entry)
+	{
+		if (a_entry.water && a_entry.Current() && !a_entry.cell->IsAttached()) {
+			a_entry.cell->autoWaterLoaded = false;
+		}
+	}
+
+	bool SpectatingFight(const RE::TESObjectCELL* cell)
+	{
+		return cell->GetFormID() == 0x165B5 && Portal::DoorPolicy::OpeningFight([](RE::FormID id) {
+			const auto* scene = RE::TESForm::LookupByID<RE::BGSScene>(id);
+			return scene && scene->isPlaying;
+		});
+	}
+
+	std::vector<RE::Actor*> ActorsIn(const RE::TESObjectCELL* a_cell)
+	{
+		std::vector<RE::Actor*> actors;
+		a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			auto* actor = a_ref ? a_ref->As<RE::Actor>() : nullptr;
+			if (Portal::ActorScope::Belongs(actor, a_cell)) {
+				actors.push_back(actor);
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		return actors;
+	}
+
+	// The land's own fade-in: BSLightingShaderProperty + 0x108 of each land quad, which the depth
+	// prepass takes as the strength of its dithered alpha mask (ID 107762 + 0xB84, AlphaTestRef.w,
+	// for multi-texture landscape). The engine raises it from 0 only for the cells of its own grid.
+	// At 0 the prepass dithered the whole quad away and the lighting pass (depth test EQUAL) drew
+	// nothing there: through the doorway the distant land showed where the street's ground was.
+	void ShowLand(RE::TESObjectCELL* a_cell)
+	{
+		auto* land = a_cell && a_cell->IsExteriorCell() ? a_cell->GetRuntimeData().cellLand : nullptr;
+		auto* data = land ? land->loadedData : nullptr;
+		for (int quad = 0; data && quad < 4; ++quad) {
+			if (!data->mesh[quad]) {
+				continue;
+			}
+			RE::BSVisit::TraverseScenegraphGeometries(data->mesh[quad], [](RE::BSGeometry* a_shape) {
+				if (auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().shaderProperty.get())) {
+					property->unk108 = 1.0f;
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+	}
+
+	bool InheritsLand(const RE::TESObjectCELL* a_cell)
+	{
+		const auto* world = a_cell->GetRuntimeData().worldSpace;
+		return world && world->parentWorld && world->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseLandData) &&
+		       world->flags.none(RE::TESWorldSpace::Flag::kNoLandscape);
+	}
+
+	bool HasLandRecord(const RE::TESObjectLAND* a_land)
+	{
+		using Flag = RE::OBJ_LAND::Flag;
+		return a_land && a_land->data.flags.any(Flag::kVertexNormals_HeightMap, Flag::kVertexColors, Flag::kLayers, Flag::kMPCD);
+	}
+
+	bool BuildLand(RE::TESObjectCELL* a_cell)
+	{
+		if (!a_cell || !a_cell->IsAttached() || !a_cell->GetRuntimeData().loadedData) {
+			return false;
+		}
+		auto* land = a_cell->GetRuntimeData().cellLand;
+		// A cold load inside a city leaves cellLand empty until GetLand resolves
+		// its parent's LAND record. A cell with no record must stay empty, not
+		// acquire a fake flat surface at the engine's no-data height.
+		if (!land && InheritsLand(a_cell)) {
+			land = a_cell->GetLand();
+		}
+		if (!land) {
+			return false;
+		}
+		if (!HasLandRecord(land)) {
+			return true;
+		}
+		land->LoadVertices(true, true);
+		ShowLand(a_cell);
+		const auto* built = land->loadedData;
+		return built && std::ranges::all_of(built->mesh, [](const auto* a_quad) { return a_quad != nullptr; });
+	}
+
+	// Whether the engine animates a_cell's references itself: only for the interior the player is
+	// in, or else for the grid's cells (TES, ID 13325).
+	bool AnimatedByEngine(const RE::TESObjectCELL* a_cell)
+	{
+		auto* tes = RE::TES::GetSingleton();
+		if (tes->interiorCell) {
+			return a_cell == tes->interiorCell;
+		}
+		for (std::uint32_t x = 0; x < tes->gridCells->length; ++x) {
+			for (std::uint32_t y = 0; y < tes->gridCells->length; ++y) {
+				if (tes->gridCells->GetCell(x, y) == a_cell) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// What the engine does each frame for the cells the player is in, over the cell's animated
+	// references (LOADED_CELL_DATA +0x40): their animation graphs (ID 18900), and a selective update
+	// of their 3D by the frame's time, which runs their controllers. Without it the fire in Understone
+	// Keep's braziers stood still behind the doorway (SE) or never started (AE). The engine's
+	// per-reference update (ID 18894) isn't called for that: it skipped these references (it also
+	// checks the 3D's room against the player's visible rooms).
+	//
+	// The particle systems aren't moved by the update itself: it returns flag 0x100 for a 3D that has
+	// some, and ID 18894 then queues it (ID 19366) for the jobs that simulate them (ID 19387). Without
+	// the queue the room's particles stood where they were when it was merged, still and out of
+	// the doorway: no flames in the Bannered Mare's hearth seen from the street.
+	void AnimateReferences(RE::TESObjectCELL* a_cell)
+	{
+		if (!a_cell || !a_cell->GetRuntimeData().loadedData || AnimatedByEngine(a_cell)) {
+			return;
+		}
+		static REL::Relocation<void (*)(RE::TESObjectCELL*)> animate{ REL::RelocationID(18469, 18900) };
+		static REL::Relocation<const float*>                 frameTime{ REL::RelocationID(514188, 400333) };
+		static REL::Relocation<void (*)(RE::NiAVObject*)>    queueParticles{ REL::RelocationID(18952, 19366) };
+		animate(a_cell);
+		auto* loaded = a_cell->GetRuntimeData().loadedData;
+		if (!loaded) return;
+		for (const auto& handle : loaded->unk040) {
+			const auto ref = handle.get();
+			if (auto* object = ref ? ref->Get3D2() : nullptr) {
+				// Anew for each, with ID 18894's flags: the update writes flags back into it.
+				RE::NiUpdateData data{ *frameTime, RE::NiUpdateData::Flag::kNone };
+				reinterpret_cast<std::uint32_t&>(data.flags) = 2;
+				object->UpdateSelectedDownwardPass(data, 0);
+				if (reinterpret_cast<std::uint32_t&>(data.flags) & 0x100) {
+					queueParticles(object);
+				}
+			}
+		}
+	}
+}
+
+namespace Portal
+{
+	namespace
+	{
+		CellCleanup::RoomHistory roomHistory;
+		CellCleanup::ExteriorHistory exteriorHistory;
+		StreetReload::Batch reload;
+		std::optional<StreetReload::Static> StreetIdentity(RE::TESObjectREFR* ref);
+
+		void NoteExterior(RE::TESObjectCELL* a_cell)
+		{
+			if (a_cell && a_cell->IsExteriorCell()) {
+				if (auto* world = a_cell->GetRuntimeData().worldSpace) exteriorHistory.Preview(world->GetFormID());
+			}
+		}
+		void Recenter(RE::bhkWorld* a_world, const RE::TESObjectCELL* a_cell);
+	}
+
+	static RE::NiAVObject* SceneOf(const RE::TESObjectCELL* a_cell)
+	{
+		auto* loaded = a_cell ? a_cell->GetRuntimeData().loadedData : nullptr;
+		return loaded ? loaded->cell3D.get() : nullptr;
+	}
+
+	RE::NiAVObject* RemoteCell::Cell3D(const RE::TESObjectCELL* a_cell)
+	{
+		return SceneOf(a_cell);
+	}
+
+	RE::NiAVObject* RemoteCell::Cell3D() const
+	{
+		return Cell3D(Cell());
+	}
+
+	bool RemoteCell::Attachable(const RE::TESObjectCELL* a_cell)
+	{
+		// Attached/Attaching by the engine means it's (becoming) a current cell; never steal it.
+		// Except one the engine left attached for us on walking in (keptGrid).
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!a_cell || !player || a_cell == player->GetParentCell()) return false;
+		const auto state = a_cell->cellState.get();
+		if (std::ranges::find(keptGrid, a_cell) != keptGrid.end()) {
+			// A load can replace the node while the cell address stays the same.
+			auto* node = Cell3D(a_cell);
+			return state == CellState::kAttached && keptRoot && node && node->parent == keptRoot.get() && a_cell->GetbhkWorld();
+		}
+		return state != CellState::kAttached && state != CellState::kAttaching && state != CellState::kDetaching;
+	}
+
+	std::vector<RE::TESObjectCELL*> RemoteCell::WithOuter() const
+	{
+		auto all = cells;
+		all.insert(all.end(), outer.begin(), outer.end());
+		return all;
+	}
+
+	bool RemoteCell::TakeKept(RE::TESObjectCELL* a_cell)
+	{
+		return std::erase(keptGrid, a_cell) != 0;
+	}
+
+	void RemoteCell::DropKeptGrid()
+	{
+		if (keptGrid.empty()) {
+			// A failed retention can leave lights without any cells to take
+			// them. A pending handoff to the engine still owns its lights.
+			if (handedOver.empty() && !keepGateSide && !keepGridOnEntry) LightScene::Dispose(handedLights);
+			if (!handedRoom && !keepInteriorOnExit) {
+				LightScene::Dispose(handedRoomLights);
+				handedRoomShadowLights.clear();
+			}
+			return;
+		}
+		// As the engine would have on the way in (TES::SetCurrentCell + 0x50E, + 0x58E) or out (ID 13317
+		// + 0x82, + 0x1F3), their 3D under its root.
+		REL::Relocation<void (*)(RE::TESObjectCELL*, bool, bool)> demoteActors{ REL::RelocationID(18577, 19046) };
+		auto* tes = RE::TES::GetSingleton();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		for (auto* cell : keptGrid) {
+			RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+			if (cell3D && tes && tes->objRoot && cell->cellState.get() == CellState::kAttached && keptRoot && cell3D->parent == keptRoot.get()) {
+				keptRoot->DetachChild(cell3D.get());
+				tes->objRoot->AttachChild(cell3D.get(), true);
+				if (player && player->GetParentCell() == cell) continue;
+				if (cell->IsInteriorCell()) {
+					DetachCell(cell, true);
+					demoteActors(cell, true, false);
+				} else {
+					auto* world = cell->GetRuntimeData().worldSpace;
+					DetachCell(cell, world && world->GetSkyCell() == cell);
+				}
+			}
+		}
+		logger::info("portal: {} cell(s) kept attached across a crossing detached: no space behind a door took them", keptGrid.size());
+		keptGrid.clear();
+		LightScene::Dispose(handedLights);
+		LightScene::Dispose(handedRoomLights);
+		handedRoomShadowLights.clear();
+	}
+
+	void RemoteCell::ForgetWorld()
+	{
+		ReturnHandedRoom();
+		DropKeptGrid();
+		// A cancelled crossing can leave a transfer without a kept grid.
+		// These lists belong to the outgoing world even when its grid is empty.
+		LightScene::Dispose(handedLights);
+		LightScene::Dispose(handedRoomLights);
+		handedRoomShadowLights.clear();
+		lightsToRefresh.clear();
+		handedWorldMapClouds.reset();
+		reload.Clear();
+		if (FrameHooks::loadingSave) {
+			for (auto id : handedPersistent) {
+				if (auto item = StreetIdentity(RE::TESForm::LookupByID<RE::TESObjectREFR>(id))) reload.Remember(*item);
+			}
+		}
+		handedPersistent.clear();
+		handedOver.clear();
+		wakeEdges.clear();
+		scriptsToTell.clear();
+		held.clear();
+		keepGateSide = nullptr;
+		keepGridOnEntry = keepInteriorOnExit = deferGridEdge = false;
+		roomHistory.ChangeWorld();
+	}
+
+	RE::NiNode* RemoteCell::KeptRoot()
+	{
+		if (!keptRoot) {
+			keptRoot.reset(RE::NiNode::Create(0));
+		}
+		return keptRoot.get();
+	}
+
+	void RemoteCell::TakeRoomLights(RE::ShadowSceneNode* a_scene, const RE::NiAVObject* a_cell3D)
+	{
+		LightScene::Dispose(handedRoomLights);
+		handedRoomShadowLights.clear();
+		// Not the player's own (a torch, a spell in hand): the engine makes those where the player is.
+		auto*      player = RE::PlayerCharacter::GetSingleton();
+		if (!a_scene || !a_cell3D || !player) return;
+		const auto ofRoom = [&](const RE::BSLight* a_light) {
+			return LightScene::LightUnder(a_light, a_cell3D) && !LightScene::LightUnder(a_light, player->Get3D(false)) && !LightScene::LightUnder(a_light, player->Get3D(true));
+		};
+		handedRoomLights = LightScene::Take(a_scene, ofRoom);
+		// Left in the scene, whose own removal lets go of their shadow maps.
+		for (auto& light : a_scene->GetRuntimeData().activeShadowLights) {
+			if (light && ofRoom(light.get())) {
+				handedRoomShadowLights.emplace_back(light.get());
+			}
+		}
+	}
+
+	void RemoteCell::ReturnHandedRoom()
+	{
+		auto* cell = std::exchange(handedRoom, nullptr);
+		roomTaken = nullptr;
+		if (!cell) {
+			return;
+		}
+		RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+		auto* tes = RE::TES::GetSingleton();
+		if (tes && tes->objRoot && cell->cellState.get() == CellState::kAttached && cell3D && keptRoot && cell3D->parent == keptRoot.get()) {
+			keptRoot->DetachChild(cell3D.get());
+			tes->objRoot->AttachChild(cell3D.get(), true);
+			DetachCell(cell, true);
+		}
+		LightScene::Dispose(handedRoomLights);
+		handedRoomShadowLights.clear();
+		logger::warn("portal: {} handed over attached wasn't taken by the engine; detached", Probe::DescribeCell(cell));
+	}
+
+	namespace
+	{
+		// One of the nine cells round the gate walked through (RemoteCell::keepGateSide).
+		bool OnGateSide(const RE::TESWorldSpace* a_world, std::int32_t a_x, std::int32_t a_y)
+		{
+			auto* gate = RemoteCell::keepGateSide;
+			const auto* at = gate ? gate->GetCoordinates() : nullptr;
+			return at && a_world == gate->GetRuntimeData().worldSpace && std::abs(a_x - at->cellX) <= RemoteCell::kNeighbourRadius &&
+			       std::abs(a_y - at->cellY) <= RemoteCell::kNeighbourRadius;
+		}
+
+		bool OnGateSide(RE::TESObjectCELL* a_cell)
+		{
+			const auto* at = a_cell->IsExteriorCell() ? a_cell->GetCoordinates() : nullptr;
+			return at && OnGateSide(a_cell->GetRuntimeData().worldSpace, at->cellX, at->cellY);
+		}
+
+		// The grid's lights under the cells a_which picks, out of the world scene. Not the player's
+		// own (a torch, a spell in hand): those go where the player goes.
+		template <class F>
+		std::vector<RE::NiPointer<RE::BSLight>> TakeGridLights(F&& a_which)
+		{
+			auto* world = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* tes = RE::TES::GetSingleton();
+			auto* grid = tes ? tes->gridCells : nullptr;
+			if (!world || !player || !grid || !grid->cells) return {};
+			std::vector<const RE::NiAVObject*> cells;
+			for (std::uint32_t i = 0; i < grid->length * grid->length; ++i) {
+				auto* cell = grid->cells[i];
+				auto* loaded = cell && a_which(cell) ? cell->GetRuntimeData().loadedData : nullptr;
+				if (auto* cell3D = loaded ? loaded->cell3D.get() : nullptr) {
+					cells.push_back(cell3D);
+				}
+			}
+			return LightScene::Take(world, [&](const RE::BSLight* a_light) {
+				return !LightScene::LightUnder(a_light, player->Get3D(false)) && !LightScene::LightUnder(a_light, player->Get3D(true)) &&
+				       std::ranges::any_of(cells, [&](const RE::NiAVObject* a_cell3D) { return LightScene::LightUnder(a_light, a_cell3D); });
+			});
+		}
+	}
+
+	void RemoteCell::TakeStreetLights()
+	{
+		LightScene::Dispose(handedLights);
+		lightsToRefresh.clear();
+		handedLights = TakeGridLights([](RE::TESObjectCELL*) { return true; });
+	}
+
+	void RemoteCell::TakeGateSideLights()
+	{
+		LightScene::Dispose(handedLights);
+		lightsToRefresh.clear();
+		handedLights = TakeGridLights([](RE::TESObjectCELL* a_cell) { return OnGateSide(a_cell); });
+	}
+
+	void RemoteCell::GiveStreetLights()
+	{
+		if (handedLights.empty()) {
+			return;
+		}
+		auto*      world = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		if (!world) return;
+		const auto held = handedLights.size();
+		auto       given = handedLights;
+		const int  taken = LightScene::Give(world, handedLights, [](const RE::BSLight*) { return true; });
+		std::erase_if(given, [&](const RE::NiPointer<RE::BSLight>& a_light) { return std::ranges::find(handedLights, a_light) != handedLights.end(); });
+		lightsToRefresh = std::move(given);
+		// The rest the world scene has made anew already.
+		logger::info("portal: {} of the street's {} light(s) moved into the world scene as they were", taken, held);
+		LightScene::Dispose(handedLights);
+	}
+
+	void RemoteCell::RefreshStreetLights()
+	{
+		if (!lightsToRefresh.empty()) {
+			LightScene::Refresh(RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0], lightsToRefresh, 4);
+		}
+	}
+
+	namespace
+	{
+		std::uint64_t CellKey(std::int32_t a_x, std::int32_t a_y)
+		{
+			return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a_x)) << 32) | static_cast<std::uint32_t>(a_y);
+		}
+
+		std::uint64_t CellKeyAt(const RE::NiPoint3& a_pos)
+		{
+			return CellKey(static_cast<std::int32_t>(std::floor(a_pos.x / 4096.0f)), static_cast<std::int32_t>(std::floor(a_pos.y / 4096.0f)));
+		}
+	}
+
+	void RemoteCell::FindPersistent(const std::vector<RE::TESObjectCELL*>& a_cells)
+	{
+		persistentCandidates.cells = a_cells;
+		persistentCandidates.refs.clear();
+		persistentCandidates.actors.clear();
+		auto* first = a_cells.empty() ? nullptr : a_cells.front();
+		auto* world = first && !first->IsInteriorCell() ? first->GetRuntimeData().worldSpace : nullptr;
+		if (!world || !world->persistentCell) {
+			// Do not cache a missing exterior list as an empty, complete one.
+			if (first && !first->IsInteriorCell()) persistentCandidates.cells.clear();
+			return;
+		}
+		std::unordered_set<std::uint64_t> shown;
+		for (auto* cell : a_cells) {
+			if (auto* coordinates = cell->IsInteriorCell() ? nullptr : cell->GetCoordinates()) {
+				shown.insert(CellKey(coordinates->cellX, coordinates->cellY));
+			}
+		}
+		// Everyone, wherever they stand now: a town's people walk into the street and out of it.
+		world->persistentCell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			if (!a_ref) {
+				return RE::BSContainer::ForEachResult::kContinue;
+			}
+			if (a_ref->As<RE::Actor>()) {
+				persistentCandidates.actors.emplace_back(a_ref);
+			} else if (shown.contains(CellKeyAt(a_ref->GetPosition()))) {
+				persistentCandidates.refs.emplace_back(a_ref);
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+	}
+
+	RemoteCell::PersistentByCell RemoteCell::PersistentIn(int& a_newlyQueued)
+	{
+		PersistentByCell found;
+		std::unordered_map<std::uint64_t, const RE::TESObjectCELL*> byCoordinates;
+		for (auto* cell : persistentCandidates.cells) {
+			if (auto* coordinates = cell->IsInteriorCell() ? nullptr : cell->GetCoordinates()) {
+				byCoordinates.emplace(CellKey(coordinates->cellX, coordinates->cellY), cell);
+			}
+		}
+		// The engine's model loader, as TESObjectREFR::Enable (ID 19800) queues a reference's 3D:
+		// read on its loader threads, set on the main thread when done.
+		static REL::Relocation<void**>                                                     modelLoader{ REL::RelocationID(514183, 400332) };
+		static REL::Relocation<void (*)(void*, RE::TESObjectREFR*, std::uint32_t, bool)> queueReference{ REL::RelocationID(12910, 13057) };
+		static REL::Relocation<std::uint32_t (*)(RE::TES*, RE::TESObjectCELL*, std::uint32_t)> loadPriority{ REL::RelocationID(13176, 13321) };
+		int queued = 0, loadedHere = 0;
+		// The worldspace's people without 3D are most of them, and left out below anyway.
+		for (const auto& ref : persistentCandidates.actors) {
+			auto* actor = ref->As<RE::Actor>();
+			if (!actor || !actor->Get3D() || !ActorScope::ValidPosition(actor->GetPosition())) {
+				continue;
+			}
+			const auto cell = byCoordinates.find(CellKeyAt(actor->GetPosition()));
+			if (cell != byCoordinates.end() && ActorScope::Resident(actor, cell->second)) {
+				found[cell->second].push_back(actor->GetFormID());
+			}
+		}
+		for (const auto& candidate : persistentCandidates.refs) {
+			auto* const      ref = candidate.get();
+			const RE::FormID id = ref->GetFormID();
+			const auto       cell = byCoordinates.find(CellKeyAt(ref->GetPosition()));
+			if (cell == byCoordinates.end()) {
+				continue;
+			}
+			// A game loaded indoors after being outdoors in the same session leaves them without 3D
+			// (a fresh start doesn't): Belethor's house with its porch, the paving of Whiterun's
+			// market were missing from the view out, and with no collision under the door the
+			// player walking out was put 135 units down in the stream below the porch. Queued here
+			// for the engine's loader: loaded on the main thread, 137 of them around Whiterun's gate
+			// stopped the game for 0.8 s. The queue counts each in its cell's queued references
+			// (ID 19151), which the readiness in Update waits for, and the loader counts it off when
+			// it is done, with 3D or without (a model it can't load).
+			// Not doors: merged with the street, a door's 3D stands where the interior shows it, and
+			// the doorway mapped from it sent the player walking out of Belethor's to the far side
+			// of Whiterun.
+			if (!ref->Get3D()) {
+				auto* base = ref->GetBaseObject();
+				auto* model = base ? base->As<RE::TESModel>() : nullptr;
+				if (!model || !model->GetModel() || !model->GetModel()[0] || base->Is(RE::FormType::Door) || ref->IsDisabled() || ref->IsDeleted() ||
+					static_cast<RE::TESObject*>(base)->IsMarker()) {
+					continue;
+				}
+				// Once per attach: queued again at every look, one the loader finished without 3D would
+				// be counted in its cell anew each time, and the space never counted as loaded.
+				// A reference still filed under a cell without loaded data (the worldspace's persistent
+				// cell) has nowhere to be counted (ID 19151 crashed on it): loaded here.
+				auto* parent = ref->GetParentCell();
+				if (parent && parent->GetRuntimeData().loadedData) {
+					if (persistentQueued.insert(id).second) {
+						queueReference(*modelLoader, ref, loadPriority(RE::TES::GetSingleton(), parent, 0), false);
+						++queued;
+					}
+					continue;
+				}
+				// Once per attach too: a model that gives no 3D was read from disk again on the main
+				// thread four times a second.
+				if (!persistentLoadTried.insert(id).second) {
+					continue;
+				}
+				ref->Load3D(false);
+				if (!ref->Get3D()) {
+					continue;
+				}
+				++loadedHere;
+			}
+			found[cell->second].push_back(id);
+		}
+		a_newlyQueued = queued;
+		if (loadedHere) {
+			logger::info("portal: 3D of {} persistent reference(s) without a loaded cell loaded at once", loadedHere);
+		}
+		return found;
+	}
+
+	static bool StreetStatic(RE::TESObjectREFR* ref)
+	{
+		auto* base = ref ? ref->GetBaseObject() : nullptr;
+		return base && base->Is(RE::FormType::Static, RE::FormType::StaticCollection, RE::FormType::MovableStatic) &&
+		       !ref->IsDisabled() && !ref->IsDeleted();
+	}
+
+	namespace
+	{
+		void PromoteStreetActor(RE::Actor* actor, RE::TESObjectCELL* cell, RE::TESObjectCELL* center)
+		{
+			// Extra cells only supply a borrowed floor. Do not expand high
+			// process to their residents or any kept outer-ring actors.
+			const auto* grid = cell ? cell->GetCoordinates() : nullptr;
+			const auto* origin = center ? center->GetCoordinates() : nullptr;
+			if (!grid || !origin || std::abs(grid->cellX - origin->cellX) > RemoteCell::kNeighbourRadius ||
+				std::abs(grid->cellY - origin->cellY) > RemoteCell::kNeighbourRadius) return;
+			if (timeSkip.Suspended() || actor->IsDead() || !actor->IsAIEnabled() ||
+				actor->IsInRagdollState() || actor->IsOnMount() || actor->GetCurrentScene() ||
+				actor->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return;
+			auto* process = actor->GetActorRuntimeData().currentProcess;
+			if (process && process->InHighProcess()) return;
+			if (StreetGround::SupportsMarker(cell, actor->GetPosition())) actor->MoveToHigh();
+		}
+	}
+
+	int RemoteCell::AdoptPersistent(RE::TESObjectCELL* a_cell, const PersistentByCell& a_persistent)
+	{
+		// Outdoors, persistent references (a house, its porch: Riverwood's Trader) belong to the
+		// worldspace's persistent cell; the grid attaches their 3D to the cell they stand in. When the
+		// player goes inside, the engine takes them off it (some frames after the cell change), and
+		// the cell alone left a hole where the building was. Their 3D still exists, unparented:
+		// hang it under the cell again. Repeated from Update for the ones taken off later.
+		auto* cell3D = Cell3D(a_cell) ? Cell3D(a_cell)->AsNode() : nullptr;
+		const auto refs = a_persistent.find(a_cell);
+		if (!cell3D || refs == a_persistent.end()) {
+			return 0;
+		}
+		auto* root = scene.get();
+		auto* havokWorld = a_cell->GetbhkWorld();
+		int   restored = 0;
+		int   hung = 0;
+		for (const auto id : refs->second) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			auto* object = ref ? ref->Get3D() : nullptr;
+			if (!object) {
+				continue;
+			}
+			// A town's people are persistent: not in the cell's own list, so not raised to the high
+			// process with the cell's actors (AttachOne). Left in the low process the engine gives
+			// them while the player is indoors, they moved in a jump every few seconds and didn't
+			// animate, seen through the doorway.
+			if (auto* actor = ref->As<RE::Actor>()) {
+				// The candidates span several frames. A persistent actor can already
+				// have taken a door or moved to another world at the same XY.
+				const auto* grid = a_cell->GetCoordinates();
+				if (!grid || !ActorScope::Resident(actor, a_cell) ||
+				    CellKeyAt(actor->GetPosition()) != CellKey(grid->cellX, grid->cellY)) {
+					continue;
+				}
+				if (groundFound && stepExterior && !(debugSkip & 256)) {
+					PromoteStreetActor(actor, a_cell, Cell());
+				}
+				// Never borrow a scene branch through one actor. The engine owns
+				// its skeleton and can reattach it to a different cell at any time.
+				continue;
+			}
+			// The 3D may hang in a node the engine took off the scene as a whole (the persistent
+			// cell's own); that node is what goes under the portal root.
+			RE::NiAVObject* top = object;
+			while (top->parent) {
+				top = top->parent;
+			}
+			// Hung in a cell of the street beyond those shown (outer), which hangs in no scene: the
+			// reference alone comes under the portal root. Taken whole, the sixteen cells were drawn
+			// and moved with the street. The persistent references standing in those cells are taken
+			// too: the city's far walls and houses, which the engine's detach used to leave in one
+			// node of their own (seen from the Bannered Mare's door, the mountains showed where
+			// Whiterun's wall stands).
+			// They hang in one node of ours, as the engine's did: each on its own under the portal root
+			// (424 looking out of the Bannered Mare) was merged, unmerged and released one by one.
+			if (top == outerRoot.get()) {
+				RE::NiPointer<RE::NiAVObject> keep(object);
+				object->parent->DetachChild(object);
+				if (!outerPersistent) {
+					outerPersistent.reset(RE::NiNode::Create(0));
+					root->AttachChild(outerPersistent.get(), true);
+					borrowedPersistent.emplace_back(outerPersistent);
+					++hung;
+				}
+				// One whose 3D came after the node was merged with the street goes on its own, to be
+				// placed and its bounds moved as the node's were then (Manager's MergePersistent).
+				if (outerPersistent->parent == root) {
+					outerPersistent->AttachChild(object, true);
+					outerPersistentRefs.emplace_back(object);
+					MergeBound(outerPersistent->worldBound, object->worldBound);
+					top = root;
+				} else {
+					top = object;
+				}
+			}
+			if (top != root && top->AsNode() != RE::Main::WorldRootNode()) {
+				root->AttachChild(top, true);
+				borrowedPersistent.emplace_back(top);
+				++hung;
+			}
+			// Borrowed porches, stairs and street pieces can be siblings of
+			// Cell3D. The normal cell fade pass never reaches those branches.
+			if (!merged && (top == root || top->parent == root) && StreetStatic(ref)) {
+				ShowFadedIn(object);
+			}
+			// Their collision went with them: the engine took their bodies out of the worldspace's
+			// Havok world too. Whiterun's market street is one (WRMainRoadMarket): simulated from
+			// indoors, the people walking on it sank through it to the land 100 units below, and
+			// were seen up to their heads in the ground, also after walking out. Put back in.
+			// Not a door held open passable, whose bodies were taken out on purpose (a city gate's).
+			if (havokWorld && !ref->As<RE::Actor>() && !Portal::Doors::BodiesHidden(ref->GetFormID())) {
+				RE::BSVisit::TraverseScenegraphObjects(object, [&](RE::NiAVObject* a_object) {
+					auto* collision = a_object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get()) : nullptr;
+					auto* body = collision ? collision->body.get() : nullptr;
+					// (Nor one kept out of the gate's passage, ClearPassage.)
+					if (body && !body->GetWorld1() && std::ranges::none_of(passageCleared, [&](const auto& a_cleared) { return a_cleared.get() == body; })) {
+						body->MoveToWorld(havokWorld);
+						++restored;
+					}
+					return RE::BSVisit::BSVisitControl::kContinue;
+				});
+			}
+		}
+		if (restored) {
+			logger::info("portal: {} collision object(s) of persistent references put back into {:08X}'s Havok world", restored, a_cell->GetFormID());
+		}
+		return hung;
+	}
+
+	void RemoteCell::AttachOne(RE::TESObjectCELL* a_cell)
+	{
+		// 19111 loads the cell's temporary references (no-op when loaded); 18976 attaches it
+		// under a parent node of our choosing; 19063 finishes the attach (state -> Attached).
+		REL::Relocation<bool (*)(RE::TESObjectCELL*)>               loadTempData{ REL::RelocationID(18637, 19111) };
+		REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)> finishAttach{ REL::RelocationID(18594, 19063) };
+		// The engine's attach installs the cell's room/portal occlusion graph in the *world* light
+		// scene (ShadowSceneNode::SetPortalGraph on State slot 0). Left there, the main view culled
+		// with the remote cell's rooms: actors outside them (the player, every NPC) vanished, and the
+		// main view accumulated the remote cell's geometry too, colliding with the portal pass's
+		// render passes and crashing. AttachGraphHook keeps the engine from installing it.
+		// Deliberately no graph on the portal scene: a light scene with a graph expects the culling process to carry a
+		// portal-graph entry (ID 106322), which our cull context doesn't, and it crashed; without
+		// one the remote cell's rooms render fine.
+		auto* worldScene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		auto* worldGraph = worldScene ? worldScene->GetRuntimeData().portalGraph : nullptr;
+		if (std::ranges::find(keptGrid, a_cell) != keptGrid.end()) {
+			RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(a_cell));
+			auto* physics = cell3D ? a_cell->GetbhkWorld() : nullptr;
+			if (!physics || !keptRoot || cell3D->parent != keptRoot.get() || !Attachable(a_cell) || !TakeKept(a_cell)) return;
+			keptRoot->DetachChild(cell3D.get());
+			scene->AttachChild(cell3D.get(), true);
+			// Going indoors leaves the street's Havok world inactive. Detached and attached again by the
+			// engine's calls it came back active; kept attached it stayed inactive: stepped, it moved
+			// nothing, and the street's people stood still or jumped along their paths now and then.
+			Portal::StreetPhysics::Restore(*physics);
+			const auto ofCell = [&](const RE::BSLight* a_light) { return LightScene::LightUnder(a_light, cell3D.get()); };
+			adoptedLights += LightScene::Give(scene.get(), handedLights, ofCell);
+			adoptedLights += LightScene::Give(scene.get(), handedRoomLights, ofCell);
+			std::erase_if(handedRoomShadowLights, [&](const RE::NiPointer<RE::BSLight>& a_light) {
+				if (!ofCell(a_light.get())) {
+					return false;
+				}
+				lateLights.push_back(a_light);
+				++adoptedLights;
+				return true;
+			});
+		} else {
+			loadTempData(a_cell);
+			attachingRemote = true;
+			AttachToScene(a_cell, scene.get());
+			finishAttach(a_cell, true);
+			attachingRemote = false;
+		}
+		// The land's meshes are built only when the engine loads a cell into its own grid (IDs 13285
+		// and 13427 call this right after 19063), which a remote cell never goes through: a street
+		// read from disk while the player is indoors (a game loaded in a room) had no ground through
+		// the doorway until the player had been outside once. A land already built is left as it is.
+		if (a_cell->IsExteriorCell()) {
+			auto* land = a_cell->GetRuntimeData().cellLand;
+			if ((HasLandRecord(land) || (!land && InheritsLand(a_cell))) &&
+			    (!land || !land->loadedData || !BuildLand(a_cell))) {
+				landPending.push_back({ a_cell });
+			}
+		}
+		ShowLand(a_cell);
+		if (worldScene) {
+			worldScene->SetPortalGraph(worldGraph);
+		}
+		cells.push_back(a_cell);
+		held.push_back(a_cell);
+		NoteExterior(a_cell);
+
+		// Promote actors only after the room has finished loading or the
+		// street has passed its ground check. A preview can time out.
+		// A light ref creates its light when its 3D loads. In a cell that is still loaded from an
+		// earlier visit nothing loads, and the lights the engine removed when the player left were
+		// never made again: the portal showed it unlit. TES::SetCurrentCell recreates them with
+		// ID 19059 (cell, true), which runs ID 19678 (CreatePointLight) for each reference with 3D;
+		// they land in the world scene and are adopted like any other.
+		REL::Relocation<void (*)(RE::TESObjectCELL*, bool)> attachRefLights{ REL::RelocationID(18590, 19059) };
+		if (!(debugSkip & 2)) {
+			attachRefLights(a_cell, true);
+		}
+		if (!(debugSkip & 4)) {
+			adoptedLights += LightScene::Adopt(scene.get(), Cell3D(a_cell), lateLights);
+		}
+	}
+
+	static std::optional<StreetGround::Grid> ExtraFloor(RE::TESWorldSpace* world, int x, int y)
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		if (!here || !here->IsInteriorCell()) return std::nullopt;
+		return StreetGround::FloorOwner(world->GetFormID(), { x, y }, RemoteCell::kNeighbourRadius);
+	}
+
+	// A cliff can extend into the window view even when its
+	// reference lives beyond the surrounding nine cells. Keep the additional
+	// owners local to these interiors and use the same list for read and attach.
+	static std::span<const StreetGround::Grid> WindowCliffs(RE::TESWorldSpace* world, int x, int y)
+	{
+		if (world->GetFormID() != 0x3C) return {};
+		const bool anga = y == 8 && (x == 26 || x == 27);
+		const bool dawnstar = y == 25 && x == 8;
+		const bool halfMoon = y == -15 && x == -11;
+		if (!anga && !dawnstar && !halfMoon) return {};
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		if (!here || !here->IsInteriorCell()) return {};
+		// Live hands this grid to Skyrim on exit. Never attach a cliff owner
+		// outside the cells the game can take over and later unload.
+		const auto* setting = RE::GetINISetting("uGridsToLoad:General");
+		if (!setting || setting->data.u < 5 || setting->data.u > StreetGround::kLargestGrid) return {};
+		static constexpr StreetGround::Grid common[] = { { 26, 6 }, { 27, 6 } };
+		static constexpr StreetGround::Grid aeri[] = { { 29, 9 }, { 29, 8 }, { 28, 6 } };
+		static constexpr StreetGround::Grid brina[] = { { 6, 25 } };
+		if (dawnstar && here->GetFormID() == 0x13A87) return brina;
+		// Live already prepares this cell. It receives the remote cliff
+		// references without loading the owner beyond the handoff grid.
+		static constexpr StreetGround::Grid lake[] = { { -9, -13 } };
+		if (halfMoon && here->GetFormID() == 0x161EF) return lake;
+		if (x == 26 && here->GetFormID() == 0x16209) return common;
+		if (x == 27 && here->GetFormID() == 0x1620B) return aeri;
+		return {};
+	}
+
+
+	bool RemoteCell::Read(RE::TESObjectCELL* a_cell)
+	{
+		if (a_cell->IsInteriorCell()) {
+			return true;
+		}
+		// By count, not until every call is quick: a cell that can't be read would be tried forever.
+		static RE::FormID of = 0;
+		static int        next = 0;
+		if (std::exchange(of, a_cell->GetFormID()) != a_cell->GetFormID()) {
+			next = 0;
+		}
+		constexpr int side = 2 * kNeighbourRadius + 1;
+		auto*         world = a_cell->GetRuntimeData().worldSpace;
+		const auto*   coordinates = a_cell->GetCoordinates();
+		if (!world || !coordinates || a_cell == world->persistentCell) return false;
+		const auto floor = ExtraFloor(world, coordinates->cellX, coordinates->cellY);
+		const auto cliffs = WindowCliffs(world, coordinates->cellX, coordinates->cellY);
+		const int firstCliff = side * side + (floor ? 1 : 0);
+		while (next < firstCliff + static_cast<int>(cliffs.size())) {
+			const auto started = std::chrono::steady_clock::now();
+			StreetGround::Grid at{};
+			if (next < side * side) {
+				at = { coordinates->cellX + next % side - kNeighbourRadius, coordinates->cellY + next / side - kNeighbourRadius };
+			} else if (next < firstCliff) {
+				at = *floor;
+			} else {
+				at = cliffs[next - firstCliff];
+			}
+			std::ignore = StreetLOD::ReadCell(world, static_cast<std::int16_t>(at.x), static_cast<std::int16_t>(at.y));
+			++next;
+			// A cell in memory is only looked up.
+			if (std::chrono::steady_clock::now() - started > std::chrono::microseconds(500)) {
+				return false;
+			}
+		}
+		next = 0;
+		return true;
+	}
+
+
+	bool RemoteCell::Attach(RE::TESObjectCELL* a_cell, bool a_toMerge, bool a_show)
+	{
+		if (!cells.empty() || !Attachable(a_cell)) {
+			return false;
+		}
+		// Validate before creating a scene. A stale shell at the same
+		// coordinates has no ground or temporary references to attach.
+		if (a_cell->IsExteriorCell() && !(debugSkip & 8)) {
+			auto* world = a_cell->GetRuntimeData().worldSpace;
+			const auto* grid = a_cell->GetCoordinates();
+			if (!world || !grid || world->persistentCell == a_cell ||
+			    StreetLOD::ReadCell(world, static_cast<std::int16_t>(grid->cellX), static_cast<std::int16_t>(grid->cellY)) != a_cell) {
+				return false;
+			}
+		}
+		scene = LightScene::Create();
+		if (a_show) {
+			LightScene::Show(scene.get());
+		}
+		generation = ++lastGeneration;
+		adoptedLights = 0;
+		persistentQueued.clear();
+		persistentLoadTried.clear();
+		persistentCandidates = {};
+		persistentCheck = 0.0f;
+		roundNext = 0;
+		roundPersistent.clear();
+		groundFound = false;
+		attachedAt = timeSkip.LoadingNow();
+		streetStreaming = {};
+		interiorStreaming = {};
+		handedOver.clear();
+		// A cell still loaded from the player's visit (they just came through the door) has nothing
+		// left to build; the long wait is for cells whose 3D is being loaded now.
+		bool preloaded = Cell3D(a_cell) != nullptr;
+		// Attaching a cell, and fetching an exterior's neighbours, emptied the world scene of its
+		// lights (25 -> 0 in a lit room: seen from inside, every candle and fire went dark for
+		// good, since nothing makes them again while the cell stays loaded), through the change of
+		// its room graph that AttachGraphHook now prevents. Whatever still goes is put back.
+		const auto worldLights = LightScene::WorldLights();
+		AttachOne(a_cell);
+		if (cells.empty()) {
+			LightScene::Retire(std::move(scene));
+			DropKeptGrid();
+			return false;
+		}
+		// Outdoors the doorway looks out over more than the one cell its door is in: an exterior
+		// cell's land and objects only reach to its border, so the neighbours are attached too.
+		if (!a_cell->IsInteriorCell() && !(debugSkip & 8)) {
+			auto* world = a_cell->GetRuntimeData().worldSpace;
+			auto* coordinates = a_cell->GetCoordinates();
+			if (world && coordinates) {
+				for (int dy = -kNeighbourRadius; dy <= kNeighbourRadius; ++dy) {
+					for (int dx = -kNeighbourRadius; dx <= kNeighbourRadius; ++dx) {
+						if (!dx && !dy) {
+							continue;
+						}
+						// Loaded from disk if needed (a game loaded indoors); the 3D then loads like
+						// the door's own cell's, and the portal waits for all of them.
+						auto* neighbour = StreetLOD::ReadCell(world, static_cast<std::int16_t>(coordinates->cellX + dx), static_cast<std::int16_t>(coordinates->cellY + dy));
+						if (neighbour && Attachable(neighbour)) {
+							preloaded &= Cell3D(neighbour) != nullptr;
+							AttachOne(neighbour);
+						}
+					}
+				}
+				const auto attachFloor = [&](StreetGround::Grid floor) {
+					auto* owner = StreetLOD::ReadCell(world, static_cast<std::int16_t>(floor.x), static_cast<std::int16_t>(floor.y));
+					if (owner && Attachable(owner) && std::ranges::find(cells, owner) == cells.end()) {
+						preloaded &= Cell3D(owner) != nullptr;
+						AttachOne(owner);
+						logger::info("portal: street floor owner {:08X} ({},{}) attached={}",
+							owner->GetFormID(), floor.x, floor.y, std::ranges::find(cells, owner) != cells.end());
+					}
+				};
+				for (const auto cliff : WindowCliffs(world, coordinates->cellX, coordinates->cellY)) {
+					attachFloor(cliff);
+				}
+				if (const auto floor = ExtraFloor(world, coordinates->cellX, coordinates->cellY)) {
+					attachFloor(*floor);
+					const StreetGround::Grid center{ coordinates->cellX, coordinates->cellY };
+					if (const auto corner = StreetGround::PatrolCorner(world->GetFormID(),
+							center, kNeighbourRadius)) {
+						// On a cold Live exit, preserve Skyrim's first read of
+						// large references that span the native grid boundary.
+						{
+							attachFloor(*corner);
+						}
+					}
+				}
+			}
+		}
+		// The rest of the grid walked in from (see keepGridOnEntry). Behind an interior, or a street of
+		// another worldspace, they are nobody's.
+		if (!a_cell->IsInteriorCell()) {
+			for (auto* cell : keptGrid) {
+				if (!Attachable(cell) || cell->GetRuntimeData().worldSpace != a_cell->GetRuntimeData().worldSpace) {
+					continue;
+				}
+				if (!outerRoot) {
+					outerRoot.reset(RE::NiNode::Create(0));
+				}
+				RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+				if (!cell3D || !outerRoot || cell3D->parent != keptRoot.get()) continue;
+				keptRoot->DetachChild(cell3D.get());
+				outerRoot->AttachChild(cell3D.get(), true);
+				outer.push_back(cell);
+				held.push_back(cell);
+			}
+			std::erase_if(keptGrid, [&](RE::TESObjectCELL* a_kept) { return std::ranges::find(outer, a_kept) != outer.end(); });
+			if (outer.empty()) LightScene::Dispose(handedLights);
+			outerLights = std::move(handedLights);
+			handedLights.clear();
+		}
+		DropKeptGrid();
+		prewarmCells.clear();
+		prewarmLand = nullptr;
+		worldMapClouds.reset();
+		handedWorldMapClouds.reset();
+		// Only the visible grid belongs to this view. Skyrim will load the
+		// outer ring and world map when the player travels normally.
+		prewarmModel = false;
+		// All the cells' persistent references in one pass over the worldspace's persistent cell
+		// (thousands of references in a city): done per cell, it was most of an attach.
+		if (!(debugSkip & 1)) {
+			int               newlyQueued = 0;
+			const auto        street = WithOuter();
+			FindPersistent(street);
+			const auto persistent = PersistentIn(newlyQueued);
+			if (newlyQueued) {
+				logger::info("portal: 3D of {} persistent reference(s) queued for loading", newlyQueued);
+			}
+			for (auto* cell : street) {
+				// Their lights (a lantern on a house) come with them.
+				if (AdoptPersistent(cell, persistent) && !(debugSkip & 4)) {
+					adoptedLights += LightScene::Adopt(scene.get(), Cell3D(cell), lateLights);
+				}
+			}
+		}
+		if (auto* worldScene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) {
+			const auto kept = LightScene::WorldLights();
+			// A light of the attached cells left the world scene because it was adopted into the
+			// portal's (a cell the player left a moment ago can still have its lights there); put
+			// back, it would be registered in both.
+			const auto ofRemote = [&](const RE::NiPointer<RE::BSLight>& a_light) {
+				for (const RE::NiAVObject* node = a_light->light.get(); node; node = node->parent) {
+					if (std::ranges::any_of(cells, [&](RE::TESObjectCELL* a_cell) { return Cell3D(a_cell) == node; })) {
+						return true;
+					}
+				}
+				return false;
+			};
+			int restored = 0;
+			for (const auto& light : worldLights) {
+				if (std::ranges::find(kept, light) == kept.end() && !ofRemote(light)) {
+					worldScene->AddLight(light.get());
+					++restored;
+				}
+			}
+			if (restored) {
+				logger::info("portal: {} world light(s) put back after the attach", restored);
+			}
+		}
+		// An interior is merged and must be there in the frame of arrival (the camera is standing in
+		// it). An exterior goes through the portal pass, which has drawn stale render passes of
+		// cells attached in the very frame the player left them: it waits a moment. Not so a street
+		// merged into the interior just walked into: until it was, the room was lit without the
+		// street's houses around it (Warmaiden's with the daylight of the lights outside its door
+		// on the floor), and changed half a second after walking in.
+		quietRequired = !preloaded ? kQuietSecondsRequired : a_cell->IsInteriorCell() || a_toMerge ? kQuietSecondsPreloaded : kQuietSecondsLeftCell;
+		steppedFrames = 0;
+		quietSeconds = 0.0f;
+		// Per remote space: carried over, a queue the previous cell left stuck at the same count
+		// made the next one count as loaded before it had loaded anything.
+		lastQueued = 0;
+		stuckSeconds = 0.0f;
+		ready = false;
+		readySeconds = 0.0f;
+		itemsChecked = false;
+		// Every street starts with a full controller census. An ordinary
+		// shop visit can stream in a patrol just as a time skip can.
+		wakeProbe = a_cell->IsExteriorCell() ? 1u : 0u;
+		groundCheck = 0.0f;
+		logger::info("portal: attached {} (+{} neighbouring cells, {} lights)", Probe::DescribeCell(a_cell), cells.size() - 1, adoptedLights);
+		return true;
+	}
+
+	void UpdateMoved(RE::NiAVObject* a_root)
+	{
+		// A node with a collision object leaves its world transform to that object's update
+		// (ID 70539 + 0x8B); without one, it works it out itself. The blend objects are taken off
+		// their nodes for the update and put back.
+		std::vector<std::pair<RE::NiAVObject*, RE::NiPointer<RE::NiCollisionObject>>> blends;
+		if (!moveBodies) {
+			RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+				if (a_object->collisionObject && netimmerse_cast<RE::bhkBlendCollisionObject*>(a_object->collisionObject.get())) {
+					blends.emplace_back(a_object, std::move(a_object->collisionObject));
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+		RE::NiUpdateData update;
+		a_root->Update(update);
+		for (auto& [object, collision] : blends) {
+			object->collisionObject = std::move(collision);
+		}
+	}
+
+	// Moving a whole cell (merging it, or putting it back) changes every object's world transform
+	// in one step, and static objects are never updated again: their "previous" transform, which
+	// the shaders turn into motion vectors, stays where the cell came from, tens of thousands of
+	// units away. The upscaler then has no history for the room (grainy), and frame generation
+	// draws warped, layered copies of it. The previous transform is set to the current one.
+	void SettleMotion(RE::NiAVObject* a_root)
+	{
+		int stale = 0;
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+			stale += a_object->previousWorld.translate.GetDistance(a_object->world.translate) > 10.0f ? 1 : 0;
+			a_object->previousWorld = a_object->world;
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		logger::info("portal: {} object(s) had a previous transform from before the move", stale);
+	}
+
+	void ShowFadedIn(RE::NiAVObject* a_root)
+	{
+		if (auto* fade = a_root->AsFadeNode()) {
+			fade->GetRuntimeData().currentFade = 1.0f;
+			return;
+		}
+		if (auto* node = a_root->AsNode()) {
+			for (auto& child : node->GetChildren()) {
+				if (child) {
+					ShowFadedIn(child.get());
+				}
+			}
+		}
+	}
+
+	bool RemoteCell::Healthy() const
+	{
+		if (merged) {
+			return !cells.empty();
+		}
+		auto* root = scene.get();
+		return root && !cells.empty() && std::ranges::all_of(cells, [&](RE::TESObjectCELL* a_cell) {
+			auto* cell3D = Cell3D(a_cell);
+			return a_cell->cellState.get() == CellState::kAttached && cell3D && cell3D->parent == root;
+		});
+	}
+
+	bool RemoteCell::FullyLoaded() const
+	{
+		return !cells.empty() && ready && (slowLoadMs <= 0 || timeSkip.LoadingNow() - attachedAt >= std::chrono::milliseconds(slowLoadMs));
+	}
+
+	bool RemoteCell::SceneTimedOut(bool a_background)
+	{
+		if (cells.empty() || ready) {
+			return false;
+		}
+		const auto elapsed = timeSkip.LoadingNow() - attachedAt;
+		const auto* room = cells.front();
+		const auto* loaded = room->GetRuntimeData().loadedData;
+		if (room->IsExteriorCell()) {
+			// The manager checks the deadline before Update. Sample the street
+			// now so the last batch completing this frame still gets to settle.
+			const bool settling = lastQueued == 0 && quietSeconds > 0.f && landPending.empty();
+			if (!streetStreaming.TimedOut(elapsed, cells, settling)) return false;
+		} else if (!interiorStreaming.TimedOut(elapsed, loaded, lastQueued, stuckSeconds, quietSeconds, a_background)) {
+			return false;
+		}
+		logger::warn("portal: scene {:08X} timed out, queued {} critical {} quiet {:.2f} stalled {:.2f}",
+			room->GetFormID(), lastQueued, loaded ? static_cast<int>(loaded->criticalQueuedRefCount) : -1, quietSeconds, stuckSeconds);
+		return true;
+	}
+
+	void RemoteCell::ClearPassage(const RE::NiPoint3& a_center, const RE::NiPoint3& a_inward, float a_halfWidth, float a_halfHeight)
+	{
+		// Looked for twice a second for as long as the passage is held: what loads later is taken
+		// out too. Looked for every frame until something was found and never again after, a gate
+		// with nothing in its passage walked every reference of the street each frame, and one
+		// whose buildings came in after the first was left with them in the way.
+		const auto now = std::chrono::steady_clock::now();
+		if (cells.empty() || now - passageLooked < std::chrono::milliseconds(500)) {
+			return;
+		}
+		passageLooked = now;
+		passageWorld = cells.front()->GetbhkWorld();
+		if (!passageWorld) {
+			return;
+		}
+		const auto clearedBefore = passageCleared.size();
+		// The passage: from well in front of the doorway (the player's side) to a little past it,
+		// as wide and high as the doorway with some room.
+		constexpr float kFront = 200.0f, kBehind = 30.0f, kMargin = 60.0f;
+		const RE::NiPoint3 side{ a_inward.y, -a_inward.x, 0.0f };
+		const auto         touches = [&](const RE::NiBound& a_bound) {
+			const auto  offset = a_bound.center - a_center;
+			const float depth = offset.x * a_inward.x + offset.y * a_inward.y;
+			const float across = std::abs(offset.x * side.x + offset.y * side.y);
+			const float up = std::abs(offset.z);
+			const float r = a_bound.radius;
+			return depth + r > -kFront && depth - r < kBehind && across - r < a_halfWidth + kMargin && up - r < a_halfHeight + kMargin;
+		};
+		const auto clear = [&](RE::NiAVObject* a_root) {
+			RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+				auto* collision = a_object->collisionObject ? a_object->collisionObject->AsBhkNiCollisionObject() : nullptr;
+				auto* body = collision ? collision->body.get() : nullptr;
+				// Only what stands on the player's side. A piece reaching into the passage from the far
+				// side is what the far side's people stand on: Whiterun's road and gate wall, taken out
+				// for their bounds touching the passage, let the guards behind the gate fall through.
+				const auto  offset = a_object->worldBound.center - a_center;
+				const float depth = offset.x * a_inward.x + offset.y * a_inward.y;
+				if (body && body->GetWorld1() && depth < 0.0f && touches(a_object->worldBound)) {
+					passageCleared.emplace_back(body);
+					body->RemoveFromCurrentWorld();
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		};
+		for (auto* cell : cells) {
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* object = a_ref ? a_ref->Get3D() : nullptr;
+				// Not the people (they stand on it), nor doors (Doors::Open), nor the land.
+				if (object && !a_ref->As<RE::Actor>() && !(a_ref->GetBaseObject() && a_ref->GetBaseObject()->Is(RE::FormType::Door)) && touches(object->worldBound)) {
+					clear(object);
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		for (auto& top : borrowedPersistent) {
+			if (top && touches(top->worldBound)) {
+				clear(top.get());
+			}
+		}
+		if (passageCleared.size() != clearedBefore) {
+			logger::info("portal: {} body(ies) of {} kept out of the gate's passage", passageCleared.size(), Probe::DescribeCell(cells.front()));
+		}
+	}
+
+	void RemoteCell::RestorePassage()
+	{
+		for (auto& body : passageCleared) {
+			if (passageWorld && !body->GetWorld1()) {
+				body->MoveToWorld(passageWorld);
+			}
+		}
+		passageCleared.clear();
+		passageWorld = nullptr;
+		passageLooked = {};
+	}
+
+	void RemoteCell::SetParked(bool a_parked)
+	{
+		if (!a_parked) {
+			for (auto& object : parked) {
+				object->SetAppCulled(false);
+			}
+			parked.clear();
+			return;
+		}
+		if (!merged || !parked.empty()) {
+			return;
+		}
+		for (auto* cell : cells) {
+			// Only what isn't hidden already, so that showing it again undoes nothing of the engine's.
+			if (auto* cell3D = Cell3D(cell); cell3D && !cell3D->GetAppCulled()) {
+				cell3D->SetAppCulled(true);
+				parked.emplace_back(cell3D);
+			}
+		}
+	}
+
+	void RemoteCell::HangAlwaysRender(RE::TESObjectCELL* a_cell)
+	{
+		auto* loaded = a_cell->GetRuntimeData().loadedData;
+		auto* graph = loaded ? loaded->portalGraph.get() : nullptr;
+		auto* cell3D = Cell3D(a_cell) ? Cell3D(a_cell)->AsNode() : nullptr;
+		if (!graph || !cell3D) {
+			return;
+		}
+		auto holder = std::ranges::find_if(alwaysRenderHolders, [&](const auto& a_holder) { return a_holder->parent == cell3D; });
+		int  hung = 0;
+		// Also those still waiting to be taken in: the graph takes in 3D finished after the attach
+		// only while it is the scene's (Mistveil Keep's steps, loaded a moment late).
+		std::vector<RE::NiAVObject*> objects;
+		for (const auto* list : { &graph->alwaysRenderChildren, &graph->pendingAlwaysRenderAdds }) {
+			for (const auto& object : *list) {
+				objects.push_back(object.get());
+			}
+		}
+		for (const auto& removed : graph->pendingAlwaysRenderRemoves) {
+			std::erase(objects, removed.get());
+		}
+		for (auto* object : objects) {
+			if (!object || object->parent) {
+				continue;
+			}
+			if (holder == alwaysRenderHolders.end()) {
+				RE::NiPointer<RE::NiNode> node(RE::NiNode::Create());
+				node->name = "SeamlessAlwaysRender";
+				// At the end: the main view's cull goes by the cell node's slots and leaves some
+				// out (ID 36643), a free slot among them.
+				cell3D->AttachChild(node.get(), false);
+				alwaysRenderHolders.push_back(node);
+				holder = std::prev(alwaysRenderHolders.end());
+			}
+			(*holder)->AttachChild(object, true);
+			++hung;
+		}
+		if (hung) {
+			RE::NiUpdateData update;
+			(*holder)->Update(update);
+			logger::info("portal: {} always-drawn object(s) of {} hung into its 3D", hung, Probe::DescribeCell(a_cell));
+		}
+	}
+
+	void RemoteCell::UnhangAlwaysRender()
+	{
+		// Back as the engine keeps them, unparented, where they stand in their cell.
+		for (auto& holder : alwaysRenderHolders) {
+			std::vector<RE::NiPointer<RE::NiAVObject>> children;
+			for (auto& child : holder->GetChildren()) {
+				if (child) {
+					children.push_back(child);
+				}
+			}
+			for (auto& child : children) {
+				holder->DetachChild(child.get());
+				RE::NiUpdateData update;
+				child->Update(update);
+			}
+			if (holder->parent) {
+				holder->parent->DetachChild(holder.get());
+			}
+		}
+		alwaysRenderHolders.clear();
+	}
+
+	namespace
+	{
+		RE::hkpRigidBody* RigidOf(RE::bhkNiCollisionObject* a_collision)
+		{
+			auto* body = a_collision->body ? a_collision->body->AsBhkRigidBody() : nullptr;
+			return body ? body->GetRigidBody() : nullptr;
+		}
+
+		bool Asleep(const RE::hkpRigidBody* a_rigid)
+		{
+			return a_rigid->simulationIsland && !a_rigid->simulationIsland->activeMark;
+		}
+	}
+
+	void RemoteCell::Unmerge()
+	{
+		auto* root = scene.get();
+		auto* here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+		// While the space still stands where its doorway shows it.
+		ItemTravel::SpaceLetGo(*this);
+		UnmergeCollision();
+		if (std::exchange(merged, false)) {
+			for (auto& holder : sharedHolders) {
+				holder->SetAppCulled(false);
+			}
+			sharedHolders.clear();
+			// Back under the portal root, unmoved, so the normal release below applies.
+			for (auto* cell : cells) {
+				RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+				if (cell3D && cell3D->parent && cell3D->parent != root && cell != here) {
+					cell3D->parent->DetachChild(cell3D.get());
+					cell3D->local = RE::NiTransform();
+					root->AttachChild(cell3D.get(), true);
+					UpdateMoved(cell3D.get());
+					RecomputeBounds(cell3D.get());
+					SettleMotion(cell3D.get());
+				}
+			}
+		}
+		// Only once the cells are back in place. Driven by their bodies again before the move back,
+		// the update above read each loose item's body where the merge had put it, thousands of units
+		// below the room's floor, and the engine took it for fallen out of the world (ID 19826 ->
+		// ID 19799): an item dropped in the room was deleted, its form ID cleared, on walking out
+		// and back in.
+		// A held item's body is not held: whatever moved it meanwhile (woken while its shelf's
+		// collision wasn't in the world yet, so it fell), handed back as it is the engine reads the
+		// item's place from it, takes it for fallen out and sets it down on one marker of its cell. A
+		// balcony's tables at the College were found in a pile in the yard after walking out of the
+		// Hall of Countenance, once, not reproduced. Such a body is put back where its item is, and
+		// back to sleep if it was asleep when taken.
+		static REL::Relocation<void (*)(RE::hkpEntity*)> deactivate{ REL::RelocationID(60097, 60850) };
+		const float                                      scale = RE::bhkWorld::GetWorldScale();
+		std::vector<RE::TESObjectREFR*>                  moved;
+		std::vector<RE::hkpRigidBody*>                   woken;
+		for (auto& [object, stilled, flags, asleep] : stilledClutter) {
+			*reinterpret_cast<std::uint32_t*>(&stilled->flags) = flags;
+			// Recorded only where its body drove it before: one adopted that was visual only already
+			// (ItemTravel) had nothing changed.
+			if (flags & std::to_underlying(RE::bhkNiCollisionObject::Flag::kActive)) {
+				Pristine::FlagsBack(stilled.get());
+			}
+			auto* collision = object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(object->collisionObject.get()) : nullptr;
+			if (collision != stilled.get()) {
+				continue;
+			}
+			auto* rigid = RigidOf(collision);
+			if (!rigid) {
+				continue;
+			}
+			RE::hkVector4 at;
+			collision->body->AsBhkRigidBody()->GetPosition(at);
+			const RE::NiPoint3 bodyAt{ at.quad.m128_f32[0] / scale, at.quad.m128_f32[1] / scale, at.quad.m128_f32[2] / scale };
+			// Further than a body's offset from its node (bhkRigidBodyT) can be.
+			if (bodyAt.GetDistance(object->world.translate) > 100.0f) {
+				auto* ref = RE::TESObjectREFR::FindReferenceFor3D(object.get());
+				if (ref && std::ranges::find(moved, ref) == moved.end()) {
+					moved.push_back(ref);
+				}
+			}
+			if (asleep && !Asleep(rigid)) {
+				woken.push_back(rigid);
+			}
+		}
+		for (auto* ref : moved) {
+			ref->Update3DPosition(true);
+		}
+		if (auto* physics = !woken.empty() && Cell() ? Cell()->GetbhkWorld() : nullptr) {
+			RE::BSWriteLockGuard lock(physics->worldLock);
+			for (auto* rigid : woken) {
+				deactivate(rigid);
+			}
+		}
+		if (!moved.empty() || !woken.empty()) {
+			logger::info("portal: {} held item(s) whose body had moved put back where they are recorded, {} body/bodies woken meanwhile put back to sleep", moved.size(), woken.size());
+		}
+		stilledClutter.clear();
+		RestoreBounds();
+	}
+
+	void RemoteCell::Still(RE::NiAVObject* a_object, RE::bhkNiCollisionObject* a_collision)
+	{
+		auto* rigid = RigidOf(a_collision);
+		stilledClutter.push_back({ RE::NiPointer<RE::NiAVObject>(a_object), RE::NiPointer<RE::bhkNiCollisionObject>(a_collision), a_collision->flags.underlying(), rigid && Asleep(rigid) });
+		Pristine::FlagsChanged(a_collision, a_collision->flags.underlying());
+		a_collision->flags.reset(RE::bhkNiCollisionObject::Flag::kActive, RE::bhkNiCollisionObject::Flag::kSyncOnUpdate);
+	}
+
+	void RemoteCell::Adopt(RE::NiAVObject* a_object, std::uint32_t a_flags)
+	{
+		stilledClutter.push_back({ RE::NiPointer<RE::NiAVObject>(a_object),
+			RE::NiPointer<RE::bhkNiCollisionObject>(netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get())), a_flags, false });
+	}
+
+	std::optional<std::uint32_t> RemoteCell::Disown(RE::NiAVObject* a_object)
+	{
+		const auto found = std::ranges::find(stilledClutter, a_object, [](const Stilled& a_stilled) { return a_stilled.object.get(); });
+		if (found == stilledClutter.end()) {
+			return std::nullopt;
+		}
+		const auto flags = found->flags;
+		stilledClutter.erase(found);
+		return flags;
+	}
+
+	void RemoteCell::Release(bool a_handOver)
+	{
+		if (cells.empty()) {
+			return;
+		}
+		// Skyrim must perform the destination attach, even after a view of
+		// the same cell. Never transfer a scene or its simulation to the player.
+		a_handOver = false;
+		// Hidden, the cell would stay so once the engine has it again (the player walking in).
+		SetParked(false);
+		// Handed over attached, the engine doesn't build a cell's land either.
+		if (a_handOver) {
+			for (const auto& pending : landPending) {
+				BuildLand(pending.cell);
+			}
+		}
+		landPending.clear();
+		// Before the cells go: handed over, they are the player's own again.
+		RestorePassage();
+		UnhangAlwaysRender();
+		auto* tes = RE::TES::GetSingleton();
+		auto* engineRoot = tes ? tes->objRoot : nullptr;
+		// A merged street (merged into the interior being left) is put back under the portal root,
+		// unmoved, below and then handed over like any other.
+		const bool handOver = a_handOver && handOverStreet && engineRoot && !cells.front()->IsInteriorCell();
+		// An interior the player is walking into goes to the engine attached too (see keepInteriorOnExit).
+		const bool enteringRoom = a_handOver && keepInterior && engineRoot && cells.size() == 1 && cells.front()->IsInteriorCell();
+		// The step job may be running right now; it must be done with this world first.
+		StepWorld(nullptr);
+		auto* root = scene.get();
+		auto* here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+		Unmerge();
+		// A graph rebuilt by loading a save must not inherit the preview's
+		// culling state. Let the normal cell attach build it on this crossing.
+		auto* roomNode = enteringRoom ? Cell3D(cells.front()) : nullptr;
+		const bool handRoom = roomNode && roomNode->parent == root && cells.front() != here &&
+		                      cells.front()->cellState.get() == CellState::kAttached && cells.front()->GetbhkWorld() &&
+		                      !roomHistory.NeedsAttach(cells.front()->GetFormID()) && KeptRoot();
+		// Our lights are copies of the cells' light refs; entering a cell normally re-creates them
+		// in the world scene, so they must not stay registered here too.
+		// A street's lights go back into the world scene with it (GiveStreetLights), as they are.
+		if (handOver && moveLights) {
+			LightScene::Dispose(handedLights);
+			handedLights = LightScene::Take(scene.get(), [](const RE::BSLight*) { return true; });
+			handedLights.insert(handedLights.end(), outerLights.begin(), outerLights.end());
+			outerLights.clear();
+		}
+		LightScene::Dispose(outerLights);
+		lateLights.clear();
+		if (handRoom && moveLights) {
+			TakeRoomLights(scene.get(), Cell3D(cells.front()));
+		}
+		LightScene::Clear(scene.get());
+		// Persistent references' 3D goes back to how the engine left it (unparented); the grid
+		// attaches it again when the player comes back out. Only if it is still ours: if the
+		// engine has hung it into the world again meanwhile (the player came back out another
+		// way), taking it off its parent would leave a hole where the building is.
+		// Each stays listed until it hangs somewhere again (HangHandedPersistent). The list emptied
+		// here and at every attach, the ones still waiting for their cell (those of a worldspace's
+		// runtime cell, attached frames after the arrival) were forgotten when the room just left was
+		// attached behind its door 3 ms later: Dragonsreach's entrance, its bridge and the walls
+		// round it had 3D that hung nowhere, also after loading a save.
+		const auto handBack = [](RE::TESObjectREFR* a_ref) {
+			if (!a_ref->As<RE::Actor>() && !std::ranges::contains(handedPersistent, a_ref->GetFormID())) {
+				handedPersistent.push_back(a_ref->GetFormID());
+			}
+		};
+		for (auto& object : outerPersistentRefs) {
+			if (object->parent == outerPersistent.get()) {
+				outerPersistent->DetachChild(object.get());
+				if (auto* ref = RE::TESObjectREFR::FindReferenceFor3D(object.get()); ref && ref->Get3D() == object.get()) {
+					handBack(ref);
+				}
+			}
+		}
+		outerPersistentRefs.clear();
+		outerPersistent.reset();
+		for (auto& object : borrowedPersistent) {
+			if (object->parent == root) {
+				root->DetachChild(object.get());
+			}
+			// A reference's own 3D, not a node of the engine's that holds several: one we loaded
+			// (PersistentIn), which the engine's attach of its cell on walking out leaves where it is.
+			// Not only when handed over: let go first and then walked out the engine's way (the door
+			// walked into before the street was there, or shut and opened again quickly), Riften's
+			// canal walk and houses outside Beggar's Row were gone and the player fell into the canal.
+			if (auto* ref = RE::TESObjectREFR::FindReferenceFor3D(object.get()); ref && ref->Get3D() == object.get()) {
+				handBack(ref);
+			}
+		}
+		borrowedPersistent.clear();
+		handedOver.clear();
+		wakeEdges.clear();
+		if (handOver) {
+			handedWorldMapClouds = std::move(worldMapClouds);
+		}
+		worldMapClouds.reset();
+		for (auto* cell : cells | std::views::reverse) {
+			auto* cell3D = Cell3D(cell);
+			if (handRoom && cell3D == roomNode && cell3D->parent == root && cell->cellState.get() == CellState::kAttached && cell != here) {
+				// In no scene until the engine hangs it under its root (RoomAttachHook): hung there now,
+				// its shapes would wait in the world scene's list of new geometry, which the change of
+				// room graph on the way empties, and never be paired with the room's lights.
+				RE::NiPointer<RE::NiAVObject> keep(cell3D);
+				root->DetachChild(cell3D);
+				KeptRoot()->AttachChild(cell3D, true);
+				handedRoom = cell;
+			} else if (handOver && cell3D && cell3D->parent == root && cell->cellState.get() == CellState::kAttached) {
+				RE::NiPointer<RE::NiAVObject> keep(cell3D);
+				root->DetachChild(cell3D);
+				engineRoot->AttachChild(cell3D, true);
+				handedOver.push_back(cell);
+			} else if (cell3D && cell3D->parent == root && cell != here) {
+				// Off our root *before* the engine detach: detaching with cell3D still under our root
+				// crashed seconds later (S2f). If the engine has meanwhile re-parented the cell (the
+				// player walked in normally), it owns it now and we only forget it.
+				root->DetachChild(cell3D);
+				DetachCell(cell, true);
+			} else {
+				logger::info("portal: forgot {} (taken over by the engine)", Probe::DescribeCell(cell));
+			}
+		}
+		for (auto* cell : outer | std::views::reverse) {
+			RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+			std::erase(held, cell);
+			if (cell == here) {
+				continue;
+			}
+			// Otherwise the engine took it over meanwhile, as above.
+			if (!cell3D || cell3D->parent != outerRoot.get() || cell->cellState.get() != CellState::kAttached) {
+				continue;
+			}
+			outerRoot->DetachChild(cell3D.get());
+			if (handOver) {
+				engineRoot->AttachChild(cell3D.get(), true);
+				handedOver.push_back(cell);
+			} else {
+				DetachCell(cell, true);
+			}
+		}
+		outer.clear();
+		for (auto* cell : cells) {
+			std::erase(held, cell);
+		}
+		logger::info("portal: released {} (+{} neighbouring cells, {} handed over attached)", Probe::DescribeCell(cells.front()), cells.size() - 1, handedOver.size());
+		cells.clear();
+		roundNext = 0;
+		roundPersistent.clear();
+		persistentCandidates = {};
+		fadeForced = false;
+		adoptedLights = 0;
+		LightScene::Retire(std::move(scene));
+	}
+
+	// Loading a save takes the worldspace left down, its portal graph with it, and then moves the
+	// actors the save has elsewhere into their cells. A cell still loaded counts for that as one to
+	// hang the actor's 3D into (ID 13308), which needs the graph (ID 19165 via ID 19167): an elk
+	// that had wandered out of Helgen's street, merged into Helgen Keep, into a cell nobody attached
+	// kept its 3D, and loading the next save crashed on it every time. Cells left loaded like that
+	// are what a street shown behind a door leaves; unloaded here (ID 13721, as the engine unloads a
+	// cell), the load reads them anew.
+	void RemoteCell::ForgetExteriorHistory()
+	{
+		exteriorHistory.Clear();
+	}
+
+	void RemoteCell::UnloadDetachedExteriors()
+	{
+		// An initial load, a return from the main menu, and games without a
+		// street preview have no outgoing exterior scenes for us to release.
+		const auto worlds = exteriorHistory.Take();
+		if (worlds.empty()) return;
+		auto* tes = RE::TES::GetSingleton();
+		auto* data = RE::TESDataHandler::GetSingleton();
+		if (!tes || !data) return;
+		std::unordered_set<RE::TESWorldSpace*> previewed;
+		std::unordered_set<RE::TESObjectCELL*> protectedCells;
+		for (auto* world : data->GetFormArray<RE::TESWorldSpace>()) {
+			if (!world) continue;
+			// Two worldspaces can share a sky cell. Protect both owners.
+			if (world->skyCell) protectedCells.insert(world->skyCell);
+			if (world->persistentCell) protectedCells.insert(world->persistentCell);
+			if (worlds.contains(world->GetFormID())) previewed.insert(world);
+		}
+		if (previewed.empty()) return;
+
+		std::vector<RE::TESObjectCELL*> detached;
+		{
+			auto [forms, lock] = RE::TESForm::GetAllForms();
+			if (!forms) return;
+			RE::BSReadLockGuard guard(lock);
+			for (auto& [id, form] : *forms) {
+				auto* cell = form ? form->As<RE::TESObjectCELL>() : nullptr;
+				if (cell && cell->IsExteriorCell() && cell->cellState.get() == CellState::kUnattached &&
+				    !protectedCells.contains(cell) && previewed.contains(cell->GetRuntimeData().worldSpace)) {
+					detached.push_back(cell);
+				}
+			}
+		}
+		if (detached.empty()) return;
+		REL::Relocation<void (*)(RE::TES*, RE::TESObjectCELL*)> unloadCell{ REL::RelocationID(13623, 13721) };
+		// Both loading a save (SE 15706 -> 15720 -> 18655) and quitting directly
+		// (AE 36551 -> 13627 -> 13280 -> 15939 -> 15955 -> 19130) walk the
+		// grid again. An early unload can free a runtime cell, or leave the
+		// engine waiting for a second detach even for a static cell.
+		auto* grid = tes->gridCells;
+		if (grid && grid->length && !grid->cells) return;
+		const auto count = grid && grid->cells ? static_cast<std::size_t>(grid->length) * grid->length : 0;
+		const auto* size = RE::GetINISetting("uExterior Cell Buffer:General");
+		if (tes->exteriorBuffer && !size) return;
+		const auto slots = size ? size->data.u : 0;
+		const auto retained = CellCleanup::Prepare(detached,
+			{ count ? grid->cells : nullptr, count },
+			{ tes->exteriorBuffer, tes->exteriorBuffer ? slots : 0 });
+		if (retained) {
+			logger::info("portal: left {} detached exterior cell(s) in the grid for Skyrim to release", retained);
+		}
+		for (auto* cell : detached) {
+			StreetLOD::AttachWorld world(cell->GetRuntimeData().worldSpace);
+			unloadCell(tes, cell);
+		}
+		logger::info("portal: {} detached exterior cell(s) unloaded before the world is replaced", detached.size());
+	}
+
+	namespace
+	{
+		std::optional<StreetReload::Static> StreetIdentity(RE::TESObjectREFR* ref)
+		{
+			if (!StreetStatic(ref) || ref->GetBaseObject()->Is(RE::FormType::MovableStatic) ||
+			    !ActorScope::ValidPosition(ref->GetPosition())) return {};
+			auto* world = ref->GetWorldspace();
+			if (!world) return {};
+			return StreetReload::Static{ ref->GetFormID(), ref->GetBaseObject()->GetFormID(), world->GetFormID(), CellKeyAt(ref->GetPosition()) };
+		}
+
+		RE::TESWorldSpace* PlayerStreet()
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* cell = player ? player->GetParentCell() : nullptr;
+			return cell && cell->IsExteriorCell() ? cell->GetRuntimeData().worldSpace : nullptr;
+		}
+
+		void HangReference(RE::TESObjectCELL* cell, RE::TESObjectREFR* ref)
+		{
+			static REL::Relocation<void (*)(RE::TESObjectCELL*, RE::TESObjectREFR*, bool, bool)> attachRef3D{ REL::RelocationID(18683, 19165) };
+			attachRef3D(cell, ref, true, false);
+		}
+	}
+
+	void StreetReload::FinishLoad(bool success)
+	{
+		auto* world = success ? PlayerStreet() : nullptr;
+		reload.Loaded(world ? world->GetFormID() : 0);
+		if (reload.Active()) logger::info("portal: checking {} street statics after reload", reload.Size());
+	}
+
+	void StreetReload::Update()
+	{
+		if (!reload.Active()) return;
+		auto* world = PlayerStreet();
+		auto* tes = RE::TES::GetSingleton();
+		auto* grid = tes ? tes->gridCells : nullptr;
+		unsigned restored = 0;
+		reload.Update(world ? world->GetFormID() : 0, [&](const Static& item) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(item.ref);
+			if (StreetIdentity(ref) != item) return true;
+			auto* object = ref->Get3D();
+			if (!object || object->parent) return true;
+			auto* owner = ref->GetParentCell();
+			if (!owner || owner->cellState.get() != CellState::kAttached || !grid || !grid->cells || !tes->objRoot) return false;
+			auto* node = SceneOf(owner);
+			if (!node || node->parent != tes->objRoot || RemoteCell::Holds(owner)) return false;
+			// The owner can be the world's runtime cell at (0,0). Check
+			// the real street tile independently before calling Skyrim.
+			for (std::size_t i = 0; i < std::size_t(grid->length) * grid->length; ++i) {
+				auto* cell = grid->cells[i];
+				if (!cell || cell->GetRuntimeData().worldSpace != world || !cell->IsAttached()) continue;
+				auto* xy = cell->GetCoordinates();
+				if (!xy || CellKey(xy->cellX, xy->cellY) != item.tile) continue;
+				if (!SceneOf(cell) || RemoteCell::Holds(cell)) return false;
+				HangReference(owner, ref);
+				if (auto* current = ref->Get3D(); current && current->parent) ++restored;
+				return true;
+			}
+			return false;
+		});
+		if (restored) logger::info("portal: restored {} street statics after reload", restored);
+	}
+
+	void RemoteCell::HangHandedPersistent()
+	{
+		// Loaded by us while the player was indoors (a game loaded in a room after being outdoors in
+		// the same session), their 3D hung under the street. Handed over, it hung nowhere: the
+		// engine attaching their cell on the way out hangs only the 3D it loads itself, and Markarth's
+		// ground and rocks outside the Smelter Overseer's House were gone, only their collision left.
+		// ID 19165 is what the engine's cell attach (ID 18976, through ID 19187) puts each one in with.
+		int hung = 0;
+		std::erase_if(handedPersistent, [&](RE::FormID a_id) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id);
+			auto* object = ref ? ref->Get3D() : nullptr;
+			if (!object || object->parent) {
+				return true;
+			}
+			// Kept for when the engine has attached it (after its loading screen, some frames on).
+			// (ID 19165 crashed on a cell without 3D.)
+			auto* cell = ref->GetParentCell();
+			if (!cell || !Cell3D(cell) || cell->cellState.get() != CellState::kAttached) {
+				return false;
+			}
+			HangReference(cell, ref);
+			++hung;
+			return true;
+		});
+		if (hung) {
+			logger::info("portal: {} persistent reference(s) hung into their cells after walking out, {} waiting for their cell", hung, handedPersistent.size());
+		}
+	}
+
+	void RemoteCell::RecheckAfterWait()
+	{
+		if (!Cell()) return;
+		// The worker can run before the first update after settling.
+		// Withdraw the old room world until that update verifies its scene.
+		StepWorld(nullptr);
+		if (Cell()->IsInteriorCell()) return;
+		groundFound = false;
+		wakeProbe = 1;
+		groundCheck = 0.f;
+		roundNext = 0;
+		persistentCheck = 0.f;
+		// People may have moved into the street without changing its grid.
+		persistentCandidates.cells.clear();
+		roundPersistent.clear();
+	}
+
+	void RemoteCell::Update(float a_delta)
+	{
+		if (!Healthy()) {
+			StepWorld(nullptr);
+			return;
+		}
+		if (!lateLights.empty()) {
+			scene->AddLight(lateLights.back().get());
+			lateLights.pop_back();
+		}
+		if (!landPending.empty()) {
+			// Door cell first. An unavailable quad must not starve the other
+			// cells or cause a synchronous load attempt every frame.
+			const auto now = std::chrono::steady_clock::now();
+			auto next = std::ranges::find_if(landPending, [now](const PendingLand& a_entry) { return now >= a_entry.retry; });
+			if (next != landPending.end()) {
+				if (BuildLand(next->cell)) {
+					landPending.erase(next);
+				} else {
+					if (next->retry == std::chrono::steady_clock::time_point{}) {
+						logger::warn("portal: waiting for landscape meshes in {:08X}", next->cell->GetFormID());
+					}
+					next->retry = now + std::chrono::milliseconds(250);
+				}
+			}
+		}
+		// Readiness. refsFullyLoaded is useless here: the engine sets it (ID 19146, which also fires
+		// TESCellFullyLoadedEvent) only from its per-frame update of *current* cells (ID 18895). The
+		// load queues alone aren't enough either: right after the attach they are still 0 because
+		// nothing has been queued yet, and drawing then crashed on half-built geometry. So require
+		// them to stay empty for a while.
+		// The persistent references queued for their 3D (PersistentIn) are counted in their cells too.
+		bool quiet = std::ranges::all_of(cells, [](RE::TESObjectCELL* a_cell) {
+			auto* loaded = a_cell->GetRuntimeData().loadedData;
+			return loaded && loaded->queuedRefCount == 0 && loaded->criticalQueuedRefCount == 0;
+		});
+		// A reference can stay queued for good in a cell the player isn't in (seen with actors of
+		// a random encounter standing at Whiterun's gate: no 3D, ever); the doorway then never
+		// opened. Queues that haven't moved for a while count as done.
+		int queued = 0;
+		for (auto* cell : cells) {
+			if (auto* loaded = cell->GetRuntimeData().loadedData) {
+				queued += static_cast<int>(loaded->queuedRefCount) + static_cast<int>(loaded->criticalQueuedRefCount);
+			} else {
+				queued = -1;
+				break;
+			}
+		}
+		stuckSeconds = queued > 0 && queued == lastQueued ? stuckSeconds + a_delta : 0.0f;
+		lastQueued = queued;
+		// A stalled incidental reference can time out. Critical scene geometry
+		// cannot. A preloaded room's zero quiet period still requires quiet.
+		if (stuckSeconds > 5.0f) {
+			quiet = std::ranges::all_of(cells, [](RE::TESObjectCELL* a_cell) {
+				auto* loaded = a_cell->GetRuntimeData().loadedData;
+				return loaded && loaded->criticalQueuedRefCount == 0;
+			});
+		}
+		quietSeconds = quiet ? quietSeconds + a_delta : 0.0f;
+		// Ready once, ready until released. References loading later (someone walking into the
+		// street) are drawn once the engine has attached their finished 3D; counting them as "not
+		// loaded" again blanked the whole doorway until the queues had been quiet for a while.
+		if (!ready && !timeSkip.Suspended() && quiet && landPending.empty() && quietSeconds >= quietRequired) {
+			if (!(debugSkip & 1) && !cells.empty() && cells.front()->IsExteriorCell()) {
+				// The model queue can finish after AttachOne. Waiting for the
+				// next round-robin scan can leave the first view without a street.
+				const auto street = WithOuter();
+				// Check again once when the grid first settles. During the short
+				// grace period, reuse the candidates instead of rescanning the world.
+				if (quietSeconds - a_delta <= quietRequired || street != persistentCandidates.cells) {
+					FindPersistent(street);
+				}
+				int newlyQueued = 0;
+				roundPersistent = PersistentIn(newlyQueued);
+				// A persistent model may be charged to a different cell than
+				// the visible grid. Bound this wait in case a mesh is missing.
+				const bool waiting = quietSeconds < quietRequired + 0.65f &&
+				    std::ranges::any_of(persistentQueued, [](RE::FormID id) {
+					    auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+					    return StreetStatic(ref) && !ref->Get3D();
+				    });
+				if (newlyQueued) {
+					quietSeconds = 0.f;
+				} else if (!waiting) {
+					int attached = 0;
+					for (auto* cell : street) attached += AdoptPersistent(cell, roundPersistent);
+					roundNext = 0;
+					persistentCheck = 0.25f;
+					ready = true;
+					logger::info("portal: street ready, {} late branch(es), {} model(s) queued since attach", attached, persistentQueued.size());
+				}
+			} else {
+				ready = true;
+			}
+			if (ready) logger::info("portal: remote cell ready");
+			if (ready && cells.front()->IsInteriorCell() && !(debugSkip & 256) &&
+			    !timeSkip.Suspended() && !SpectatingFight(cells.front())) {
+				for (auto* actor : ActorsIn(cells.front())) {
+					if (!ActorScope::Belongs(actor, cells.front()) || actor->IsDead() ||
+					    !actor->IsAIEnabled() || actor->IsInRagdollState() || actor->GetCurrentScene()) continue;
+					auto* process = actor->GetActorRuntimeData().currentProcess;
+					if (!process || !process->InHighProcess()) actor->MoveToHigh();
+				}
+			}
+		}
+		if (ready && (readySeconds += a_delta) > 2.0f && !std::exchange(itemsChecked, true)) {
+			CheckLooseItems();
+		}
+		int late = 0;
+		// Every quarter of a second each cell is looked over (Check, below): one cell per frame,
+		// a round at a time. All nine of a street in one frame took ~2 ms, four times a second,
+		// felt as judder. While the space is still loading every cell is looked over every frame.
+		const bool loading = quietSeconds < 3.0f;
+		fadeForced = loading;
+		// Nobody sees it: lights animated and a world stepped for no one were most of what a kept
+		// room cost each frame. Still loading, it carries on, or it would be found half-built when
+		// woken. Lights created meanwhile are taken in once it is woken.
+		if (paused && !loading) {
+			StepWorld(nullptr);
+			return;
+		}
+		if (roundNext == 0 && (persistentCheck -= a_delta) <= 0.0f) {
+			persistentCheck = 0.25f;
+			roundNext = cells.size() + outer.size();
+			int newlyQueued = 0;
+			if (!(debugSkip & 1)) {
+				// The candidates found again only when the street's cells changed: looked for at every
+				// round in the worldspace's whole persistent cell (Tamriel's: ~0.8 ms, four times a
+				// second).
+				if (const auto street = WithOuter(); street != persistentCandidates.cells) {
+					FindPersistent(street);
+				}
+				roundPersistent = PersistentIn(newlyQueued);
+			} else {
+				roundPersistent.clear();
+			}
+		}
+		RE::TESObjectCELL* checked = nullptr;
+		if (roundNext > 0) {
+			const auto street = WithOuter();
+			checked = street[street.size() - roundNext--];
+			AdoptPersistent(checked, roundPersistent);
+		}
+		for (auto* cell : cells) {
+			// The engine fades references in only in the cells the player is in; in a remote cell
+			// freshly loaded 3D would stay invisible (after loading a game indoors, most of the
+			// village outside the door was missing).
+			if (cell == checked || loading) {
+				if (cell->IsInteriorCell() && cell != RE::PlayerCharacter::GetSingleton()->GetParentCell()) {
+					HangAlwaysRender(cell);
+				}
+				if (auto* cell3D = Cell3D(cell)) {
+					ShowFadedIn(cell3D);
+				}
+				if (!cell->IsInteriorCell()) {
+					StillLooseObjects(cell);
+					ShowLand(cell);
+				}
+			}
+			AnimateReferences(cell);
+			// A merged street's lights were adopted before the merge. In the world scene the engine
+			// registers one of them anew every frame; taking each into ours, the world scene's queued
+			// removal of the one before crashed (ID 106335 -> 106342).
+			if (!(debugSkip & 4) && !(merged && !cell->IsInteriorCell())) {
+				late += LightScene::Adopt(scene.get(), Cell3D(cell), lateLights);
+			}
+			// A street merged into an interior hangs in the world scene: the light update there queued
+			// a new light in the world's light scene every frame, which was adopted here, and the
+			// world scene's queued removal of the one before crashed (ID 106335 -> 106342).
+			if ((debugSkip & 16) || (merged && !cell->IsInteriorCell())) {
+				continue;
+			}
+			// The engine only animates the lights of references in current cells; a light that
+			// flickers or pulses (most of a Lux interior) starts with a negative fade as "not
+			// updated yet" and stays dark until its reference's light update runs.
+			cell->ForEachReference([](RE::TESObjectREFR* a_ref) {
+				auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+				if (base && base->Is(RE::FormType::Light) && a_ref->Get3D()) {
+					a_ref->UpdateRefLight();
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		if (late) {
+			adoptedLights += late;
+			logger::info("portal: adopted {} late light(s), {} in total", late, adoptedLights);
+		}
+		// The Havok step itself happens in the engine's step job (see StepHook) or at the end of
+		// the frame; this only says which world to step. An exterior cell's world is the whole
+		// worldspace's, which the engine leaves alone while the player is indoors (see stepExterior).
+		auto* primary = cells.front();
+		// A street's world's broadphase follows it from the moment it is attached, not from its
+		// first step: never stepped indoors (no ground found yet), it lay outside at Winterhold
+		// (x 110000), and walked out to, the engine's first steps broke its hanging signs and cart
+		// wheels off their constraints. Not the player's own world (through a city gate), which the
+		// engine centres on the player.
+		auto* here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+		if (!primary->IsInteriorCell() && primary->GetbhkWorld() && primary->GetCoordinates() && here && primary->GetbhkWorld() != here->GetbhkWorld()) {
+			Recenter(primary->GetbhkWorld(), primary);
+		}
+		// The street seen from indoors is only simulated once there is ground under its NPCs and
+		// loose items: stepped from the moment it was attached, they fell through it (people
+		// vanishing, weapons and food missing from the street). Looked for twice a second until found.
+		// The first successful probe also runs the one-time actor promotion.
+		// Wait through the settling frame so PromoteStreetActor can run.
+		if (!primary->IsInteriorCell() && !groundFound && ready && !timeSkip.Suspended() && (groundCheck -= a_delta) <= 0.0f) {
+			groundCheck = 0.5f;
+			groundFound = GroundUnderStreet();
+			if (groundFound) {
+				// Non-persistent actors were visited before all neighboring
+				// pieces of ground had loaded. Retry their own positions once.
+				if (stepExterior && !(debugSkip & 256)) {
+					for (auto* cell : cells) {
+						for (auto* actor : ActorsIn(cell)) {
+							if (ActorScope::Belongs(actor, cell)) PromoteStreetActor(actor, cell, primary);
+						}
+					}
+				}
+				logger::info("portal: ground under the street; physics active={}", StreetPhysics::Active(*primary->GetbhkWorld()));
+			}
+		}
+		// Not in the frames around the merge, which are long already.
+		if (ready && readySeconds > 1.0f && (prewarmModel || prewarmLand || !prewarmCells.empty())) {
+			Prewarm();
+		}
+		// Diagnostics (16384): a space kept out of sight isn't simulated.
+		// While the player watches through glass, the hall has no active
+		// crossing. A second physics step can push the fighters off their
+		// marks before Skyrim takes over the scene on re-entry.
+		const bool simulate = stepEnabled && !SpectatingFight(primary) && (Shown() || !(debugSkip & 16384));
+		// A room with critical geometry still streaming has no reliable floor.
+		if (!ready || timeSkip.Suspended()) {
+			StepWorld(nullptr);
+			return;
+		}
+		StepWorld(simulate && (primary->IsInteriorCell() || (stepExterior && groundFound)) ? primary->GetbhkWorld() : nullptr);
+	}
+
+	void RemoteCell::Prewarm()
+	{
+		auto* world = cells.front()->GetRuntimeData().worldSpace;
+		// The change into an exterior loads the world map's clouds (ID 53142 + 0x272: Demand into a
+		// global emptied indoors), ~25 ms from disk on the first walk out. Held here, the engine's
+		// demand finds the model in the database. The path as ID 20495 picks it.
+		if (std::exchange(prewarmModel, false)) {
+			const char* path = R"(Meshes\Sky\SkyrimWorldMapCloudBank.nif)";
+			if (auto* parent = world->parentWorld; parent && world->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseMapData) && !parent->model.empty()) {
+				path = parent->model.c_str();
+			} else if (!world->model.empty()) {
+				path = world->model.c_str();
+			}
+			RE::BSModelDB::Demand(path, worldMapClouds, {});
+			return;
+		}
+		// The engine's grid set up around the arrival cell (ID 13317 -> 13430 -> 13427 per cell)
+		// reads each cell not yet in memory from the plugin files, attaches it, and loads and
+		// builds every cell's land: ~110 ms on the first walk out of a shop after loading a game
+		// (the outer ring lies beyond the street already drawn in the doorway).
+		// Done here beforehand, the cell in one frame and its land in the next: 1-13 ms
+		// each, depending on the disk. A cell beyond the street's is attached and detached again,
+		// as one the player walked past: the engine keeps it loaded (kUnattached) and only
+		// attaches it again. Kept attached and handed over, drawn merged into the interior they
+		// cost ~7 ms a frame (Belethor's); only read from the files, never attached, the AI update
+		// crashed on them (ID 36031, also after loading a game).
+		if (auto* cell = std::exchange(prewarmLand, nullptr)) {
+			// As 13427 does: GetLand makes the cell's land (from the parent worldspace's, or an
+			// empty one where there is none), and LoadVertices leaves a land already built as it is.
+			if (auto* land = cell->GetLand(); HasLandRecord(land)) {
+				land->LoadVertices(true, true);
+			}
+			return;
+		}
+		const auto [x, y] = prewarmCells.back();
+		prewarmCells.pop_back();
+		auto* cell = StreetLOD::ReadCell(world, x, y);
+		if (!cell) {
+			return;  // beyond the worldspace's edge
+		}
+		const auto state = cell->cellState.get();
+		if (state == CellState::kUnloaded || state == CellState::kDataLoaded) {
+			REL::Relocation<bool (*)(RE::TESObjectCELL*)>               loadTempData{ REL::RelocationID(18637, 19111) };
+			REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)> finishAttach{ REL::RelocationID(18594, 19063) };
+			loadTempData(cell);
+			attachingRemote = true;
+			prewarming = true;
+			AttachToScene(cell, scene.get());
+			finishAttach(cell, true);
+			attachingRemote = false;
+			// Off our root before the engine's detach, as in Release.
+			if (auto* node = Cell3D(cell)) scene->DetachChild(node);
+			DetachCell(cell, true);
+			prewarming = false;
+		}
+		prewarmLand = cell;
+	}
+
+	void RemoteCell::Show()
+	{
+		// Lights adopted while the scene wasn't registered wait in its add queue; registered, the
+		// engine takes them in on its next light update. (Their light-geometry pairs stay empty,
+		// unlike a space attached shown; merged rooms are lit by distance in the CS patch, and
+		// looked the same.)
+		LightScene::Show(scene.get());
+	}
+
+	void RemoteCell::StepWorld(RE::bhkWorld* a_world)
+	{
+		// Only on a change: the lock is held by the step job for as long as it steps, and the main
+		// thread waiting on it every frame would wait for the physics.
+		if (a_world == stepping || cells.empty()) {
+			return;
+		}
+		std::scoped_lock lock(stepLock);
+		std::erase_if(stepWorlds, [&](const auto& a_entry) { return a_entry.first == cells.front(); });
+		if (a_world) {
+			stepWorlds.emplace_back(cells.front(), a_world);
+		}
+		stepping = a_world;
+	}
+
+	namespace
+	{
+		using Step_t = void (*)(RE::bhkWorld*, std::uint32_t);
+
+		void Step(RE::bhkWorld* a_world, std::uint32_t a_arg)
+		{
+			// bhkWorld vfunc 0x32 = per-frame step (the only reader of the world's active flag).
+			const auto* vtable = *reinterpret_cast<const std::uintptr_t* const*>(a_world);
+			reinterpret_cast<Step_t>(vtable[0x32])(a_world, a_arg);
+		}
+
+		// A worldspace's Havok world only holds what lies within its broadphase, +/-73728 units around a
+		// centre the engine moves along with the player (ID 19196, each frame, for the world it steps).
+		// Indoors nothing moved it for the street: at the College of Winterhold (114000, 111000) all of
+		// it lay outside, every body overlapping every other and nobody standing on anything; the
+		// people walking in the yard seen from the Hall of the Elements fell through it. Moved only
+		// once the street is far enough from the centre, as the engine does.
+		void Recenter(RE::bhkWorld* a_world, const RE::TESObjectCELL* a_cell)
+		{
+			using Recenter_t = bool (*)(RE::bhkWorld*, const RE::hkVector4&);
+			static REL::Relocation<Recenter_t> recenter{ REL::RelocationID(76759, 78632) };
+			const auto* coordinates = const_cast<RE::TESObjectCELL*>(a_cell)->GetCoordinates();
+			const float scale = RE::bhkWorld::GetWorldScale();
+			recenter(a_world, RE::hkVector4((coordinates->cellX + 0.5f) * 4096.0f * scale, (coordinates->cellY + 0.5f) * 4096.0f * scale, 0.0f, 0.0f));
+		}
+
+		// Under stepLock: each remote world once, one after the other (Havok isn't built for two
+		// worlds stepping at once), never the one the engine just stepped (a_stepped).
+		// A street's world (a whole worldspace's) is stepped at the end of the frame whatever the
+		// mode, a room's where the mode says: a_inJob tells which of the two places this is. Left
+		// to the mode, the street was stepped only with Precision loaded (the mode it sets), and
+		// without it the people seen out there from indoors hung in a falling pose.
+		bool StreetWalkersSupported(RE::bhkWorld* a_world);
+
+		int StepAll(RE::bhkWorld* a_stepped, bool a_inJob)
+		{
+			// This gate covers both worker and end-of-frame stepping. The
+			// engine's own world has already run separately.
+			if (timeSkip.Suspended()) return 0;
+			if (FrameHooks::loadingSave.load()) return 0;
+			std::vector<RE::bhkWorld*> done;
+			for (const auto& [cell, world] : RemoteCell::stepWorlds) {
+				if ((cell->IsInteriorCell() && RemoteCell::stepInJob) != a_inJob) {
+					continue;
+				}
+				if (world && world != a_stepped && std::ranges::find(done, world) == done.end()) {
+					if (!cell->IsInteriorCell()) {
+						if (!cell->IsAttached() || cell->GetbhkWorld() != world || !const_cast<RE::TESObjectCELL*>(cell)->GetCoordinates()) continue;
+						Recenter(world, cell);
+						// A new arrival or an actor crossing a cell boundary can
+						// be absent from the original street census.
+						if (!StreetWalkersSupported(world)) continue;
+					}
+					Step(world, 0);
+					done.push_back(world);
+				}
+			}
+			if (!done.empty()) {
+				++RemoteCell::steppedFrames;
+			}
+			return static_cast<int>(done.size());
+		}
+	}
+
+	// The engine steps only the current space's world, in a job (ID 18870 / 18897: *ID 400440,
+	// vfunc 0x32). Stepping the remote cell's world from the player update instead ran it
+	// alongside that job; Havok isn't built for two worlds stepping at once, and as soon as
+	// clutter in a freshly loaded cell was actually simulated (settling buckets and tankards),
+	// memory got corrupted and the portal pass drew render passes that had been freed. Stepping
+	// it right after the engine's world, in the same job, keeps the steps serialized.
+	struct StepHook
+	{
+		static void Thunk(RE::bhkWorld* a_world, std::uint32_t a_arg)
+		{
+			Step(a_world, a_arg);
+			std::scoped_lock lock(RemoteCell::stepLock);
+			StepAll(a_world, true);
+		}
+	};
+
+	// With Precision loaded: its hook in the world step loop (ID 77851 + 0x407) takes a lock that
+	// its own main-thread update also holds; a second world stepped inside the engine's step job
+	// ran into that and the game froze. At the end of the frame (Main::Update after the jobs are
+	// done) nothing else is in the physics or in Precision, and the remote world is stepped there.
+	nlohmann::json RemoteCell::RenderPasses(bool a_drop)
+	{
+		static const auto [begin, end] = [] {
+			const auto& module = REL::Module::get();
+			return std::pair{ module.base(), module.base() + module.segment(REL::Segment::rdata).offset() + module.segment(REL::Segment::rdata).size() };
+		}();
+		int shapes = 0, lists = 0, passes = 0, stale = 0, foreign = 0, dropped = 0;
+		int         ownFade = 0, otherFade = 0;
+		std::string sample;
+		const auto check = [&](RE::BSShaderProperty::RenderPassArray& a_list, RE::BSGeometry* a_shape) {
+			if (!a_list.head) {
+				return;
+			}
+			++lists;
+			bool bad = false;
+			int  guard = 0;
+			for (auto* pass = a_list.head; pass && guard < 64; pass = pass->next, ++guard) {
+				++passes;
+				const auto vtable = pass->shader ? *reinterpret_cast<const std::uintptr_t*>(pass->shader) : 0;
+				if (vtable < begin || vtable >= end) {
+					++stale;
+					bad = true;
+					break;
+				}
+				if (pass->geometry != a_shape) {
+					++foreign;
+					bad = true;
+					break;
+				}
+			}
+			if (bad && a_drop) {
+				a_list.head = nullptr;
+				++dropped;
+			}
+		};
+		const auto visit = [&](RE::NiAVObject* a_root) {
+			RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_shape) {
+				++shapes;
+				if (auto* shader = a_shape->GetGeometryRuntimeData().shaderProperty.get()) {
+					RE::BSFadeNode* owner = nullptr;
+					for (auto* up = a_shape->parent; up && !owner; up = up->parent) {
+						owner = up->AsFadeNode();
+					}
+					if (shader->fadeNode != owner) {
+						++otherFade;
+						if (sample.empty()) {
+							sample = std::format("'{}' fadeNode {:X} owner {:X} '{}'", a_shape->name.c_str(), reinterpret_cast<std::uintptr_t>(shader->fadeNode),
+								reinterpret_cast<std::uintptr_t>(owner), owner ? owner->name.c_str() : "");
+						}
+					} else {
+						++ownFade;
+					}
+					check(shader->renderPassList, a_shape);
+					check(shader->debugRenderPassList, a_shape);
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		};
+		nlohmann::json tree = nlohmann::json::array();
+		for (auto* cell : cells) {
+			if (auto* cell3D = Cell3D(cell)) {
+				visit(cell3D);
+				std::string line = std::format("{:08X} flags {:X} parent '{}'{}:", cell->GetFormID(), cell3D->GetFlags().underlying(), cell3D->parent ? cell3D->parent->name.c_str() : "",
+					LightScene::IsOurs(cell3D->parent) ? " (portal scene)" : "");
+				if (auto* node = cell3D->AsNode()) {
+					for (auto& child : node->GetChildren()) {
+						auto* childNode = child ? child->AsNode() : nullptr;
+						int below = 0;
+						if (child) {
+							RE::BSVisit::TraverseScenegraphGeometries(child.get(), [&](RE::BSGeometry*) {
+								++below;
+								return RE::BSVisit::BSVisitControl::kContinue;
+							});
+						}
+						line += child ? std::format(" [{} {:X} n={} shapes={}]", child->name.c_str(), child->GetFlags().underlying(), childNode ? childNode->GetChildren().size() : 0, below) : " [null]";
+					}
+				}
+				tree.push_back(line);
+			}
+		}
+		for (auto& top : borrowedPersistent) {
+			visit(top.get());
+		}
+		return { { "shapes", shapes }, { "lists", lists }, { "passes", passes }, { "stale", stale }, { "foreign", foreign }, { "dropped", dropped }, { "cells", tree },
+			{ "ownFade", ownFade }, { "otherFade", otherFade }, { "sample", sample } };
+	}
+
+	void RemoteCell::StillLooseObjects(RE::TESObjectCELL* a_cell)
+	{
+		int stilled = 0, replaced = 0;
+		a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			auto* object = a_ref ? a_ref->Get3D() : nullptr;
+			if (!object || a_ref->As<RE::Actor>()) {
+				return RE::BSContainer::ForEachResult::kContinue;  // skeletons keep their ragdoll and controller ties
+			}
+			bool newlyStilled = false;
+			RE::BSVisit::TraverseScenegraphObjects(object, [&](RE::NiAVObject* a_object) {
+				auto* collision = a_object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get()) : nullptr;
+				if (collision && collision->flags.any(RE::bhkNiCollisionObject::Flag::kActive)) {
+					Still(a_object, collision);
+					newlyStilled = true;
+					++stilled;
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+			// Where the item is recorded, 3D and body both (a warp moves the body too): already
+			// moved by its body before it was stilled, and, handed back to the engine on walking out,
+			// the body would carry it off again from wherever it was left.
+			// Merged (into an interior), the 3D stands at the mapped place, never at the recorded one.
+			if (newlyStilled || (!merged && object->world.translate.GetDistance(a_ref->GetPosition()) > 50.0f)) {
+				a_ref->Update3DPosition(true);
+				++replaced;
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		if (stilled || replaced) {
+			logger::info("portal: {} collision object(s) in {:08X} made visual only, {} reference(s) placed where they are recorded", stilled, a_cell->GetFormID(), replaced);
+		}
+	}
+
+	void RemoteCell::CheckLooseItems()
+	{
+		int total = 0, with3D = 0, fallen = 0, loaded = 0, stillMissing = 0, skippedQueued = 0;
+		int details = 0;
+		for (auto* cell : cells) {
+			auto* data = cell->GetRuntimeData().loadedData;
+			// Something still queued for this cell may be these very items, which the engine is about
+			// to load: loading them a second time here could leave two 3D behind.
+			const bool queued = !data || data->queuedRefCount != 0 || data->criticalQueuedRefCount != 0;
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+				if (!base || !base->IsInventoryObject() || a_ref->IsDisabled() || a_ref->IsDeleted()) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				++total;
+				auto*      object = a_ref->Get3D();
+				const auto pos = a_ref->GetPosition();
+				if (object) {
+					++with3D;
+					if (object->world.translate.GetDistance(pos) > 200.0f) {
+						++fallen;
+						if (details++ < 10) {
+							logger::info("portal:   item {:08X} '{}': 3D at ({:.0f},{:.0f},{:.0f}), the item at ({:.0f},{:.0f},{:.0f})", a_ref->GetFormID(), base->GetName(),
+								object->world.translate.x, object->world.translate.y, object->world.translate.z, pos.x, pos.y, pos.z);
+						}
+					}
+				} else if (queued) {
+					++skippedQueued;
+				} else {
+					a_ref->Load3D(false);
+					a_ref->Get3D() ? ++loaded : ++stillMissing;
+					if (details++ < 10) {
+						logger::info("portal:   item {:08X} '{}' at ({:.0f},{:.0f},{:.0f}) had no 3D: {}", a_ref->GetFormID(), base->GetName(), pos.x, pos.y, pos.z,
+							a_ref->Get3D() ? "loaded now" : "still none");
+					}
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		logger::info("portal: loose items in {}: {} total, {} with 3D ({} of them far from the item), {} loaded now, {} still without 3D, {} left to the engine's queue",
+			Probe::DescribeCell(Cell()), total, with3D, fallen, loaded, stillMissing, skippedQueued);
+
+	}
+
+	namespace
+	{
+		// Whether the Havok world has something to stand on below a_pos (within 200 units).
+		bool GroundBelow(RE::bhkWorld* a_world, const RE::NiPoint3& a_pos)
+		{
+			const float     scale = RE::bhkWorld::GetWorldScale();
+			RE::bhkPickData pick;
+			pick.rayInput.from = RE::hkVector4(a_pos.x * scale, a_pos.y * scale, (a_pos.z + 50.0f) * scale, 0.0f);
+			pick.rayInput.to = RE::hkVector4(a_pos.x * scale, a_pos.y * scale, (a_pos.z - 200.0f) * scale, 0.0f);
+			pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kCharController);
+			RE::BSReadLockGuard lock(a_world->worldLock);
+			return a_world->PickObject(pick) && pick.rayOutput.HasHit();
+		}
+
+		// Only called after the frame jobs, never from the engine's step job.
+		// The Havok owner determines which controllers will actually advance.
+		bool StreetWalkersSupported(RE::bhkWorld* a_world)
+		{
+			auto* lists = RE::ProcessLists::GetSingleton();
+			if (!lists) return false;
+			for (const auto& handle : lists->highActorHandles) {
+				auto actor = handle.get();
+				if (!ActorScope::Eligible(actor.get()) || actor->IsDead()) continue;
+				auto* controller = actor->GetCharController();
+				if (!controller || controller->GetHavokWorld() != a_world) continue;
+				auto* state = actor->AsActorState();
+				const auto pose = state->GetSitSleepState();
+				if (pose == RE::SIT_SLEEP_STATE::kIsSitting || pose == RE::SIT_SLEEP_STATE::kIsSleeping || state->IsSwimming()) continue;
+				RE::hkVector4 point{};
+				controller->GetPosition(point, true);
+				const auto feet = Havok::ToGame(point);
+				if (!ActorScope::ValidPosition(feet) || !StreetGround::Footing(5, [&](float x, float y) {
+					    return GroundBelow(a_world, { feet.x + x, feet.y + y, feet.z });
+				    })) {
+					static RE::FormID lastUnsupported{};
+					if (lastUnsupported != actor->GetFormID()) {
+						lastUnsupported = actor->GetFormID();
+						logger::info("windows: holding street simulation for footing {:08X} at ({:.1f},{:.1f},{:.1f})",
+							lastUnsupported, feet.x, feet.y, feet.z);
+					}
+					return false;
+				}
+			}
+			return true;
+		}
+	}
+
+	bool StreetGround::SupportsMarker(RE::TESObjectCELL* cell, const RE::NiPoint3& marker)
+	{
+		if (!cell || !cell->IsExteriorCell() || !cell->IsAttached() || !ActorScope::ValidPosition(marker)) return false;
+		auto* world = cell->GetbhkWorld();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		if (!world || !here || here->GetbhkWorld() == world) return false;
+		return GroundBelow(world, marker);
+	}
+
+	bool RemoteCell::GroundUnderStreet()
+	{
+		auto* world = Cell()->GetbhkWorld();
+		if (!world) {
+			return false;
+		}
+		// The renderer can encounter a dozen pieces of loose clutter before
+		// the first walking actor. Give people the whole ray budget and keep
+		// a separate fallback for cells without anyone in them.
+		constexpr int limit = 12;
+		StreetGround::Sample people, objects, passive;
+		// A schedule change or a native load can put a new arrival
+		// outside the first dozen. Limit only the loose item fallback.
+		std::vector<std::pair<RE::FormID, RE::NiPoint3>> positions;
+		positions.reserve(limit);
+		std::array<RE::NiPoint3, limit> fallback{};
+		int stored = 0;
+		for (auto* cell : cells) {
+			if (!cell || !cell->IsAttached() || cell->GetbhkWorld() != world) {
+				continue;
+			}
+			const auto* grid = cell->GetCoordinates();
+			const auto probe = [&](RE::Actor* actor) {
+				if (!actor || !actor->Get3D() || actor->IsDead() ||
+					!ActorScope::Resident(actor, cell) || !grid ||
+					CellKeyAt(actor->GetPosition()) != CellKey(grid->cellX, grid->cellY) ||
+					std::ranges::any_of(positions, [&](const auto& entry) { return entry.first == actor->GetFormID(); })) {
+					return;
+				}
+				positions.emplace_back(actor->GetFormID(), actor->GetPosition());
+			};
+			// Townspeople can be filed under the world's persistent cell.
+			// The round spans several frames, so recheck membership above.
+			if (auto it = roundPersistent.find(cell); it != roundPersistent.end()) {
+				for (auto id : it->second) {
+					probe(RE::TESForm::LookupByID<RE::Actor>(id));
+				}
+			}
+			cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+				if (auto* actor = ref ? ref->As<RE::Actor>() : nullptr) {
+					probe(actor);
+				} else if (ref && (wakeProbe || positions.empty()) && stored < limit && ref->Get3D() &&
+						   !ref->IsDisabled() && !ref->IsDeleted() && ActorScope::ValidPosition(ref->GetPosition())) {
+					if (auto* base = ref->GetBaseObject(); base && base->IsInventoryObject()) {
+						fallback[stored++] = ref->GetPosition();
+					}
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		// ForEachReference holds the cell lock. Take the physics lock only after it returns.
+		const bool trace = wakeProbe && (wakeProbe == 1 || wakeProbe == 5 || wakeProbe % 20 == 0);
+		for (const auto& [id, position] : positions) {
+			auto feet = position;
+			if (wakeProbe) {
+				auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (!actor || !actor->Get3D() || actor->IsDead() || !ActorScope::Eligible(actor)) continue;
+				auto* state = actor->AsActorState();
+				const auto pose = state->GetSitSleepState();
+				auto* controller = actor->GetCharController();
+				auto* owner = controller ? controller->GetHavokWorld() : nullptr;
+				using StreetGround::Body;
+				const auto body = StreetGround::Classify(controller != nullptr, owner == world,
+					pose == RE::SIT_SLEEP_STATE::kIsSitting || pose == RE::SIT_SLEEP_STATE::kIsSleeping, state->IsSwimming());
+				if (body != Body::Walking) {
+					const auto supported = GroundBelow(world, position);
+					++passive.count;
+					passive.hits += supported;
+					if (trace && !supported) {
+						const auto reason = body == Body::NoController ? "no controller" :
+							body == Body::OtherWorld ? (owner ? "different physics world" : "detached controller") :
+							body == Body::Seated ? "seated or sleeping" : "swimming";
+						logger::info("portal: wake probe {} passive {:08X} at ({:.1f},{:.1f},{:.1f}): {}",
+							wakeProbe, id, position.x, position.y, position.z, reason);
+					}
+					continue;
+				}
+				// AI can update the reference before moving the physics body.
+				// Probe the actual feet in this world's game coordinates.
+				RE::hkVector4 point{};
+				controller->GetPosition(point, true);
+				feet = Havok::ToGame(point);
+				if (trace && feet.GetDistance(position) > 64.f) {
+					logger::info("portal: wake probe {} controller {:08X} feet ({:.1f},{:.1f},{:.1f}) reference ({:.1f},{:.1f},{:.1f})",
+						wakeProbe, id, feet.x, feet.y, feet.z, position.x, position.y, position.z);
+				}
+			}
+			const auto supported = ActorScope::ValidPosition(feet) && StreetGround::Footing(wakeProbe, [&](float x, float y) {
+				return GroundBelow(world, { feet.x + x, feet.y + y, feet.z });
+			});
+			if (!supported && people.hits == people.count && trace) {
+				logger::info("portal: wake probe {} missing ground under {:08X} at ({:.1f},{:.1f},{:.1f})",
+					wakeProbe, id, feet.x, feet.y, feet.z);
+			}
+			++people.count;
+			people.hits += supported;
+		}
+		if (!people.count) {
+			for (int i = 0; i < stored; ++i) {
+				objects.hits += GroundBelow(world, fallback[i]);
+			}
+			objects.count = stored;
+			if (passive.Ready()) objects = passive;
+		}
+		const bool ground = StreetGround::Supported(people, objects, true);
+		if (wakeProbe) {
+			if (ground || trace) {
+				logger::info("portal: street wake probe {} walking {}/{} other {}/{} ready={}",
+					wakeProbe, people.hits, people.count, passive.hits, passive.count, ground);
+			}
+			wakeProbe = ground ? 0 : std::min(wakeProbe, 1000000u) + 1;
+		}
+		if (ground || readySeconds < 0.5f) {
+			logger::info("portal: street ground NPC {}/{} fallback {}/{} ready={}", people.hits, people.count, objects.hits, objects.count, ground);
+		}
+		return ground;
+	}
+
+	void RemoteCell::StepAtEndOfFrame()
+	{
+		std::scoped_lock  lock(stepLock);
+		const auto        started = std::chrono::steady_clock::now();
+		// Through a city gate both worldspaces' cells are in one world, the player's: the engine
+		// has stepped it this frame.
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		auto* active = here && here->IsAttached() ? here->GetbhkWorld() : nullptr;
+		if (!active) return;
+		const int worlds = StepAll(active, false);
+		const float      ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+		if (ms > 4.0f) {
+			logger::info("portal: stepping {} remote world(s) took {:.1f} ms", worlds, ms);
+		}
+	}
+
+	void RemoteCell::InstallStepHook(bool a_enabled)
+	{
+		stepEnabled = a_enabled;
+		if (!stepEnabled || !stepInJob) {
+			return;
+		}
+		// Check both jobs before patching either. If another mod changed a call, leave both
+		// alone and step rooms at the end of the frame, as we do with Precision.
+		constexpr std::array jobs{ REL::RelocationID(18440, 18870), REL::RelocationID(18466, 18897) };
+		constexpr std::uint8_t expected[]{ 0xFF, 0x90, 0x90, 0x01, 0x00, 0x00 };  // call qword ptr [rax+0x190]
+		std::array<std::uintptr_t, jobs.size()> sites{};
+		for (std::size_t i = 0; i < jobs.size(); ++i) {
+			sites[i] = jobs[i].address() + 0x18;
+			if (std::memcmp(reinterpret_cast<const void*>(sites[i]), expected, sizeof(expected)) != 0) {
+				stepInJob = false;
+				logger::warn("portal: unexpected Havok step call in ID {} at +0x18, leaving both calls untouched and switching to remote Havok stepping mode 2 (end of frame)", jobs[i].id());
+			}
+		}
+		if (!stepInJob) {
+			return;
+		}
+		for (const auto site : sites) {
+			SKSE::GetTrampoline().write_call<5>(site, StepHook::Thunk);
+			REL::safe_write(site + 5, std::uint8_t{ 0x90 });
+		}
+	}
+
+	void RemoteCell::Remap(const Placement& a_placement, RE::NiNode* a_parent)
+	{
+		SEAMLESS_ASSERT(merged);
+		// Hung into an interior, the cells hang in the room of the door they were merged through
+		// (Merge's a_parent), which another door may not be in: seen through another door, they move
+		// into that one's.
+		SEAMLESS_ASSERT(!hungIndoors || a_placement.sourceDoor == placed.sourceDoor || a_parent);
+		placed = a_placement;
+		const auto& a_toSource = a_placement.toSource;
+		RestoreBounds();
+		for (auto* cell : movedCells) {
+			if (auto* cell3D = Cell3D(cell); cell3D && cell3D->parent) {
+				if (hungIndoors && a_parent && cell3D->parent != a_parent) {
+					RE::NiPointer<RE::NiAVObject> keep(cell3D);
+					cell3D->parent->DetachChild(cell3D);
+					a_parent->AttachChild(cell3D, true);
+				}
+				movedBounds.Capture(cell3D);
+				movedBounds.UnfixBeforeMove(cell3D);
+				cell3D->local = a_toSource;
+				UpdateMoved(cell3D);
+				SettleMotion(cell3D);
+			}
+		}
+		MoveBounds(a_toSource);
+	}
+
+	// The smallest sphere around both (NiBound::Merge).
+	void MergeBound(RE::NiBound& a_into, const RE::NiBound& a_other)
+	{
+		if (a_other.radius <= 0.0f) {
+			return;
+		}
+		if (a_into.radius <= 0.0f) {
+			a_into = a_other;
+			return;
+		}
+		const auto  offset = a_other.center - a_into.center;
+		const float distance = offset.Length();
+		if (distance + a_other.radius <= a_into.radius) {
+			return;
+		}
+		if (distance + a_into.radius <= a_other.radius) {
+			a_into = a_other;
+			return;
+		}
+		const float radius = (distance + a_into.radius + a_other.radius) * 0.5f;
+		a_into.center += offset * ((radius - a_into.radius) / distance);
+		a_into.radius = radius;
+	}
+
+	// By hand: NiNode's own UpdateWorldBound does nothing (the scene update merges the children's
+	// bounds as it goes, and leaves fixed ones alone).
+	void RecomputeBounds(RE::NiAVObject* a_root)
+	{
+		if (!a_root) {
+			return;
+		}
+		if (auto* geometry = a_root->AsGeometry()) {
+			// A skinned shape is drawn where its bones are, and its model bound is empty: worked out
+			// from its own node, a person's body and clothes got a bound of radius 0 beside them,
+			// and the first frame in a room walked into was drawn without them (Belethor a head
+			// over his counter) until the next animation update made it again. The union of each
+			// bone's bound where the bone is. A shape whose bones aren't set yet (the person still
+			// loading) is taken as any other.
+			auto*      skin = geometry->GetGeometryRuntimeData().skinInstance.get();
+			auto*      data = skin ? skin->skinData.get() : nullptr;
+			const bool boned = data && data->GetBoneCount() > 0 && skin->bones && std::all_of(skin->bones, skin->bones + data->GetBoneCount(), [](const RE::NiAVObject* a_bone) { return a_bone != nullptr; });
+			if (boned) {
+				RE::NiBound bound{};
+				bool        first = true;
+				for (std::uint32_t i = 0; i < data->GetBoneCount(); ++i) {
+					const auto&  bone = skin->bones[i]->world;
+					const auto&  local = data->GetBoneDataBound(i);
+					RE::NiBound  placed{ bone * local.center, local.radius * bone.scale };
+					if (std::exchange(first, false)) {
+						bound = placed;
+					} else {
+						MergeBound(bound, placed);
+					}
+				}
+				a_root->worldBound = bound;
+				return;
+			}
+			const auto& model = geometry->GetModelData().modelBound;
+			a_root->worldBound.center = a_root->world * model.center;
+			a_root->worldBound.radius = model.radius * a_root->world.scale;
+			return;
+		}
+		auto* node = a_root->AsNode();
+		if (!node) {
+			return;
+		}
+		RE::NiBound bound{};
+		bound.center = a_root->world.translate;
+		bound.radius = 0.0f;
+		// A switch node (a coin bag, a mushroom: picked or not) updates only the child shown, and the
+		// other keeps the world transform it never got, at the origin; the switch node's bound still
+		// takes it in. Moved to a door, every such bound, and every room above one, spanned the map
+		// from there to the origin, and the engine's walk of the scene for each light it adds (on
+		// crossing, ~150 of them in Understone Keep) could skip none of it.
+		auto* switchNode = netimmerse_cast<RE::NiSwitchNode*>(a_root);
+		auto  index = 0;
+		for (auto& child : node->GetChildren()) {
+			if (child && switchNode && index != switchNode->index) {
+				RE::NiUpdateData update;
+				child->Update(update);
+			}
+			++index;
+			if (child) {
+				RecomputeBounds(child.get());
+				MergeBound(bound, child->worldBound);
+			}
+		}
+		a_root->worldBound = bound;
+	}
+
+	void MovedBounds::Capture(RE::NiAVObject* a_root)
+	{
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+			auto* node = a_object->AsMultiBoundNode();
+			auto* bound = node ? node->GetRuntimeData().multiBound.get() : nullptr;
+			auto* shape = bound ? bound->data.get() : nullptr;
+			const auto type = shape ? shape->GetType() : 0;
+			if (type == 1 || type == 2) {  // 1 axis-aligned box, 2 oriented box
+				auto* box = static_cast<RE::BSMultiBoundAABB*>(shape);
+				Saved saved{ RE::NiPointer<RE::BSMultiBoundShape>(shape), box->center, box->size, {} };
+				if (type == 2) {
+					saved.rotation = static_cast<RE::BSMultiBoundOBB*>(shape)->rotation;
+				}
+				moved.push_back(std::move(saved));
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+	}
+
+	void MovedBounds::UnfixBeforeMove(RE::NiAVObject* a_root)
+	{
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+			if (a_object->GetFlags().any(RE::NiAVObject::Flag::kFixedBound)) {
+				a_object->GetFlags().reset(RE::NiAVObject::Flag::kFixedBound);
+				fixed.emplace_back(a_object);
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+	}
+
+	void MovedBounds::Move(RE::NiAVObject* a_root, const RE::NiTransform& a_move)
+	{
+		RecomputeBounds(a_root);
+		// The scene update puts a cell's box around its contents itself. Captured after an update
+		// and moved again, cells' boxes were saved already in the interior's coordinates and put
+		// back like that: the street's ground in front of the Bannered Mare was culled from some
+		// angles. Boxes it leaves where they were (an interior's rooms) are moved by hand.
+		const auto& r = a_move.rotate;
+		for (std::size_t i = unmoved; i < moved.size(); ++i) {
+			const auto& saved = moved[i];
+			auto*       box = static_cast<RE::BSMultiBoundAABB*>(saved.shape.get());
+			if (box->center.GetDistance(saved.center) > 0.5f) {
+				continue;
+			}
+			box->center = a_move * saved.center;
+			// Scaled too: a street merged into an interior is drawn larger (PlacementOf).
+			const auto sz = saved.size * a_move.scale;
+			if (saved.shape->GetType() == 2) {
+				static_cast<RE::BSMultiBoundOBB*>(saved.shape.get())->rotation = r * saved.rotation;
+				box->size = sz;
+			} else {
+				// An axis-aligned box can't turn: the one around the turned box.
+				for (int k = 0; k < 3; ++k) {
+					box->size[k] = std::abs(r.entry[k][0]) * sz.x + std::abs(r.entry[k][1]) * sz.y + std::abs(r.entry[k][2]) * sz.z;
+				}
+			}
+		}
+		unmoved = moved.size();
+	}
+
+	void MovedBounds::Unfix(RE::NiAVObject* a_root)
+	{
+		bool any = false;
+		RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+			if (a_object->GetFlags().any(RE::NiAVObject::Flag::kFixedBound)) {
+				a_object->GetFlags().reset(RE::NiAVObject::Flag::kFixedBound);
+				fixed.emplace_back(a_object);
+				any = true;
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		if (any) {
+			RecomputeBounds(a_root);
+		}
+	}
+
+	void MovedBounds::Restore()
+	{
+		for (auto& object : fixed) {
+			object->GetFlags().set(RE::NiAVObject::Flag::kFixedBound);
+		}
+		fixed.clear();
+		for (auto& saved : moved) {
+			auto* box = static_cast<RE::BSMultiBoundAABB*>(saved.shape.get());
+			box->center = saved.center;
+			box->size = saved.size;
+			if (saved.shape->GetType() == 2) {
+				static_cast<RE::BSMultiBoundOBB*>(saved.shape.get())->rotation = saved.rotation;
+			}
+		}
+		moved.clear();
+		unmoved = 0;
+	}
+
+	void RemoteCell::MoveBounds(const RE::NiTransform& a_toSource)
+	{
+		for (auto* cell : movedCells) {
+			if (auto* cell3D = Cell3D(cell)) {
+				movedBounds.Move(cell3D, a_toSource);
+			}
+		}
+		if (movedBounds.Multibounds()) {
+			logger::info("portal: {} multibound(s) moved with the merged cells", movedBounds.Multibounds());
+		}
+		if (movedBounds.Fixed()) {
+			logger::info("portal: {} fixed bound(s) of the merged cells recomputed", movedBounds.Fixed());
+		}
+	}
+
+	void RemoteCell::UnfixNewBounds()
+	{
+		for (auto* cell : cells) {
+			UnfixNewBounds(cell);
+		}
+	}
+
+	void RemoteCell::UnfixNewBounds(const RE::TESObjectCELL* a_cell)
+	{
+		if (!merged) {
+			return;
+		}
+		if (auto* cell3D = Cell3D(a_cell)) {
+			movedBounds.Unfix(cell3D);
+		}
+	}
+
+	void RemoteCell::RestoreBounds()
+	{
+		movedBounds.Restore();
+	}
+
+	namespace
+	{
+		// a_copy put where a_original is, carried through a_map (one space's coordinates into the other's).
+		void PlaceMapped(RE::bhkRigidBody* a_copy, RE::bhkRigidBody* a_original, const RE::NiTransform& a_map)
+		{
+			const float     scale = RE::bhkWorld::GetWorldScale();
+			RE::hkTransform original;
+			a_original->GetTransform(original);
+			const RE::hkVector4* columns[3] = { &original.rotation.col0, &original.rotation.col1, &original.rotation.col2 };
+			float                rotated[3][3];
+			for (int column = 0; column < 3; ++column) {
+				const auto& c = columns[column]->quad.m128_f32;
+				for (int row = 0; row < 3; ++row) {
+					rotated[row][column] = a_map.rotate.entry[row][0] * c[0] + a_map.rotate.entry[row][1] * c[1] + a_map.rotate.entry[row][2] * c[2];
+				}
+			}
+			const auto&        t = original.translation.quad.m128_f32;
+			const RE::NiPoint3 at = a_map.rotate * RE::NiPoint3{ t[0], t[1], t[2] } + a_map.translate * scale;
+			RE::hkVector4      position(at.x, at.y, at.z, 0.0f);
+			auto               rotation = Havok::ToQuaternion(rotated);
+			a_copy->SetPositionAndRotation(position, rotation);
+		}
+
+		// A body of a skeleton's bones to stand in for its owner: the spine's, or any.
+		RE::bhkRigidBody* BoneBody(RE::NiAVObject* a_root)
+		{
+			RE::bhkRigidBody* any = nullptr;
+			RE::bhkRigidBody* spine = nullptr;
+			if (!a_root) {
+				return nullptr;
+			}
+			RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
+				auto* collision = a_object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get()) : nullptr;
+				auto* body = collision && collision->body ? collision->body->AsBhkRigidBody() : nullptr;
+				if (!body || !body->GetRigidBody()) {
+					return RE::BSVisit::BSVisitControl::kContinue;
+				}
+				any = any ? any : body;
+				if (std::string_view(a_object->name.c_str()).find("Spine") != std::string_view::npos) {
+					spine = body;
+					return RE::BSVisit::BSVisitControl::kStop;
+				}
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+			return spine ? spine : any;
+		}
+
+		// A copy of a bone's body in a_world, which character controllers there run into like into
+		// a door: only the layer, none of the skeleton's own filter groups.
+		RemoteCell::StandIn MakeStandIn(RE::bhkRigidBody* a_original, RE::bhkWorld* a_world, const RE::NiTransform& a_map)
+		{
+			RE::NiPointer<RE::bhkRigidBody> copy(static_cast<RE::bhkRigidBody*>(a_original->Clone()));
+			auto*                           rigid = copy ? copy->GetRigidBody() : nullptr;
+			if (!rigid) {
+				return {};
+			}
+			const auto motion = rigid->motion.type.get();
+			if (motion != RE::hkpMotion::MotionType::kKeyframed && motion != RE::hkpMotion::MotionType::kFixed) {
+				return {};  // a body of its own would fall
+			}
+			*reinterpret_cast<std::uint32_t*>(&rigid->collidable.broadPhaseHandle.collisionFilterInfo) = static_cast<std::uint32_t>(RE::COL_LAYER::kAnimStatic);
+			PlaceMapped(copy.get(), a_original, a_map);
+			copy->MoveToWorld(a_world);
+			return { copy, RE::NiPointer<RE::bhkRigidBody>(a_original) };
+		}
+	}
+
+	void RemoteCell::UpdateStandIns(const RE::NiTransform& a_toSource, RE::bhkWorld* a_world)
+	{
+		auto* roomWorld = Cell() ? Cell()->GetbhkWorld() : nullptr;
+		if (!roomWorld || !a_world) {
+			return;
+		}
+		// The room's people stand in the room moved to its door (Merge), and their bones' bodies,
+		// driven from the bones, are where they are seen: in the player's world's coordinates
+		// already. The player's body is mapped into the room's.
+		const RE::NiTransform          alreadyThere;
+		std::unordered_set<RE::FormID> present;
+		for (auto* cell : cells) {
+			for (auto* actor : ActorsIn(cell)) {
+				auto* body = actor->IsDead() ? nullptr : BoneBody(actor->Get3D());
+				if (!body) {
+					continue;
+				}
+				present.insert(actor->GetFormID());
+				auto& standIn = actorStandIns[actor->GetFormID()];
+				if (standIn.original.get() != body) {
+					// New, or the actor's 3D was built anew.
+					if (standIn.copy) {
+						standIn.copy->RemoveFromCurrentWorld();
+					}
+					standIn = MakeStandIn(body, a_world, alreadyThere);
+					standIn.original.reset(body);  // also when none could be made: not tried again every frame
+					const auto* rigid = body->GetRigidBody();
+					RE::hkTransform from, to;
+					body->GetTransform(from);
+					if (standIn.copy) {
+						standIn.copy->GetTransform(to);
+					}
+					const float inv = 1.0f / RE::bhkWorld::GetWorldScale();
+					logger::info("portal: stand-in for {:08X} '{}' in the world: {} (bone body motion {}, layer {}) at ({:.0f},{:.0f},{:.0f}) -> ({:.0f},{:.0f},{:.0f}), actor at ({:.0f},{:.0f},{:.0f})",
+						actor->GetFormID(), actor->GetDisplayFullName(), standIn.copy ? "made" : "none", rigid ? static_cast<int>(rigid->motion.type.get()) : -1,
+						rigid ? static_cast<int>(rigid->collidable.broadPhaseHandle.collisionFilterInfo.GetCollisionLayer()) : -1, from.translation.quad.m128_f32[0] * inv,
+						from.translation.quad.m128_f32[1] * inv, from.translation.quad.m128_f32[2] * inv, to.translation.quad.m128_f32[0] * inv, to.translation.quad.m128_f32[1] * inv,
+						to.translation.quad.m128_f32[2] * inv, actor->GetPositionX(), actor->GetPositionY(), actor->GetPositionZ());
+				} else if (standIn.copy) {
+					PlaceMapped(standIn.copy.get(), body, alreadyThere);
+				}
+			}
+		}
+		std::erase_if(actorStandIns, [&](auto& a_entry) {
+			auto& [id, standIn] = a_entry;
+			if (present.contains(id)) {
+				return false;
+			}
+			if (standIn.copy) {
+				standIn.copy->RemoveFromCurrentWorld();
+			}
+			return true;
+		});
+		auto*      body = BoneBody(RE::PlayerCharacter::GetSingleton()->Get3D(false));
+		const auto toRoom = a_toSource.Invert();
+		if (body && playerStandIn.original.get() == body && playerStandIn.copy) {
+			PlaceMapped(playerStandIn.copy.get(), body, toRoom);
+		} else {
+			if (playerStandIn.copy) {
+				playerStandIn.copy->RemoveFromCurrentWorld();
+			}
+			playerStandIn = body ? MakeStandIn(body, roomWorld, toRoom) : StandIn{};
+		}
+	}
+
+	void RemoteCell::ClearStandIns()
+	{
+		for (auto& [id, standIn] : actorStandIns) {
+			if (standIn.copy) {
+				standIn.copy->RemoveFromCurrentWorld();
+			}
+		}
+		actorStandIns.clear();
+		if (playerStandIn.copy) {
+			playerStandIn.copy->RemoveFromCurrentWorld();
+		}
+		playerStandIn = {};
+	}
+
+	void RemoteCell::MergeCollision(const RE::NiTransform& a_toSource, RE::bhkWorld* a_world, RE::FormID a_skip, const RE::NiPoint3& a_doorCenter, const RE::NiPoint3& a_inward)
+	{
+		SEAMLESS_ASSERT(a_world);
+		UnmergeCollision();
+		int         skipped = 0, inWorld = 0, behindDoor = 0;
+		mergedWorld = a_world;
+		const float scale = RE::bhkWorld::GetWorldScale();
+		for (auto* cell : cells) {
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* object = a_ref ? a_ref->Get3D() : nullptr;
+				if (!object || a_ref->As<RE::Actor>() || a_ref->GetFormID() == a_skip || a_ref->IsDisabled()) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				RE::BSVisit::TraverseScenegraphObjects(object, [&](RE::NiAVObject* a_object) {
+					auto* collision = a_object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get()) : nullptr;
+					auto* body = collision && collision->body ? collision->body->AsBhkRigidBody() : nullptr;
+					auto* rigid = body ? body->GetRigidBody() : nullptr;
+					if (!rigid) {
+						return RE::BSVisit::BSVisitControl::kContinue;
+					}
+					// Only what stays put. Loose things are stilled while merged (see Merge) and
+					// would need a body of their own that moves back with them.
+					const auto motion = rigid->motion.type.get();
+					if (motion != RE::hkpMotion::MotionType::kFixed && motion != RE::hkpMotion::MotionType::kKeyframed) {
+						++skipped;
+						return RE::BSVisit::BSVisitControl::kContinue;
+					}
+					bool straddles = false;  // across the doorway, see SetDoorwayPiecesPresent
+					// Behind the room's door, where the outdoors is when merged, rooms have a box with a
+					// closed door painted in it (what the opened door would show). Copied, it stood
+					// just outside the house's door: walking out of the room, the player stopped there.
+					{
+						RE::hkAabb box;
+						body->GetAabbWorldspace(box);
+						float              deepest = -FLT_MAX, shallowest = FLT_MAX, left = FLT_MAX, right = -FLT_MAX;
+						const RE::NiPoint3 across{ a_inward.y, -a_inward.x, 0.0f };
+						for (int corner = 0; corner < 8; ++corner) {
+							const RE::NiPoint3 at{ ((corner & 1) ? box.max : box.min).quad.m128_f32[0] / scale, ((corner & 2) ? box.max : box.min).quad.m128_f32[1] / scale,
+								((corner & 4) ? box.max : box.min).quad.m128_f32[2] / scale };
+							deepest = std::max(deepest, (at - a_doorCenter).Dot(a_inward));
+							shallowest = std::min(shallowest, (at - a_doorCenter).Dot(a_inward));
+							left = std::min(left, (at - a_doorCenter).Dot(across));
+							right = std::max(right, (at - a_doorCenter).Dot(across));
+						}
+						if (deepest < 1.0f) {
+							++behindDoor;
+							return RE::BSVisit::BSVisitControl::kContinue;
+						}
+						straddles = shallowest < -1.0f && left < 0.0f && right > 0.0f;
+					}
+					RE::NiPointer<RE::bhkRigidBody> copy(static_cast<RE::bhkRigidBody*>(body->Clone()));
+					SEAMLESS_ASSERT(copy && copy->GetRigidBody());
+					PlaceMapped(copy.get(), body, a_toSource);
+					copy->MoveToWorld(a_world);
+					inWorld += copy->GetWorld1() == a_world->GetWorld1() ? 1 : 0;
+					if (straddles) {
+						doorwayPieces.push_back(copy);
+					}
+					mergedBodies.push_back(std::move(copy));
+					return RE::BSVisit::BSVisitControl::kContinue;
+				});
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		logger::info("portal: {} collision bodies of the merged room copied into the world, {} of them in it, {} across its doorway ({} loose ones and {} behind its door left out)", mergedBodies.size(), inWorld, doorwayPieces.size(), skipped, behindDoor);
+	}
+
+	void RemoteCell::SetDoorwayPiecesPresent(bool a_present)
+	{
+		if (a_present == doorwayPiecesPresent || !mergedWorld) {
+			return;
+		}
+		doorwayPiecesPresent = a_present;
+		for (auto& body : doorwayPieces) {
+			if (a_present) {
+				body->MoveToWorld(mergedWorld);
+			} else {
+				body->RemoveFromCurrentWorld();
+			}
+		}
+	}
+
+	void RemoteCell::UnmergeCollision()
+	{
+		ClearStandIns();
+		for (auto& body : mergedBodies) {
+			body->RemoveFromCurrentWorld();
+		}
+		mergedBodies.clear();
+		doorwayPieces.clear();
+		doorwayPiecesPresent = true;
+		mergedWorld = nullptr;
+	}
+
+	json RemoteCell::Merge(const Placement& a_placement, RE::NiNode* a_parent)
+	{
+		placed = a_placement;
+		hungIndoors = a_parent != nullptr;
+		const auto& a_toSource = a_placement.toSource;
+		auto* here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+		auto* here3D = Cell3D(here);
+		auto* worldParent = a_parent ? a_parent : here3D ? here3D->parent : nullptr;
+		if (!worldParent || cells.empty()) {
+			throw std::runtime_error("nothing to merge");
+		}
+		auto* root = scene.get();
+		int   moved = 0;
+		RestoreBounds();
+		movedCells.clear();
+		for (auto* cell : cells) {
+			RE::NiPointer<RE::NiAVObject> cell3D(Cell3D(cell));
+			if (cell3D && cell3D->parent == root) {
+				movedCells.push_back(cell);
+				movedBounds.Capture(cell3D.get());
+				movedBounds.UnfixBeforeMove(cell3D.get());
+				root->DetachChild(cell3D.get());
+				worldParent->AttachChild(cell3D.get(), true);
+				cell3D->local = a_toSource;
+				// Loose objects (a mace on a shelf, cheese, plates) take their place from their
+				// physics body, in the cell's own coordinates: they stayed behind, tens of thousands
+				// of units away, and the shelves of the merged room were empty. While merged their
+				// collision objects don't drive the 3D, which then follows the cell like the rest.
+				RE::BSVisit::TraverseScenegraphObjects(cell3D.get(), [&](RE::NiAVObject* a_object) {
+					auto* collision = a_object->collisionObject ? netimmerse_cast<RE::bhkNiCollisionObject*>(a_object->collisionObject.get()) : nullptr;
+					bool ofActor = false;
+					for (auto* up = a_object; collision && up && up != cell3D.get(); up = up->parent) {
+						if (auto* owner = up->GetUserData(); owner && owner->Is(RE::FormType::ActorCharacter)) {
+							ofActor = true;  // skeletons keep their ragdoll and controller ties
+							break;
+						}
+					}
+					if (collision && !ofActor && collision->flags.any(RE::bhkNiCollisionObject::Flag::kActive)) {
+						Still(a_object, collision);
+					}
+					return RE::BSVisit::BSVisitControl::kContinue;
+				});
+				UpdateMoved(cell3D.get());
+				SettleMotion(cell3D.get());
+				++moved;
+			}
+		}
+		MoveBounds(a_toSource);
+		// Hung into an interior (a_parent), the cells are culled as any subtree of its room, which walks
+		// into the node holding what straddles their rooms' portals (the portals' BSPortalSharedNodes);
+		// the main view leaves that node out of a cell it culls itself, and the merged rooms cull those
+		// through their portals (MergedCull's RoomCullHook). Culled both ways, the shapes went into the
+		// main view's batches twice, a batch's list of passes ran in a circle, and the game hung drawing
+		// it (the Ratway merged into the Ragged Flagon, its door opened).
+		if (a_parent) {
+			for (auto* cell : cells) {
+				auto* loaded = cell->GetRuntimeData().loadedData;
+				auto* graph = loaded ? loaded->portalGraph.get() : nullptr;
+				if (!graph) {
+					continue;
+				}
+				for (const auto& room : graph->rooms) {
+					if (!room) continue;
+					for (auto* portal : room->portalList) {
+						auto* shared = portal ? portal->portalSharedNode.get() : nullptr;
+						auto* holder = shared ? shared->parent : nullptr;
+						if (holder && !holder->GetAppCulled()) {
+							holder->SetAppCulled(true);
+							sharedHolders.emplace_back(holder);
+						}
+					}
+				}
+			}
+		}
+		// The room's lights stay in the portal's light scene: the patched Community Shaders lights the
+		// merged shapes from there (SetupPortalStrictLights). Handed to the world's, they lit the
+		// street around the door, through walls, took shadow slots from the town's own lights (its
+		// shadows changed as doors were passed) and stayed behind after the room was let go.
+		merged = true;
+		return { { "cells", moved }, { "parent", worldParent->name.c_str() } };
+	}
+
+	json RemoteCell::Describe() const
+	{
+		auto* cell = Cell();
+		if (!cell) {
+			return nullptr;
+		}
+		json actors = json::array();
+		for (auto* actor : ActorsIn(cell)) {
+			const auto pos = actor->GetPosition();
+			actors.push_back({
+				{ "name", actor->GetDisplayFullName() },
+				{ "has3D", actor->Get3D() != nullptr },
+				{ "pos", { pos.x, pos.y, pos.z } },
+			});
+		}
+		return {
+			{ "cell", Probe::DescribeCell(cell) },
+			{ "neighbours", cells.size() - 1 },
+			{ "healthy", Healthy() },
+			{ "fullyLoaded", FullyLoaded() },
+			{ "loadState", [cell] {
+				 auto* loaded = cell->GetRuntimeData().loadedData;
+				 return loaded ? json{ { "refsFullyLoaded", loaded->refsFullyLoaded }, { "queued", loaded->queuedRefCount }, { "criticalQueued", loaded->criticalQueuedRefCount }, { "distantQueued", loaded->queuedDistantRefCount } } : json(nullptr);
+			 }() },
+			{ "adoptedLights", adoptedLights },
+			{ "fade", [this] {
+				 // Diagnostics: BSFadeNodes by current fade (0 = invisible, 1 = fully shown).
+				 // Nested: below another BSFadeNode (a model inside a model), which ShowFadedIn leaves alone.
+				 std::uint32_t hidden = 0, partial = 0, shown = 0;
+				 std::uint32_t nestedHidden = 0, nestedPartial = 0, nestedShown = 0;
+				 std::function<void(RE::NiAVObject*, bool)> visit = [&](RE::NiAVObject* a_object, bool a_inFade) {
+					 if (!a_object) {
+						 return;
+					 }
+					 auto* fade = a_object->AsFadeNode();
+					 if (fade) {
+						 const float value = fade->GetRuntimeData().currentFade;
+						 if (a_inFade) {
+							 (value <= 0.0f ? nestedHidden : value >= 1.0f ? nestedShown : nestedPartial)++;
+						 } else {
+							 (value <= 0.0f ? hidden : value >= 1.0f ? shown : partial)++;
+						 }
+					 }
+					 if (auto* node = a_object->AsNode()) {
+						 for (auto& child : node->GetChildren()) {
+							 visit(child.get(), a_inFade || fade);
+						 }
+					 }
+				 };
+				 for (auto* cell : cells) {
+					 visit(Cell3D(cell), false);
+				 }
+				 return json{ { "hidden", hidden }, { "partial", partial }, { "shown", shown },
+					 { "nested", { { "hidden", nestedHidden }, { "partial", nestedPartial }, { "shown", nestedShown } } } };
+			 }() },
+			{ "steppedFrames", steppedFrames.load() },
+			{ "actors", actors },
+		};
+	}
+
+	namespace
+	{
+		// The change into an exterior (ID 13317) re-uses the grid buffered from before only if
+		// every one of its cells is merely loaded (ID 15951: state kLoaded); otherwise it loads the
+		// grid anew and then sleeps until the loader's queue is empty (ID 75708, 50 ms at a time).
+		// Cells handed over still attached failed that check, and the walk out took longer than
+		// with them detached and attached again. They count as ready here; the attach loop that
+		// follows skips them (it attaches unattached cells only).
+		// The engine's attach (ID 18976) installs the cell's room graph in the world light scene
+		// (ShadowSceneNode::SetPortalGraph), and a scene whose graph changes drops all its lights
+		// (RemoveAllLights) for the engine to take in again, each with a cull of the scene for the
+		// shapes it lights. AttachOne put the world's graph back (another drop) and every light back
+		// with AddLight: walking into Understone Keep, its 153 lights went through that twice and
+		// the next frame took ~40 ms; the same for the street's lights on walking out, and on each
+		// door approached. Attaching a remote cell, the world's graph is left as it is.
+		struct AttachGraphHook
+		{
+			static void Thunk(RE::ShadowSceneNode* a_scene, RE::BSPortalGraph* a_graph)
+			{
+				if (!attachingRemote) {
+					func(a_scene, a_graph);
+				}
+			}
+			static inline REL::Relocation<decltype(Thunk)> func;
+		};
+
+		// The cell attach and detach events of each reference (ID 19187 + 0x33A and ID 19188 + 0x86
+		// send them, ID 19362), held back while Prewarm attaches a cell beyond the street and detaches
+		// it again in the same call: every script (OnCellAttach, OnCellDetach) and mod's sink heard
+		// each reference of 16 cells at uGrids 5 attached and detached, with the player indoors.
+		// Neither is sent, so to them the cell stays as the engine left it.
+		struct QuietAttachEventHook
+		{
+			using Send_t = void(RE::BSTEventSource<RE::TESCellAttachDetachEvent>*, const RE::TESCellAttachDetachEvent*);
+
+			template <int kSite>
+			static void Thunk(RE::BSTEventSource<RE::TESCellAttachDetachEvent>* a_source, const RE::TESCellAttachDetachEvent* a_event)
+			{
+				if (!prewarming) {
+					sends[kSite](a_source, a_event);
+				}
+			}
+			static inline std::array<Send_t*, 2> sends{};
+		};
+
+	}
+
+	// TES::SetCurrentCell (ID 13316) + 0x50E: going indoors, each attached cell of the grid is
+	// detached (ID 19130 (cell, false)), and at + 0x58E the worldspace's sky cell ((cell, true): its
+	// references' bodies taken out of the Havok world one by one, up to 26 ms in Whiterun; walking
+	// out, ID 13317 + 0x480 attaches it again unless it is attached). See RemoteCell::keepGridOnEntry.
+	struct GridDetachHook
+	{
+		// A retained cell is only ours after moving it off the engine's root.
+		// A second notification must not retain it twice or detach it again.
+		static bool Keep(RE::TESObjectCELL* a_cell, bool a_room)
+		{
+			RE::NiPointer<RE::NiAVObject> node(RemoteCell::Cell3D(a_cell));
+			if (!node || !node->parent || a_cell->cellState.get() != CellState::kAttached ||
+			    a_room != a_cell->IsInteriorCell() || !a_cell->GetbhkWorld()) return false;
+			auto& grid = RemoteCell::keptGrid;
+			if (std::ranges::find(grid, a_cell) != grid.end()) {
+				if (node->parent == RemoteCell::keptRoot.get()) return true;
+				std::erase(grid, a_cell);
+			}
+			auto* tes = RE::TES::GetSingleton();
+			if (!tes || node->parent != tes->objRoot || !RemoteCell::KeptRoot()) return false;
+			if (a_room && RemoteCell::moveLights) {
+				RemoteCell::TakeRoomLights(RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0], node.get());
+			}
+			tes->objRoot->DetachChild(node.get());
+			RemoteCell::keptRoot->AttachChild(node.get(), true);
+			grid.push_back(a_cell);
+			NoteExterior(a_cell);
+			return true;
+		}
+
+		static void Thunk(RE::TESObjectCELL* a_cell, bool a_unload)
+		{
+			if (!a_cell) return;
+			if (RemoteCell::keepGridOnEntry && Keep(a_cell, false)) {
+				// Off the engine's root at once: left there until the street is attached a few frames
+				// on, it could be drawn where it stands, which may be where the room is.
+				return;
+			}
+			func(a_cell, a_unload);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// TES::SetWorldSpace (ID 13315) + 0x22E -> ID 15939 -> ID 15955 + 0x3F: through a city gate, each
+	// cell of the grid left is detached and its 3D let go (ID 19130 (cell, true)). The nine round the
+	// gate walked through stay attached for the view back (RemoteCell::keepGateSide).
+	struct GateSideDetachHook
+	{
+		static void Thunk(RE::TESObjectCELL* a_cell, bool a_unload)
+		{
+			if (!a_cell) return;
+			if (OnGateSide(a_cell) && GridDetachHook::Keep(a_cell, false)) {
+				return;
+			}
+			func(a_cell, a_unload);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// + 0x162 -> ID 18233 + 0x201: before that, the worldspace's persistent references standing in
+	// each cell of its (11 by 11 round Whiterun's gate) let go of their 3D and leave it (ID 18237
+	// (worldspace + 0x250, x, y)): the city's road and houses gone from the cells kept, the player
+	// walking back in fell through the road. Not in those nine.
+	struct GateSidePersistentHook
+	{
+		static void Thunk(std::byte* a_persistent, std::int16_t a_x, std::int16_t a_y)
+		{
+			if (OnGateSide(reinterpret_cast<RE::TESWorldSpace*>(a_persistent - kWorldPersistentOffset), a_x, a_y)) {
+				return;
+			}
+			func(a_persistent, a_x, a_y);
+		}
+		static constexpr std::ptrdiff_t                 kWorldPersistentOffset = 0x250;  // TES::SetWorldSpace + 0x156
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// ID 13317 + 0x82: walking out, the interior is detached (ID 19130 (cell, true)). Kept attached
+	// instead (RemoteCell::keepInteriorOnExit): off the engine's root, its lights out of the world
+	// scene before that is emptied (+0x34C).
+	struct InteriorDetachHook
+	{
+		static void Thunk(RE::TESObjectCELL* a_cell, bool a_unload)
+		{
+			if (!a_cell) return;
+			if (!RemoteCell::keepInteriorOnExit || !GridDetachHook::Keep(a_cell, true)) {
+				func(a_cell, a_unload);
+			}
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// ID 13317 + 0x1F3: then its actors are taken out of the high process (ID 19046). Not those of an
+	// interior kept attached: they go on as they are behind the door.
+	struct InteriorDemoteHook
+	{
+		static void Thunk(RE::TESObjectCELL* a_cell, bool a_arg2, bool a_arg3)
+		{
+			if (std::ranges::find(RemoteCell::keptGrid, a_cell) == RemoteCell::keptGrid.end()) {
+				func(a_cell, a_arg2, a_arg3);
+			}
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// TES::SetCurrentCell (ID 13316) + 0x66B: the cell walked into is attached under the engine's root
+	// (ID 18976). For a room handed over attached (Release), only what that does beyond the attach:
+	// the cell's 3D under the root, its Havok world active (18976 + 0xCE), its room graph in the
+	// world scene (+0x140); then its lights, which the scene's update, later in the teleport, pairs
+	// with the room's shapes as new geometry.
+	struct RoomAttachHook
+	{
+		static void Thunk(RE::TESObjectCELL* a_cell, RE::NiNode* a_parent)
+		{
+			if (!a_cell || !a_parent) return;
+			auto* worldScene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+			RE::NiPointer<RE::NiAVObject> cell3D;
+			RE::bhkWorld* physics = nullptr;
+			if (a_cell == RemoteCell::handedRoom) {
+				cell3D.reset(RemoteCell::Cell3D(a_cell));
+				physics = cell3D ? a_cell->GetbhkWorld() : nullptr;
+				if (!physics || !worldScene || !RemoteCell::keptRoot || cell3D->parent != RemoteCell::keptRoot.get() ||
+				    a_cell->cellState.get() != CellState::kAttached) {
+					// Drop our old lights and release only a node we still own.
+					RemoteCell::ReturnHandedRoom();
+				}
+			}
+			if (a_cell != RemoteCell::handedRoom) {
+				func(a_cell, a_parent);
+				if (a_cell && roomHistory.NeedsAttach(a_cell->GetFormID()) && a_cell->GetRuntimeData().loadedData) {
+					roomHistory.Attached(a_cell->GetFormID());
+					logger::info("portal: native room attach after reload {:08X}", a_cell->GetFormID());
+				}
+				return;
+			}
+			RemoteCell::handedRoom = nullptr;
+			RemoteCell::roomTaken = a_cell;
+			Portal::StreetPhysics::Restore(*physics);
+			if (!(a_cell->GetFormFlags() & 0x2000)) {  // as the engine: not for a cell with this flag
+				worldScene->SetPortalGraph(a_cell->GetRuntimeData().loadedData->portalGraph.get());
+			}
+			RemoteCell::keptRoot->DetachChild(cell3D.get());
+			a_parent->AttachChild(cell3D.get(), true);
+			const auto held = RemoteCell::handedRoomLights.size();
+			const int  given = LightScene::Give(worldScene, RemoteCell::handedRoomLights, [](const RE::BSLight*) { return true; });
+			LightScene::Dispose(RemoteCell::handedRoomLights);
+			for (auto& light : RemoteCell::handedRoomShadowLights) {
+				worldScene->AddLight(light.get());
+			}
+			logger::info("portal: {} taken by the engine attached; {} of its {} light(s) moved into the world scene as they were, {} shadow light(s) queued", Probe::DescribeCell(a_cell),
+				given, held, RemoteCell::handedRoomShadowLights.size());
+			RemoteCell::handedRoomShadowLights.clear();
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// The engine's attach of the space walked into tells every sink about each reference (the cell
+	// attach event, 3D loaded, then the cell fully loaded). Scripts had those when the space came up
+	// behind its door, the player still on the other side: one that looks for the player then (an
+	// inn's bathing or serving scripts) found nobody and was never asked again. Papyrus alone is told
+	// again on arrival: sent to all, DynDOLOD's and other DLLs' sinks did their attach work a
+	// second time, ~10 ms of the crossing. No detach before it: scripts that delete or disable
+	// on detach would take things away in front of the player.
+	std::size_t TellScriptsOfArrival(RE::TESObjectCELL* a_cell)
+	{
+		auto* vm = RE::SkyrimVM::GetSingleton();
+		auto* sources = RE::ScriptEventSourceHolder::GetSingleton();
+		if (!vm || !sources || !a_cell || !a_cell->GetRuntimeData().loadedData) return 0;
+		auto* attachSink = static_cast<RE::BSTEventSink<RE::TESCellAttachDetachEvent>*>(vm);
+		auto* loadedSink = static_cast<RE::BSTEventSink<RE::TESObjectLoadedEvent>*>(vm);
+		// Listed first: the sinks run outside the cell's lock, as when the engine sends them.
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
+		a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			refs.emplace_back(a_ref);
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		std::size_t told = 0;
+		const auto current = [a_cell](RE::TESObjectREFR* ref) {
+			return ref && !ref->IsDeleted() && !ref->IsDisabled() && ref->GetParentCell() == a_cell;
+		};
+		for (const auto& ref : refs) {
+			if (!current(ref.get())) continue;
+			++told;
+			const RE::TESCellAttachDetachEvent attached{ ref, true };
+			attachSink->ProcessEvent(&attached, sources->GetEventSource<RE::TESCellAttachDetachEvent>());
+			if (current(ref.get()) && ref->Get3D()) {
+				const RE::TESObjectLoadedEvent loaded{ ref->GetFormID(), true };
+				loadedSink->ProcessEvent(&loaded, sources->GetEventSource<RE::TESObjectLoadedEvent>());
+			}
+		}
+		// The engine sends this one itself, once, when a current cell's references have all loaded
+		// (ID 19146): not again for a room that has been the player's before.
+		if (auto* loaded = a_cell->GetRuntimeData().loadedData; loaded && loaded->refsFullyLoaded) {
+			const RE::TESCellFullyLoadedEvent full{ a_cell };
+			static_cast<RE::BSTEventSink<RE::TESCellFullyLoadedEvent>*>(vm)->ProcessEvent(&full, sources->GetEventSource<RE::TESCellFullyLoadedEvent>());
+		}
+		return told;
+	}
+
+	namespace { bool InGrid(const RE::TESObjectCELL* a_cell); }
+
+	// A street walked back into is the whole grid kept attached, 26 cells and 6700 references at
+	// Winterhold: 10 ms told at once, in the crossing's frame. A cell or two a frame instead;
+	// scripts run frames later whenever they are told.
+	void RemoteCell::TellScriptsOfStreet()
+	{
+		scriptsToTell.clear();
+		for (auto* cell : handedOver) {
+			scriptsToTell.push_back(cell->GetFormID());
+		}
+		toldOfStreet = 0;
+		TellScriptsPending();
+	}
+
+	void RemoteCell::TellScriptsPending()
+	{
+		if (scriptsToTell.empty()) return;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		// A street can stay attached to a window after the player returns
+		// indoors. It no longer qualifies for player arrival events.
+		if (!here || !here->IsExteriorCell() || !here->IsAttached() ||
+		    !here->GetRuntimeData().worldSpace || FrameHooks::loadingSave.load()) {
+			scriptsToTell.clear();
+			return;
+		}
+		constexpr double kBudgetMs = 0.5;
+		const auto       before = std::chrono::steady_clock::now();
+		while (!scriptsToTell.empty() && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count() < kBudgetMs) {
+			// By ID: the cell may have been let go and unloaded in the frames since.
+			auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(scriptsToTell.front());
+			scriptsToTell.erase(scriptsToTell.begin());
+			if (cell && cell->IsAttached() && cell->IsExteriorCell() &&
+			    cell->GetRuntimeData().worldSpace == here->GetRuntimeData().worldSpace && InGrid(cell)) {
+				toldOfStreet += TellScriptsOfArrival(cell);
+			}
+			if (scriptsToTell.empty()) {
+				logger::info("portal: scripts told of the arrival in the cells handed over attached: {} reference(s)", toldOfStreet);
+			}
+		}
+	}
+
+	// + 0x6AA: and the attach finished (ID 19063: its references' 3D queued, state Attached).
+	struct RoomFinishHook
+	{
+		static std::uint8_t Thunk(RE::TESObjectCELL* a_cell, bool a_arg2)
+		{
+			if (!a_cell) return 0;
+			if (a_cell == std::exchange(RemoteCell::roomTaken, nullptr)) {
+				logger::info("portal: scripts told of the arrival in {}: {} reference(s)", Probe::DescribeCell(a_cell), TellScriptsOfArrival(a_cell));
+				return 1;
+			}
+			return func(a_cell, a_arg2);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// ID 13317 + 0x34C: walking out, the world scene's lights are removed (the interior's). Right
+	// after, the street's come in (GiveStreetLights), before anything registers its lights anew.
+	struct WorldLightsClearedHook
+	{
+		static void Thunk(RE::ShadowSceneNode* a_scene)
+		{
+			func(a_scene);
+			RemoteCell::GiveStreetLights();
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	namespace
+	{
+		struct GridReadyHook
+		{
+			static bool Thunk(void* a_grid)
+			{
+				if (func(a_grid)) {
+					return true;
+				}
+				if (RemoteCell::HandedOver().empty() || !a_grid) {
+					return false;
+				}
+				const auto* raw = static_cast<const std::uint8_t*>(a_grid);
+				const auto  size = *reinterpret_cast<const std::uint32_t*>(raw + 0x10);
+				auto* const* gridCells = *reinterpret_cast<RE::TESObjectCELL* const* const*>(raw + 0x18);
+				int          accepted = 0;
+				for (std::uint32_t i = 0; gridCells && i < size * size; ++i) {
+					auto* cell = gridCells[i];
+					const auto state = cell ? cell->cellState.get() : CellState::kUnloaded;
+					if (state == CellState::kUnattached) {
+						continue;
+					}
+					if (state != CellState::kAttached || std::ranges::find(RemoteCell::HandedOver(), cell) == RemoteCell::HandedOver().end()) {
+						auto* coordinates = cell ? cell->GetCoordinates() : nullptr;
+						logger::info("portal: grid not ready: cell ({},{}) in state {}{}", coordinates ? coordinates->cellX : 0, coordinates ? coordinates->cellY : 0,
+							static_cast<int>(state), cell ? "" : " (none)");
+						return false;
+					}
+					++accepted;
+				}
+				logger::info("portal: grid ready with {} cell(s) handed over attached", accepted);
+				// The interior's room graph was just taken out of the world scene (ID 13317 + 0x78), and
+				// the next cell the engine attaches installs the worldspace's. With the whole grid handed
+				// over it attaches none: the scene's graph stayed null and the first frame's actor cull
+				// read it (ID 106433 + 0x28, a crash). Now, before the cells' lights are queued
+				// (+0x590): a change of graph empties the scene's light queues.
+				REL::Relocation<RE::BSPortalGraph* (*)(RE::TESWorldSpace*)> worldGraph{ REL::RelocationID(20070, 20513) };
+				auto* worldScene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+				if (!worldScene->GetRuntimeData().portalGraph) {
+					worldScene->SetPortalGraph(worldGraph(RemoteCell::HandedOver().front()->GetRuntimeData().worldSpace));
+				}
+				return true;
+			}
+			static inline REL::Relocation<decltype(Thunk)> func;
+		};
+
+		// ID 13427 + 0x13A: the grid set up anew (walking out the first time after loading a game
+		// indoors: no grid is buffered) attaches every cell not attached *in its slot*, and the slots
+		// are empty: a street cell handed over attached was attached a second time, the attach event
+		// sent for each of its references again (17 ms of the first walk out of Belethor's). The
+		// engine has just put the cell into its slot and goes on with its land and water as for any
+		// other.
+		struct GridAttachHook
+		{
+			static void Thunk(void* a_grid, RE::NiNode* a_root, std::uint32_t a_x, std::uint32_t a_y)
+			{
+				const auto* raw = static_cast<const std::uint8_t*>(a_grid);
+				const auto  size = *reinterpret_cast<const std::uint32_t*>(raw + 0x10);
+				auto*       cell = (*reinterpret_cast<RE::TESObjectCELL* const* const*>(raw + 0x18))[a_x * size + a_y];
+				const bool  handed = cell->cellState.get() == CellState::kAttached && std::ranges::find(RemoteCell::HandedOver(), cell) != RemoteCell::HandedOver().end();
+				const bool  edge = a_x == 0 || a_y == 0 || a_x + 1 == size || a_y + 1 == size;
+				// Only a cell built and waiting for its attach (kUnattached): each frame the grid's every
+				// cell gets a job that reads its references (ID 15963 -> 18871 -> 18889 + 0x14A), and with
+				// the engine's wait for its loads skipped (GridLoadWaitHook) a cell walked out too soon
+				// after loading a game is still loading (kDataLoaded, none yet); the engine's attach
+				// finishes that. One left so crashed the walk out of Winterhold's Frozen Hearth.
+				if (!handed && edge && a_root && cell->GetFormID() && cell->GetRuntimeData().loadedData && RemoteCell::deferGridEdge && RemoteCell::deferGrid && cell->cellState.get() == CellState::kUnattached &&
+				    (!timeSkip.WaitForStreet(true, true) || (size == 5 && !RemoteCell::HandedOver().empty() &&
+				        std::ranges::find(wakeEdges, cell->GetFormID()) != wakeEdges.end()))) {
+					const int centre = static_cast<int>(size) / 2;
+					const DeferredGridCell entry{ cell, cell->GetFormID(), a_root, std::abs(static_cast<int>(a_x) - centre) + std::abs(static_cast<int>(a_y) - centre) };
+					if (const auto* tes = RE::TES::GetSingleton(); tes && a_root == tes->objRoot && entry.Current()) {
+						deferredGrid.push_back(entry);
+						return;
+					}
+				}
+				if (!skipAttached || !handed) {
+					func(a_grid, a_root, a_x, a_y);
+					return;
+				}
+				// Into the engine's buffer of loaded exterior cells, as ID 13430 does with a cell it
+				// attached (+0x346) and ID 13427 with one attached in its slot (+0xCF): loading a save
+				// unloads the cells in it, and one left out stayed attached through the load (a crash in
+				// ID 19165, an actor's 3D hung into it with the worldspace's room graph gone).
+				REL::Relocation<void (*)(RE::TES*, RE::TESObjectCELL*)> buffer{ REL::RelocationID(13280, 13434) };
+				buffer(RE::TES::GetSingleton(), cell);
+			}
+			static inline REL::Relocation<decltype(Thunk)> func;
+		};
+
+		// ID 13427 + 0x1C0: right after a cell's attach (+0x13A) the grid makes the cell's auto water
+		// (sea and lakes below its land), which hangs into the cell's 3D. For an edge cell left
+		// unattached (GridAttachHook) that 3D isn't there: walking out of Winterhold's Frozen Hearth
+		// after loading a game inside crashed in it (ID 19736 + 0x22D). Made at its attach instead.
+		struct GridWaterHook
+		{
+			static void Thunk(RE::BGSAutoWater* a_water, RE::TESObjectCELL* a_cell, bool a_skipFlowMap)
+			{
+				if (auto* entry = Deferred(a_cell)) {
+					entry->water = true;
+					return;
+				}
+				func(a_water, a_cell, a_skipFlowMap);
+			}
+			static inline REL::Relocation<decltype(Thunk)> func;
+		};
+	}
+
+	namespace
+	{
+		bool InGrid(const RE::TESObjectCELL* a_cell)
+		{
+			auto* tes = RE::TES::GetSingleton();
+			const auto* grid = tes ? tes->gridCells : nullptr;
+			if (!grid || !grid->cells || !grid->length || grid->length > StreetGround::kLargestGrid) return false;
+			const auto* end = grid->cells + grid->length * grid->length;
+			return std::find(static_cast<RE::TESObjectCELL* const*>(grid->cells), end, a_cell) != end;
+		}
+	}
+
+	void RemoteCell::AttachDeferredGrid(bool a_all)
+	{
+		if (deferredGrid.empty()) {
+			return;
+		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		auto* tes = RE::TES::GetSingleton();
+		if (!here || !here->IsAttached() || here->IsInteriorCell() || !tes || !tes->objRoot || FrameHooks::loadingSave.load()) {
+			return;
+		}
+		std::ranges::stable_sort(deferredGrid, {}, &DeferredGridCell::ring);
+		REL::Relocation<void (*)(RE::TESObjectCELL*, RE::NiNode*)>             attachCell{ REL::RelocationID(18518, 18976) };
+		REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)>             finishAttach{ REL::RelocationID(18594, 19063) };
+		REL::Relocation<void (*)(RE::TES*, RE::TESObjectCELL*)>                 buffer{ REL::RelocationID(13280, 13434) };
+		REL::Relocation<RE::NiNode* (*)(RE::TESObjectCELL*)>                    cell3D{ REL::RelocationID(18520, 18978) };
+		int attached = 0;
+		while (!deferredGrid.empty() && (a_all || attached == 0)) {
+			const auto next = deferredGrid.front();
+			deferredGrid.erase(deferredGrid.begin());
+			// Only while the grid still holds it (the player may have walked across a cell border
+			// meanwhile) and nothing else has attached it.
+			if (!next.Current() || next.root != tes->objRoot || !InGrid(next.cell) ||
+			    !next.cell->GetRuntimeData().loadedData || !here->GetRuntimeData().worldSpace ||
+			    next.cell->GetRuntimeData().worldSpace != here->GetRuntimeData().worldSpace) {
+				DropDeferred(next);
+				continue;
+			}
+			const auto state = next.cell->cellState.get();
+			if (state == CellState::kAttached || state == CellState::kAttaching) {
+				// Attached by someone else since, past the engine's check of its auto water.
+				if (next.water && cell3D(next.cell)) {
+					GridWaterHook::func(RE::BGSAutoWater::GetSingleton(), next.cell, false);
+				} else if (next.water) {
+					next.cell->autoWaterLoaded = false;
+				}
+				continue;
+			}
+			if (state != CellState::kUnattached) {
+				DropDeferred(next);
+				continue;
+			}
+			// As the grid's attach (ID 13427 + 0x13A, its auto water at +0x1C0) and then its pass over
+			// the attached cells (ID 13430 + 0x2BB): finished, buffered, its 3D updated.
+			attachCell(next.cell, tes->objRoot);
+			if (next.water && cell3D(next.cell)) {
+				GridWaterHook::func(RE::BGSAutoWater::GetSingleton(), next.cell, false);
+			} else if (next.water) {
+				next.cell->autoWaterLoaded = false;
+			}
+			finishAttach(next.cell, true);
+			buffer(RE::TES::GetSingleton(), next.cell);
+			auto* node = cell3D(next.cell);
+			if (node && *reinterpret_cast<const std::uint16_t*>(reinterpret_cast<const std::uint8_t*>(node) + 0x124) == 0) {
+				RE::NiUpdateData update;
+				node->Update(update);
+			}
+			++attached;
+		}
+		if (attached) {
+			logger::info("portal: {} grid cell(s) attached after the walk out, {} left", attached, deferredGrid.size());
+		}
+	}
+
+	void RemoteCell::ForgetDeferredGrid()
+	{
+		std::ranges::for_each(deferredGrid, DropDeferred);
+		deferredGrid.clear();
+	}
+
+	namespace
+	{
+		// Detaching an interior (ours on release, or the engine's on a change of space) puts it at
+		// the front of the engine's buffer of recent interiors (ID 13435, TES::interiorBuffer) and
+		// unloads the one that falls off the end (ID 13721). That can be a cell we still hold
+		// attached: its 3D was detached from objRoot by the index it has under our root (0), which
+		// took objRoot's first child, the temporary node manager, and the game crashed the next
+		// frame in its update (ID 13292); a merged room vanished from the street. A held cell is
+		// left loaded and only drops out of the buffer; its own release puts it back in.
+		// ID 13721 has some 25 callers, and hooked at the buffer's eviction alone the same crash
+		// came from another (walking about Dawnstar with the White Hall kept behind its door): the
+		// hook sits at its entry.
+		//
+		// The engine puts an interior in the buffer as the player enters it, so the one the player is
+		// in is never the one falling off the end; ours puts in a room let go of while the player
+		// stays. With a small buffer (uInterior Cell Buffer) that unloaded the interior the player
+		// stood in, its Havok world with it, and the player's animation graph, still pointing at that
+		// world, crashed the game on its next event (BShkbAnimationGraph + 0x238, ID 63591 + 0xED).
+		// The player's interior is left loaded too then; the engine buffers it again when they leave.
+		bool KeepHeld(RE::TESObjectCELL* a_cell)
+		{
+			// Keep unload protection through teardown without walking dying
+			// forms for diagnostics or rendering a street whose lights are gone.
+			if (const auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame) {
+				LightScene::ParkForShutdown();
+				return RemoteCell::Holds(a_cell);
+			}
+			if (detachingRemote && a_cell == RE::PlayerCharacter::GetSingleton()->GetParentCell()) {
+				logger::info("portal: {} kept loaded, not unloaded by the engine (the player is in it)", Probe::DescribeCell(a_cell));
+				return true;
+			}
+			if (!RemoteCell::Holds(a_cell)) {
+				return false;
+			}
+			logger::info("portal: {} kept loaded, not unloaded by the engine (held behind a door)", Probe::DescribeCell(a_cell));
+			return true;
+		}
+
+		void InstallUnloadHook()
+		{
+			// Its first 9 bytes, test rdx, rdx / je to its ret, are redone by the stub.
+			REL::Relocation<std::uintptr_t> unload{ REL::RelocationID(13623, 13721) };
+			const auto*                     code = reinterpret_cast<const std::uint8_t*>(unload.address());
+			std::int32_t                    toEnd = 0;
+			std::memcpy(&toEnd, code + 5, sizeof(toEnd));
+			Hooks::Require(code[0] == 0x48 && code[1] == 0x85 && code[2] == 0xD2 && code[3] == 0x0F && code[4] == 0x84 && code[9 + toEnd] == 0xC3, "portal: unload of a buffered cell (ID 13721)");
+			std::array<std::uint8_t, 59> stub{
+				0x51, 0x52, 0x41, 0x50, 0x41, 0x51,  // push rcx, rdx, r8, r9
+				0x48, 0x83, 0xEC, 0x28,              // sub rsp, 28h
+				0x48, 0x89, 0xD1,                    // mov rcx, rdx (the cell)
+				0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,  // mov rax, KeepHeld
+				0xFF, 0xD0,                          // call rax
+				0x48, 0x83, 0xC4, 0x28,              // add rsp, 28h
+				0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,  // pop r9, r8, rdx, rcx
+				0x84, 0xC0,                          // test al, al
+				0x75, 0x13,                          // jnz ret
+				0x48, 0x85, 0xD2,                    // test rdx, rdx (the original's)
+				0x74, 0x0E,                          // jz ret
+				0xFF, 0x25, 0, 0, 0, 0,              // jmp [rip]
+				0, 0, 0, 0, 0, 0, 0, 0,              //   ID 13721 + 9
+				0xC3                                 // ret
+			};
+			const auto keep = reinterpret_cast<std::uintptr_t>(&KeepHeld);
+			const auto resume = unload.address() + 9;
+			std::memcpy(stub.data() + 15, &keep, sizeof(keep));
+			std::memcpy(stub.data() + 50, &resume, sizeof(resume));
+			auto& trampoline = SKSE::GetTrampoline();
+			auto* copy = trampoline.allocate(stub.size());
+			std::memcpy(copy, stub.data(), stub.size());
+			trampoline.write_branch<5>(unload.address(), reinterpret_cast<std::uintptr_t>(copy));
+		}
+	}
+
+	bool RemoteCell::Holds(const RE::TESObjectCELL* a_cell)
+	{
+		return a_cell && (std::ranges::find(held, a_cell) != held.end() || std::ranges::find(keptGrid, a_cell) != keptGrid.end() || a_cell == handedRoom);
+	}
+
+	void RemoteCell::InstallGridHook()
+	{
+		REL::Relocation<std::uintptr_t> graphSite{ REL::RelocationID(18518, 18976), REL::Relocate(0x135, 0x140) };
+		Hooks::RequireCall(graphSite.address(), REL::RelocationID(99741, 106385), "portal: room graph on attach");
+		// Protect only the cells held for glass and the player's scene graph.
+		// No grid reuse, deferred loading or suppression of cell events.
+		InstallUnloadHook();
+		AttachGraphHook::func = SKSE::GetTrampoline().write_call<5>(graphSite.address(), AttachGraphHook::Thunk);
+	}
+}

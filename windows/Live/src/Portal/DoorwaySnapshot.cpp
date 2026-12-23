@@ -1,0 +1,1894 @@
+#include "Portal/DoorwaySnapshot.h"
+
+#include "Paths.h"
+#include "Render/Backend.h"
+#include "Portal/DoorwayColor.h"
+#include "Render/SceneDepth.h"
+
+#include <DirectXPackedVector.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+namespace
+{
+	// Small on purpose: shown blurred, a hundred texels across are all it needs. A room door's
+	// picture (the capture camera's) is 2.4 MB on disk at that size, 3.2 MB of video memory with its
+	// mipmaps. Larger in the menu ([Portals] iDoorwayPictureHeight) for a sharper picture, at the
+	// cost of both: sixteen times that at the largest size.
+	constexpr int kDefaultHeight = 128;
+	constexpr int kMinHeight = 32;
+	constexpr int kMaxHeight = 512;
+	// The menu sets it on the render thread; Capture reads it on the main thread.
+	std::atomic<int> pictureHeight{ kDefaultHeight };
+	// A doorway's shape: three quarters as wide as high, or wider (a double door, a city gate: at
+	// three quarters its picture had a third or less of the texels across that it had up, the
+	// street seen through Solitude's gate smeared sideways). Its own shape there, in sixteenths.
+	constexpr float kNarrowest = 0.75f;
+	constexpr float kWidest = 3.0f;
+	float AspectOf(const std::array<RE::NiPoint3, 4>& a_corners)
+	{
+		const float aspect = (a_corners[1] - a_corners[0]).Length() / (a_corners[2] - a_corners[0]).Length();
+		return std::clamp(std::round(aspect * 16.0f) / 16.0f, kNarrowest, kWidest);
+	}
+	UINT WidthFor(UINT a_height) { return a_height * 3 / 4; }
+	constexpr std::uint32_t kMagic = 0x57445353;  // "SSDW"
+	// 2: alpha is how far behind the doorway each texel's surface is, and the header is followed by
+	// where the picture was taken from and the part of the door's plane it covers. A version 1
+	// picture is drawn flat until it is taken again. 3: as 2, taken without the room's people. 4:
+	// without the room's front wall (a capture camera's of an older version is taken again). 5: the
+	// sky left out of a texel's average where anything else is in it; a gate's from further back.
+	constexpr std::uint32_t kVersion = 5;
+
+	// A place in the doorway's own terms: across and up as fractions of its width and height from
+	// the bottom corner, and the distance behind it (negative in front). The door's corners move
+	// with the door between sessions; where the picture was taken from has to move with them.
+	using DoorwayPlace = std::array<float, 3>;
+
+	// The plain colour stands this far behind the doorway, seen from in front of its middle: a
+	// back wall at a room's depth, the outdoors further off. Something for the eye to look past.
+	constexpr DoorwayPlace kPlainEye{ 0.5f, 0.55f, -150.0f };
+	constexpr float        kPlainBehindRoom = 400.0f;
+	constexpr float        kPlainBehindOutdoors = 3000.0f;
+
+	// The part of the door's plane a picture covers, in the doorway's widths and heights from its
+	// bottom corner: left, right, bottom, top. Just the doorway: a picture taken with the player's
+	// view of a merged room (no longer taken: the room's people were in it), or a version 1 one.
+	using Extent = std::array<float, 4>;
+	constexpr Extent kDoorwayOnly{ 0.0f, 1.0f, 0.0f, 1.0f };
+	// The capture camera's: one and a quarter doorway widths to either side, three quarters of its
+	// height above, seen from in front of its middle. Stepping aside shows the room's side beyond
+	// the doorway's edge, and coming close its ceiling; rays at up to about 55 degrees through the
+	// doorway land in it. Not below: under the threshold is under the floor. From 80 units out
+	// (a 130 degree view) the room beyond a few steps came out in a patch of thirty texels in the
+	// middle, a dark smear in the doorway.
+	struct CameraShape
+	{
+		Extent extent;
+		float  back;  // how far in front of the doorway it stands
+		bool   atEye;  // at the height of the eye it is taken for, not the doorway's middle
+	};
+	constexpr CameraShape kRoomCamera{ { -1.25f, 2.25f, 0.0f, 1.75f }, 150.0f, false };
+	// A city gate's is seen from down the road, and what is behind it is a street thousands of
+	// units deep: from the room's place the city beyond the gatehouse came out in a patch of ninety
+	// texels, drawn nine times larger on screen from where a gate is walked up to. From about that
+	// far back the far side keeps its size; the narrower view still covers a player at the gate.
+	// At the road's eye height: Whiterun's road is below the gate's threshold, and from the
+	// doorway's middle the gatehouse's inner arch hid the street that the eye sees under it (the
+	// eye's rays ran off the picture's top, its edge drawn out in streaks).
+	constexpr CameraShape kGateCamera{ { -0.75f, 1.75f, 0.0f, 1.75f }, 1000.0f, true };
+	const CameraShape&    CameraOf(bool a_gate) { return a_gate ? kGateCamera : kRoomCamera; }
+
+	// a_eyeUp: the eye's height in the doorway's heights (Frame::PlaceOf).
+	DoorwayPlace PlaceOf(const CameraShape& a_shape, float a_eyeUp)
+	{
+		return { 0.5f, a_shape.atEye ? std::clamp(a_eyeUp, 0.0f, 1.0f) : 0.5f, -a_shape.back };
+	}
+	// Its texels per doorway against the size set: taken once and kept, and seen at more of an angle
+	// than the doorway straight on (stretched further).
+	constexpr float kCameraDensity = 2.0f;
+
+	// A picture's size in texels: the doorway at the size set ([Portals] iDoorwayPictureHeight) and
+	// its shape (AspectOf), times the extent.
+	std::pair<UINT, UINT> SizeFor(const Extent& a_extent, int a_doorwayHeight, float a_aspect)
+	{
+		constexpr float density = kCameraDensity;
+		return { static_cast<UINT>(std::lround(a_doorwayHeight * a_aspect * density * (a_extent[1] - a_extent[0]))),
+			static_cast<UINT>(std::lround(a_doorwayHeight * density * (a_extent[3] - a_extent[2]))) };
+	}
+
+	// A picture's file as read (ReadPicture).
+	struct Loaded
+	{
+		std::vector<std::uint16_t> texels;
+		UINT                       width = 0;
+		UINT                       height = 0;
+		DoorwayPlace               takenFrom{};
+		Extent                     extent{};
+		std::uint32_t              version = 0;
+		float                      brightness = 0.0f;
+	};
+
+	struct Picture
+	{
+		ID3D11Texture2D*                      texture = nullptr;
+		ID3D11ShaderResourceView*             view = nullptr;
+		std::chrono::steady_clock::time_point taken{};
+		std::chrono::steady_clock::time_point used{};  // last drawn or taken (ForgetUnused)
+		bool                                  diskTried = false;
+		std::future<std::optional<Loaded>>    reading;  // from disk, off the main thread (Find)
+		// Its own: one loaded from disk or taken before the size was changed keeps the old one.
+		UINT         width = 0;
+		UINT         height = 0;
+		DoorwayPlace takenFrom{};
+		Extent        extent = kDoorwayOnly;
+		std::uint32_t version = kVersion;
+		float         brightness = 0.0f;  // RoomBrightness; 0 until its texels have been on the CPU
+	};
+	std::unordered_map<std::string, Picture> pictures;
+
+	struct Readback
+	{
+		std::string      key;
+		ID3D11Texture2D* staging = nullptr;
+		UINT             width = 0;
+		UINT             height = 0;
+		DoorwayPlace     takenFrom{};
+		Extent           extent{};
+		int              frames = 0;
+		std::chrono::steady_clock::time_point taken{};  // the picture's Picture::taken
+	};
+	std::vector<Readback> readbacks;
+
+	// Files being written off the main thread (WriteReadbacks), as they are read (Find).
+	struct Writing
+	{
+		std::filesystem::path path;
+		std::future<bool>     done;
+	};
+	std::vector<Writing> writing;
+
+	// Set by Capture, taken by the portal pass (TakeCaptureRequest); both on the render thread.
+	std::optional<Portal::Snapshot::CaptureCamera> captureWanted;
+	// Where that camera stood, for the frame drawn with it: placed again from the eye a frame on,
+	// a gate's moved with the player and the picture's corners missed what was drawn.
+	std::pair<RE::FormID, DoorwayPlace> wantedFrom{};
+
+	// The doorway's frame: corner 0 and its edges, and its normal turned away from a_eye (so the
+	// same whichever order the corners come in for the side it is seen from).
+	struct Frame
+	{
+		RE::NiPoint3 origin;
+		RE::NiPoint3 across;
+		RE::NiPoint3 up;
+		RE::NiPoint3 inward;
+
+		Frame(const std::array<RE::NiPoint3, 4>& a_corners, const RE::NiPoint3& a_eye) :
+			origin(a_corners[0]), across(a_corners[1] - a_corners[0]), up(a_corners[2] - a_corners[0])
+		{
+			inward = across.Cross(up);
+			inward.Unitize();
+			if (inward.Dot((a_corners[0] + a_corners[3]) * 0.5f - a_eye) < 0.0f) {
+				inward = inward * -1.0f;
+			}
+		}
+
+		DoorwayPlace PlaceOf(const RE::NiPoint3& a_point) const
+		{
+			const auto offset = a_point - origin;
+			return { offset.Dot(across) / across.SqrLength(), offset.Dot(up) / up.SqrLength(), offset.Dot(inward) };
+		}
+
+		RE::NiPoint3 PointAt(const DoorwayPlace& a_place) const
+		{
+			return origin + across * a_place[0] + up * a_place[1] + inward * a_place[2];
+		}
+	};
+
+	// Looking along the doorway's normal, so its plane is parallel to the image: the picture's
+	// texels are evenly spread over the door's plane, as the draw reads them.
+	Portal::Snapshot::CaptureCamera CameraFor(RE::FormID a_door, const Frame& a_frame, const CameraShape& a_shape, const DoorwayPlace& a_place)
+	{
+		Portal::Snapshot::CaptureCamera camera;
+		camera.door = a_door;
+		const float width = a_frame.across.Length();
+		const float height = a_frame.up.Length();
+		const auto  forward = a_frame.inward;
+		const auto  up = a_frame.up / height;
+		const auto  right = forward.Cross(up);  // an NiCamera's columns: forward, up, right
+		for (int row = 0; row < 3; ++row) {
+			camera.transform.rotate.entry[row][0] = forward[row];
+			camera.transform.rotate.entry[row][1] = up[row];
+			camera.transform.rotate.entry[row][2] = right[row];
+		}
+		camera.transform.translate = a_frame.PointAt(a_place);
+		camera.transform.scale = 1.0f;
+		// The doorway's across may run either way on screen.
+		const float acrossOnScreen = right.Dot(a_frame.across) / width;
+		const float side0 = acrossOnScreen * (a_shape.extent[0] - a_place[0]) * width / a_shape.back;
+		const float side1 = acrossOnScreen * (a_shape.extent[1] - a_place[0]) * width / a_shape.back;
+		camera.left = std::min(side0, side1);
+		camera.right = std::max(side0, side1);
+		camera.bottom = (a_shape.extent[2] - a_place[1]) * height / a_shape.back;
+		camera.top = (a_shape.extent[3] - a_place[1]) * height / a_shape.back;
+		camera.toDoorway = a_shape.back;
+		return camera;
+	}
+
+	// Where a place on the door's plane is in the capture camera's image, in clip space.
+	std::array<float, 4> CameraClip(const Portal::Snapshot::CaptureCamera& a_camera, const Frame& a_frame, float a_across, float a_up)
+	{
+		const auto  point = a_frame.PointAt({ a_across, a_up, 0.0f });
+		const auto  offset = point - a_camera.transform.translate;
+		const auto& rotate = a_camera.transform.rotate;
+		const float ahead = offset.x * rotate.entry[0][0] + offset.y * rotate.entry[1][0] + offset.z * rotate.entry[2][0];
+		const float up = (offset.x * rotate.entry[0][1] + offset.y * rotate.entry[1][1] + offset.z * rotate.entry[2][1]) / ahead;
+		const float right = (offset.x * rotate.entry[0][2] + offset.y * rotate.entry[1][2] + offset.z * rotate.entry[2][2]) / ahead;
+		return { 2.0f * (right - a_camera.left) / (a_camera.right - a_camera.left) - 1.0f, 2.0f * (up - a_camera.bottom) / (a_camera.top - a_camera.bottom) - 1.0f, 0.0f, 1.0f };
+	}
+
+	struct Pipeline
+	{
+		ID3D11VertexShader*      captureVS = nullptr;
+		ID3D11PixelShader*       capturePS = nullptr;
+		ID3D11Buffer*            captureConstants = nullptr;
+		ID3D11Texture2D*         target = nullptr;  // at the size pictures are taken at now (EnsureTarget)
+		ID3D11RenderTargetView*  targetView = nullptr;
+		UINT                     targetWidth = 0;
+		UINT                     targetHeight = 0;
+		ID3D11VertexShader*      drawVS = nullptr;
+		ID3D11PixelShader*       drawPS = nullptr;
+		ID3D11InputLayout*       layout = nullptr;
+		ID3D11Buffer*            vertices = nullptr;
+		ID3D11Buffer*            drawConstants = nullptr;
+		ID3D11SamplerState*      sampler = nullptr;
+		ID3D11DepthStencilState* depthWrite = nullptr;
+		ID3D11DepthStencilState* depthTest = nullptr;
+		ID3D11DepthStencilState* noDepth = nullptr;
+		ID3D11BlendState*        blend = nullptr;
+		ID3D11BlendState*        opaque = nullptr;
+		ID3D11RasterizerState*   raster = nullptr;
+		bool                     failed = false;
+	} pipeline;
+
+	// "Skyrim.esm|01A6FB": the same door whatever the load order (as the door corrections).
+	std::string DoorKey(RE::FormID a_door)
+	{
+		auto* form = RE::TESForm::LookupByID(a_door);
+		auto* file = form ? form->GetFile(0) : nullptr;
+		if (!file) {
+			return std::format("{:08X}", a_door);
+		}
+		return std::format("{}|{:06X}", file->GetFilename(), file->IsLight() ? (a_door & 0xFFF) : (a_door & 0xFFFFFF));
+	}
+
+	// The outdoors by the part of the day it is seen in; an interior looks the same at any hour.
+	constexpr std::array<const char*, 4> kParts{ "night", "dawn", "day", "dusk" };
+	int PartOfDay()
+	{
+		auto*       calendar = RE::Calendar::GetSingleton();
+		const float hour = calendar ? calendar->GetHour() : 12.0f;
+		return hour < 5.0f || hour >= 21.0f ? 0 : hour < 8.0f ? 1 : hour < 18.0f ? 2 : 3;
+	}
+
+	std::string KeyOf(RE::FormID a_door, bool a_outdoors, int a_part)
+	{
+		return DoorKey(a_door) + "#" + (a_outdoors ? kParts[a_part] : "inside");
+	}
+
+	std::filesystem::path Folder()
+	{
+		return Paths::PluginDirectory() / "HoldWindows_Views";
+	}
+
+	std::filesystem::path FileOf(const std::string& a_key)
+	{
+		std::string name = a_key;
+		for (auto& c : name) {
+			if (c == '|' || c == '#' || c == '\\' || c == '/' || c == ':') {
+				c = '_';
+			}
+		}
+		return Folder() / Paths::Widen(name + Portal::DoorwayColor::CacheSuffix() + ".ssdw");
+	}
+
+	ID3D11DeviceContext* Context()
+	{
+		return reinterpret_cast<ID3D11DeviceContext*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().context);
+	}
+
+	// The engine holds the device for the whole session; the reference taken here isn't kept.
+	ID3D11Device* Device()
+	{
+		auto*         context = Context();
+		ID3D11Device* device = nullptr;
+		if (context) {
+			context->GetDevice(&device);
+		}
+		if (device) {
+			device->Release();
+		}
+		return device;
+	}
+
+	template <class T>
+	void Release(T*& a_object)
+	{
+		if (a_object) {
+			a_object->Release();
+			a_object = nullptr;
+		}
+	}
+
+	// Below the darkest a texel is counted as: black (an unlit corner) would pull the mean to 0.
+	constexpr float kDarkest = 1e-3f;
+
+	// RoomBrightness of a picture's texels (RGBA16F, alpha how far behind the doorway).
+	// Every fourth texel each way: all of them were ~10 ms of the first frame after walking out of
+	// Belethor's, for the pictures of the doors around read from disk in that frame.
+	float Brightness(const void* a_texels, UINT a_width, UINT a_height, std::size_t a_rowPitch)
+	{
+		using DirectX::PackedVector::XMConvertHalfToFloat;
+		constexpr UINT kStep = 4;
+		double sum = 0.0;
+		std::size_t count = 0;
+		for (UINT y = 0; y < a_height; y += kStep) {
+			const auto* row = reinterpret_cast<const std::uint16_t*>(static_cast<const char*>(a_texels) + y * a_rowPitch);
+			for (UINT x = 0; x < a_width; x += kStep) {
+				const auto* texel = row + x * 4;
+				// Nothing there (no wall of the room's beyond the capture camera's edge): not part of it.
+				if (XMConvertHalfToFloat(texel[3]) >= 20000.0f) {
+					continue;
+				}
+				const float luminance = 0.2126f * XMConvertHalfToFloat(texel[0]) + 0.7152f * XMConvertHalfToFloat(texel[1]) + 0.0722f * XMConvertHalfToFloat(texel[2]);
+				sum += std::log(std::max(luminance, kDarkest));
+				++count;
+			}
+		}
+		return count ? static_cast<float>(std::exp(sum / count)) : 0.0f;
+	}
+
+	// With mipmaps: where the eye's ray stretches a row of texels across the screen (leaving the
+	// picture at its side, or sliding off a near thing's edge onto the room behind it) the draw
+	// blurs by how far, from a smaller mip. Sampled sharp there, the row showed as streaks.
+	bool MakeView(ID3D11Device* a_device, Picture& a_picture, const void* a_texels, UINT a_width, UINT a_height)
+	{
+		D3D11_TEXTURE2D_DESC desc{ a_width, a_height, 0, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0,
+			D3D11_RESOURCE_MISC_GENERATE_MIPS };
+		if (FAILED(a_device->CreateTexture2D(&desc, nullptr, &a_picture.texture))) {
+			return false;
+		}
+		if (FAILED(a_device->CreateShaderResourceView(a_picture.texture, nullptr, &a_picture.view))) {
+			// Kept without its view, the picture counted as never taken (Capture's retake test asks
+			// for the view) while its texture stopped MakeView being tried again: captured, written
+			// and logged every frame.
+			Release(a_picture.texture);
+			return false;
+		}
+		if (a_texels) {
+			auto* context = Context();
+			context->UpdateSubresource(a_picture.texture, 0, nullptr, a_texels, a_width * 8, 0);
+			context->GenerateMips(a_picture.view);
+		}
+		a_picture.width = a_width;
+		a_picture.height = a_height;
+		return true;
+	}
+
+	// Pictures of doors not looked at for a while are let go; they are on disk for the next time.
+	// Kept for the whole session, every door ever passed held its texture: a walk through a city
+	// at the largest size took gigabytes of video memory.
+	void ForgetUnused()
+	{
+		constexpr auto kKeptUnused = std::chrono::seconds(60);
+		constexpr auto kLookedAtEvery = std::chrono::seconds(5);
+		static std::chrono::steady_clock::time_point lookedAt;
+		const auto                                   now = std::chrono::steady_clock::now();
+		if (now - lookedAt < kLookedAtEvery) {
+			return;
+		}
+		lookedAt = now;
+		std::erase_if(pictures, [&](auto& a_entry) {
+			auto& picture = a_entry.second;
+			// One just taken is still being read back for its file.
+			if (now - picture.used < kKeptUnused || std::ranges::contains(readbacks, a_entry.first, &Readback::key)) {
+				return false;
+			}
+			Release(picture.view);
+			Release(picture.texture);
+			return true;
+		});
+	}
+
+	// Set by DeleteAll on the menu's thread; the pictures and readbacks are the main thread's.
+	std::atomic<bool> forgetAllWanted;
+
+	// After DeleteAll: kept in memory, a door went on showing its old picture, and a readback still
+	// in flight wrote its file back. A file still being written is let finish and deleted again.
+	void ForgetAllIfDeleted()
+	{
+		if (!forgetAllWanted.exchange(false)) {
+			return;
+		}
+		for (auto& [key, picture] : pictures) {
+			Release(picture.view);
+			Release(picture.texture);
+		}
+		pictures.clear();
+		for (auto& readback : readbacks) {
+			readback.staging->Release();
+		}
+		readbacks.clear();
+		for (auto& write : writing) {
+			write.done.wait();
+			std::error_code error;
+			std::filesystem::remove(write.path, error);
+		}
+		writing.clear();
+	}
+
+	// Any thread: only its arguments and the file. Whatever size it was taken at: after the size is
+	// changed a door shows its old picture until it is taken again, rather than the plain colour.
+	std::optional<Loaded> ReadPicture(const std::filesystem::path& a_path, bool a_brightness)
+	{
+		std::ifstream file(a_path, std::ios::binary);
+		std::uint32_t header[4]{};
+		// No larger than the largest ever written, the capture camera's at the largest size: a
+		// damaged file's header asked for gigabytes of texels before its read could fail.
+		const auto [widest, highest] = SizeFor(kRoomCamera.extent, kMaxHeight, kWidest);  // the room's is the wider
+		// From version 2 on, with where it was taken from and its extent. One of the doorway
+		// alone (or a version 1 one, before the extent) was taken with the player's view, the
+		// room's people in it: the plain colour until the capture camera's replaces it.
+		float  place[4]{};
+		Loaded loaded;
+		loaded.extent = kDoorwayOnly;
+		if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) || header[0] != kMagic || header[1] < 2 || header[1] > kVersion || header[2] < 1 || header[2] > widest ||
+			header[3] < 1 || header[3] > highest || !file.read(reinterpret_cast<char*>(place), sizeof(place)) ||
+			!file.read(reinterpret_cast<char*>(loaded.extent.data()), sizeof(loaded.extent)) || loaded.extent == kDoorwayOnly) {
+			return std::nullopt;
+		}
+		loaded.texels.resize(std::size_t{ header[2] } * header[3] * 4);
+		if (!file.read(reinterpret_cast<char*>(loaded.texels.data()), loaded.texels.size() * sizeof(std::uint16_t))) {
+			return std::nullopt;
+		}
+		loaded.width = header[2];
+		loaded.height = header[3];
+		loaded.version = header[1];
+		loaded.takenFrom = { place[0], place[1], place[2] };
+		if (a_brightness) {
+			loaded.brightness = Brightness(loaded.texels.data(), loaded.width, loaded.height, std::size_t{ loaded.width } * 8);
+		}
+		return loaded;
+	}
+
+	// Main thread: a_picture's file read (Find) is done, its picture made if it had one.
+	bool StillReading(ID3D11Device* a_device, Picture& a_picture)
+	{
+		if (!a_picture.reading.valid()) {
+			return false;
+		}
+		if (a_picture.reading.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+			return true;
+		}
+		if (auto loaded = a_picture.reading.get(); loaded && MakeView(a_device, a_picture, loaded->texels.data(), loaded->width, loaded->height)) {
+			a_picture.takenFrom = loaded->takenFrom;
+			a_picture.extent = loaded->extent;
+			a_picture.version = loaded->version;
+			a_picture.brightness = loaded->brightness;
+		}
+		return false;
+	}
+
+	// The door's picture for this part of the day, read from disk the first time it is asked for;
+	// another part's when this one was never taken (a door first passed at night). Read off the
+	// main thread: read in the frame, the five doors around Whiterun's market stopped the game for
+	// 23 ms once the street was merged into Belethor's. Until a read is done the doorway has the
+	// plain colour, as a door with no picture; Prefetch starts it before the doorway is shown.
+	Picture* Find(ID3D11Device* a_device, RE::FormID a_door, bool a_outdoors)
+	{
+		ForgetAllIfDeleted();
+		ForgetUnused();
+		const int part = PartOfDay();
+		std::array<int, 4> order{ part, (part + 1) % 4, (part + 3) % 4, (part + 2) % 4 };
+		for (int i = 0; i < (a_outdoors ? 4 : 1); ++i) {
+			const auto key = KeyOf(a_door, a_outdoors, order[i]);
+			auto&      picture = pictures[key];
+			picture.used = std::chrono::steady_clock::now();
+			if (!picture.view && !std::exchange(picture.diskTried, true)) {
+				picture.reading = std::async(std::launch::async, ReadPicture, FileOf(key), !a_outdoors);
+			}
+			// Another part's only once this one is known to be missing.
+			if (StillReading(a_device, picture)) {
+				return nullptr;
+			}
+			if (picture.view) {
+				return &picture;
+			}
+		}
+		return nullptr;
+	}
+
+	constexpr std::size_t kCaptureConstants = 20;
+	constexpr std::size_t kDrawConstants = 216;
+
+	bool EnsurePipeline(ID3D11Device* a_device)
+	{
+		if (pipeline.captureVS || pipeline.failed) {
+			return !pipeline.failed;
+		}
+		// Capture: each texel of the picture is the capture camera's view of the door's plane at that
+		// place, averaged over 4x4 points. Alpha: how far behind the doorway the surface seen there
+		// is.
+		static const char captureSource[] = R"(
+			Texture2D<float4> Scene : register(t0);
+			Texture2D<float>  Depth : register(t1);
+			SamplerState      Linear : register(s0);
+			cbuffer Capture : register(b0)
+			{
+				float4 Corner0;  // clip space: the picture's bottom
+				float4 Corner1;  // bottom, across
+				float4 Corner2;  // top
+				float4 Out;      // xy: the picture's size; z: depth runs 1 near to 0 far (Render::SceneDepthReversed)
+				// x, y: the portal pass's near and far; w: the capture camera's distance to the doorway
+				// (looking along its normal)
+				float4 Portal;
+			};
+			// The sky and what is too far to tell apart from it; within half precision.
+			static const float kFar = 30000;
+			float4 VS(uint id : SV_VertexID) : SV_Position
+			{
+				float2 p = float2((id << 1) & 2, id & 2);
+				return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+			}
+			// a_uv: in the portal pass's target, which its image fills at any render scale.
+			float Behind(float2 a_uv)
+			{
+				float2 size;
+				Depth.GetDimensions(size.x, size.y);
+				float depth = Depth.Load(int3(clamp(a_uv * size, 0, size - 1), 0));
+				// As the doorway quad reads it (PortalRender): the distance along the view axis. The
+				// portal pass's target is made like the scene's depth, reversed with it (read as it
+				// is: 1 - depth rounds to 1 far away).
+				const bool reversed = Out.z > 0.5;
+				if (reversed ? depth <= 0 : depth >= 1)
+					return kFar;
+				float viewDistance = reversed ? Portal.x * Portal.y / max(Portal.x + depth * (Portal.y - Portal.x), 1e-3) :
+				                                Portal.x * Portal.y / max(Portal.y - depth * (Portal.y - Portal.x), 1e-3);
+				// In front of the doorway (its frame, a leaf swung towards the eye): at it.
+				return clamp(viewDistance - Portal.w, 1, kFar);
+			}
+			float4 PS(float4 position : SV_Position) : SV_Target
+			{
+				float3 sum = 0;
+				float3 nearSum = 0;
+				float  nearness = 0;
+				float  count = 0;
+				[unroll] for (int i = 0; i < 4; ++i)
+				[unroll] for (int j = 0; j < 4; ++j) {
+					float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4) / Out.xy;
+					float4 clip = Corner0 + uv.x * (Corner1 - Corner0) + (1 - uv.y) * (Corner2 - Corner0);
+					float2 ndc = clip.xy / clip.w;
+					float2 at = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+					float3 color = Scene.SampleLevel(Linear, at, 0).rgb;
+					float  behind = Behind(at);
+					sum += color;
+					if (behind < kFar) {
+						nearSum += color;
+						nearness += 1 / behind;
+						++count;
+					}
+				}
+#ifdef DOOR_CS_COLOR
+				sum = DoorStore(sum);
+				nearSum = DoorStore(nearSum);
+#endif
+				if (count == 0)
+					return float4(max(sum / 16, 0), kFar);
+				// The sky left out where anything else is: through a gate the real sky is shown where
+				// the picture has none (Draw), and a roof's edge averaged with the portal pass's flat
+				// sky colour stood in it as a blue fringe. Averaged as nearness: a lamp in front of a
+				// wall far behind it isn't pulled away to the wall.
+				return float4(max(nearSum / count, 0), count / nearness);
+			}
+		)";
+		// Draw: the picture blurred (or the plain colour) in the doorway, as the space behind it in
+		// relief. The doorway's own depth is kept (written, so what is drawn later is hidden behind
+		// it as by a wall there); the motion is the surface's seen through it.
+		static const char drawSource[] = R"(
+			Texture2D<float4> Picture : register(t0);
+			SamplerState      Linear : register(s0);
+			cbuffer Draw : register(b0)
+			{
+				row_major float4x4 ViewProj;          // as drawn (jittered)
+				row_major float4x4 ViewProjUnjittered;
+				row_major float4x4 PreviousViewProj;  // unjittered, relative to the previous eye
+				float4             EyeDelta;          // this frame's eye - the previous frame's
+				float4             Fog;               // as the engine's FogParam
+				float4             Plain;             // rgb: the colour without a picture; w: 1 = the picture
+				float4             Params;            // x: alpha; yz: a texel's size
+				float4             FogNear;
+				float4             FogFar;
+				float4             Origin;            // xyz: the doorway's bottom corner, camera-relative; w: 1 = the picture has depth
+				float4             Across;            // xyz: its bottom edge; w: 1 / its length squared
+				float4             Up;                // xyz: its side going up; w: 1 / its length squared
+				float4             Inward;            // xyz: its normal, away from the eye; w: how far behind it the picture was taken from (negative)
+				float4             TakenFrom;         // xyz: where, camera-relative; w: how far behind the doorway the plain colour stands
+				float4             Look;              // x: Adaptation::Kind; y: daylight; z: 1 = the outdoors behind; w: the picture's light now against when taken
+				float4             Extent;            // the part of the door's plane the picture covers, as Extent
+				float4             Gate;              // x: 1 = a city gate (the same sky on both sides)
+				float4             MaskRooms[4];      // per merged room (Mask): x planes, y 1 = kept inside, z 1 = dropped
+				float4             MaskPlanes[24];    // six per room: xyz normal, w offset, camera-relative
+			};
+			static const float kFar = 30000;
+			struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; float3 world : TEXCOORD1; float depth : TEXCOORD2; };
+			Vertex VS(float3 world : POSITION, float2 uv : TEXCOORD0)
+			{
+				Vertex v;
+				v.position = mul(float4(world, 1), ViewProj);
+				v.uv = uv;
+				v.world = world;
+				v.depth = v.position.w;
+				return v;
+			}
+			// The composite fogs the world by view depth (not distance); the doorway at its own depth
+			// matches the wall around it.
+			float3 Fogged(float3 color, float depth)
+			{
+				if (Fog.w <= 0)
+					return color;
+				float f = min(Fog.w, pow(saturate(depth * Fog.y - Fog.x), Fog.z));
+				#ifdef DOOR_CS_COLOR
+				return DoorFog(color, lerp(FogNear.rgb, FogFar.rgb, f), f);
+#else
+				return lerp(color, lerp(FogNear.rgb, FogFar.rgb, f), f);
+#endif
+			}
+			struct Pixel { float4 color : SV_Target0; float2 motion : SV_Target1; };
+			// Cubic B-spline filtering from four bilinear reads (GPU Gems 2, ch. 20). Bilinear alone,
+			// magnified ten times and more, showed every texel as a patch with creases at its edges;
+			// the B-spline is smooth across them.
+			// At mip a_level (fractional: the B-spline of the two around it, blended).
+			float3 SampleSmoothAt(float2 uv, float a_level)
+			{
+				float2 texel = Params.yz * exp2(a_level);
+				float2 p = uv / texel - 0.5;
+				float2 i = floor(p);
+				float2 f = p - i;
+				float2 w0 = (1 - f) * (1 - f) * (1 - f) / 6;
+				float2 w1 = (4 - 6 * f * f + 3 * f * f * f) / 6;
+				float2 w3 = f * f * f / 6;
+				float2 w2 = 1 - w0 - w1 - w3;
+				float2 g0 = w0 + w1;
+				float2 g1 = w2 + w3;
+				float2 t0 = (i + 0.5 - 1 + w1 / g0) * texel;
+				float2 t1 = (i + 0.5 + 1 + w3 / g1) * texel;
+				return g0.y * (g0.x * Picture.SampleLevel(Linear, t0, a_level).rgb + g1.x * Picture.SampleLevel(Linear, float2(t1.x, t0.y), a_level).rgb) +
+				       g1.y * (g0.x * Picture.SampleLevel(Linear, float2(t0.x, t1.y), a_level).rgb + g1.x * Picture.SampleLevel(Linear, t1, a_level).rgb);
+			}
+			float3 SampleSmooth(float2 uv, float a_level)
+			{
+				float below = floor(a_level);
+				return lerp(SampleSmoothAt(uv, below), SampleSmoothAt(uv, below + 1), a_level - below);
+			}
+			float2 PictureUV(float3 p)
+			{
+				float3 d = p - Origin.xyz;
+				float2 inDoorway = float2(dot(d, Across.xyz) * Across.w, dot(d, Up.xyz) * Up.w);
+				return float2((inDoorway.x - Extent.x) / (Extent.y - Extent.x), 1 - (inDoorway.y - Extent.z) / (Extent.w - Extent.z));
+			}
+			float StoredBehind(float2 uv)
+			{
+				if (Plain.w < 0.5)
+					return TakenFrom.w;
+				// A picture without depth: everything at the doorway, drawn flat as before.
+				if (Origin.w < 0.5)
+					return 0;
+				// Through a gate a roof or an arch stands against the sky: read between them, the
+				// depth made a slope to the sky that rays landed on, in dashes along every edge.
+				if (Gate.x > 0.5)
+					return Picture.Load(int3(clamp(uv / Params.yz, 0, 1 / Params.yz - 1), 0)).a;
+				return Picture.SampleLevel(Linear, uv, 0).a;
+			}
+			// Along the eye's ray past the doorway, the place its points are seen at from where the
+			// picture was taken moves in a straight line across the picture: from where the ray
+			// meets the doorway (t = 0) towards where it would at infinite distance (t = 1). t is
+			// also how far behind the doorway a point is, as h / (h + the distance the picture was
+			// taken from), so a stored distance converts to it directly.
+			float TOf(float a_behind) { return a_behind / (a_behind - Inward.w); }
+			// As the backend masks the shapes of the picture's space at the merged doorways: a door of
+			// the street standing in the room seen through another doorway of the same building isn't
+			// drawn over that room.
+			void Masked(float3 world)
+			{
+				[unroll] for (int r = 0; r < 4; ++r) {
+					if (MaskRooms[r].z > 0.5)
+						discard;
+					bool inside = MaskRooms[r].x > 0.5;
+					[unroll] for (int i = 0; i < 6; ++i) {
+						if (i < MaskRooms[r].x && dot(MaskPlanes[r * 6 + i].xyz, world) + MaskPlanes[r * 6 + i].w < 0)
+							inside = false;
+					}
+					if (MaskRooms[r].x > 0.5 && inside != (MaskRooms[r].y > 0.5))
+						discard;
+				}
+			}
+			Pixel PS(Vertex v)
+			{
+				Masked(v.world);
+				Pixel  p;
+				float3 dir = normalize(v.world);
+				// Grazing the doorway, infinitely far is off any picture; it is cut off at the sides anyway.
+				float  facing = max(dot(dir, Inward.xyz), 0.05);
+				float2 uvNear = PictureUV(v.world);
+				float2 uvFar = PictureUV(TakenFrom.xyz + dir * (-Inward.w / facing));
+				float2 delta = uvFar - uvNear;
+				// Past the picture's sides is what the doorway's sides hid where it was taken from: the
+				// ray takes the colour at the side it leaves by.
+				float  end = 1;
+				[unroll] for (int axis = 0; axis < 2; ++axis) {
+					if (delta[axis] > 1e-6)
+						end = min(end, (1 - uvNear[axis]) / delta[axis]);
+					else if (delta[axis] < -1e-6)
+						end = min(end, -uvNear[axis] / delta[axis]);
+				}
+				end = saturate(end);
+				float before = 0;
+				float t = end;
+				bool  hit = false;
+				[loop] for (int i = 1; i <= 24; ++i) {
+					float at = end * i / 24;
+					float surface = TOf(StoredBehind(uvNear + delta * at));
+					// Through a gate the eye looks under the gatehouse's arches from lower down than
+					// the picture was taken: the ray comes at an arch from behind, where the picture
+					// has the arch over the street it passes on to. As a solid reaching back forever
+					// the arch was drawn out over that street in streaks; a near thing is taken as a
+					// shell a few steps deep. A room's walls stay solid.
+					if (Gate.x > 0.5 && at - surface > 2.0 * end / 24) {
+						before = at;
+						continue;
+					}
+					if (at >= surface) {
+						hit = true;
+						t = at;
+						[unroll] for (int j = 0; j < 5; ++j) {
+							float middle = 0.5 * (before + t);
+							if (middle >= TOf(StoredBehind(uvNear + delta * middle)))
+								t = middle;
+							else
+								before = middle;
+						}
+						break;
+					}
+					before = at;
+				}
+				t = min(t, 0.9995);
+				float2 uv = uvNear + delta * t;
+				float  behind = min(t * -Inward.w / (1 - t), kFar);
+				float3 world = v.world + dir * (behind / facing);
+				// As the live gate (PortalRender's doorway quad): where the far side has nothing, the
+				// player's own worldspace shows, with the real sky. The portal pass's is a flat colour,
+				// and a picture's sky is of another hour and weather. A ray that met nothing in the
+				// picture has left it past what was taken: the world there is the nearest guess.
+				if (Gate.x > 0.5 && Plain.w > 0.5 && (!hit || behind >= kFar * 0.5))
+					discard;
+
+				float3 color;
+				if (Plain.w > 0.5) {
+					// How stretched the picture is here: across the screen the texels it reads run
+					// along one line and stand still along the other where the ray leaves the
+					// picture at its side, or slides off a near thing's edge onto the room behind.
+					// Sharp, a row of texels drawn out so read as streaks; blurred by how far, from
+					// a smaller mip, as a smear. Seen straight or at a slant (stretched twice or so)
+					// it stays sharp.
+					float2 alongX = ddx(uv) / Params.yz;
+					float2 alongY = ddy(uv) / Params.yz;
+					float  major = max(length(alongX), length(alongY));
+					float  minor = abs(alongX.x * alongY.y - alongX.y * alongY.x) / max(major, 1e-6);
+					float  level = major > 1e-6 ? clamp(log2(major / max(minor, major * 1e-3)) - 1.5, 0, 4) : 0;
+					float2 step = Params.yz * exp2(level);
+					// A little more blur on top: what changed since the picture was taken stays vague.
+					float3 sum = 0;
+					[unroll] for (int x = -1; x <= 1; ++x)
+					[unroll] for (int y = -1; y <= 1; ++y) {
+						sum += (2 - abs(x)) * (2 - abs(y)) * SampleSmooth(uv + float2(x, y) * step, level);
+					}
+					color = sum / 16;
+#ifdef DOOR_CS_COLOR
+					color = DoorRecall(DoorToWorld(color));
+#endif
+				} else if (Look.z > 0.5) {
+					// The outdoors: lighter up towards the sky.
+					color = Plain.rgb * lerp(1.2, 0.85, saturate(uv.y));
+				} else {
+					// A room: its floor lit from the doorway, its ceiling dark.
+					color = Plain.rgb * lerp(0.6, 1.2, saturate(uv.y));
+				}
+
+				// A picture as bright as the real space is now. Only the plain colour is made as an eye
+				// used to the player's space sees the other, eased out as it fades over the real space
+				// (which is drawn without it): the doorway brightens or dims into it like an eye
+				// adjusting. A picture got that too, and came out brighter or darker than the real
+				// space, its light already in it (taken in the same high dynamic range as the wall
+				// around it).
+#ifdef DOOR_CS_COLOR
+				if (Plain.w <= 0.5)
+					color = DoorRecall(color);
+#endif
+				color *= Look.w;
+				float  adapt = Plain.w > 0.5 ? 0 : Look.y * Params.x;
+				float  luminance = dot(color, float3(0.2126, 0.7152, 0.0722));
+				if (Look.x > 0.5 && Look.x < 1.5) {
+					// A room from the street by day: dim, dimmer the deeper in, but its lamps, fire
+					// and windows still bright.
+					float lit = saturate(luminance / 1.5);
+					float dark = 0.6 * lerp(1, exp(-behind / 800), 0.5);
+					color *= lerp(1, lerp(dark, 1, lit), adapt);
+				} else if (Look.x > 1.5) {
+					// CS post-processing already adapts the outdoor light.
+#ifdef DOOR_CS_V2
+					if (!DoorPost())
+#endif
+						color = lerp(color, luminance.xxx, 0.25 * adapt) * lerp(1, 1.6, adapt);
+				}
+
+				// The picture has the fog between where it was taken and what it shows already; the
+				// eye's own is up to the doorway.
+				p.color = float4(Fogged(color, v.depth), Params.x);
+#ifdef DOOR_CS_V2
+				if (Look.x > 1.5 && Look.z > .5)
+					p.color.rgb = DoorDaylight(p.color.rgb);
+#endif
+				float4 now = mul(float4(world, 1), ViewProjUnjittered);
+				float4 then = mul(float4(world + EyeDelta.xyz, 1), PreviousViewProj);
+				p.motion = float2(-0.5, 0.5) * (now.xy / now.w - then.xy / then.w);
+				return p;
+			}
+		)";
+		std::vector<ID3DBlob*> blobs;
+		const auto compile = [&](const char* a_source, std::size_t a_size, const char* a_entry, const char* a_profile) -> ID3DBlob* {
+			ID3DBlob* out = nullptr;
+			ID3DBlob* errors = nullptr;
+			if (FAILED(::D3DCompile(a_source, a_size, "SeamlessDoorway", nullptr, nullptr, a_entry, a_profile, 0, 0, &out, &errors))) {
+				logger::error("doorway snapshot: shader {} failed: {}", a_entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+				pipeline.failed = true;
+			}
+			if (errors) {
+				errors->Release();
+			}
+			if (out) {
+				blobs.push_back(out);
+			}
+			return out;
+		};
+		auto* captureVS = compile(captureSource, sizeof(captureSource) - 1, "VS", "vs_5_0");
+		auto* capturePS = Portal::DoorwayColor::preExposed ? Portal::DoorwayColor::Pixel(captureSource, "SeamlessCapture") : nullptr;
+		if (capturePS)
+			blobs.push_back(capturePS);
+		else
+			capturePS = compile(captureSource, sizeof(captureSource) - 1, "PS", "ps_5_0");
+		auto* drawVS = compile(drawSource, sizeof(drawSource) - 1, "VS", "vs_5_0");
+		auto* drawPS = Portal::DoorwayColor::Pixel(drawSource, "SeamlessDoorway");
+		if (drawPS)
+			blobs.push_back(drawPS);
+		else
+			drawPS = compile(drawSource, sizeof(drawSource) - 1, "PS", "ps_5_0");
+		if (!pipeline.failed) {
+			const D3D11_INPUT_ELEMENT_DESC elements[]{
+				{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+				{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+			};
+			D3D11_BUFFER_DESC    vertices{ sizeof(float) * 5 * 4, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+			D3D11_BUFFER_DESC    captureConstants{ sizeof(float) * kCaptureConstants, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+			D3D11_BUFFER_DESC    drawConstants{ sizeof(float) * kDrawConstants, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+			D3D11_SAMPLER_DESC   sampler{};
+			sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sampler.MaxLOD = D3D11_FLOAT32_MAX;
+			D3D11_DEPTH_STENCIL_DESC depthWrite{};
+			depthWrite.DepthEnable = TRUE;
+			depthWrite.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+			depthWrite.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+			D3D11_DEPTH_STENCIL_DESC depthTest = depthWrite;
+			depthTest.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+
+			D3D11_DEPTH_STENCIL_DESC noDepth{};
+			D3D11_BLEND_DESC         blend{};
+			blend.IndependentBlendEnable = TRUE;
+			blend.RenderTarget[0].BlendEnable = TRUE;
+			blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+			blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+			blend.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+			blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+			blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+			blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+			blend.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			D3D11_BLEND_DESC opaque{};
+			opaque.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			D3D11_RASTERIZER_DESC raster{};
+			raster.FillMode = D3D11_FILL_SOLID;
+			raster.CullMode = D3D11_CULL_NONE;
+			raster.DepthClipEnable = TRUE;
+			pipeline.failed =
+				FAILED(a_device->CreateVertexShader(captureVS->GetBufferPointer(), captureVS->GetBufferSize(), nullptr, &pipeline.captureVS)) ||
+				FAILED(a_device->CreatePixelShader(capturePS->GetBufferPointer(), capturePS->GetBufferSize(), nullptr, &pipeline.capturePS)) ||
+				FAILED(a_device->CreateVertexShader(drawVS->GetBufferPointer(), drawVS->GetBufferSize(), nullptr, &pipeline.drawVS)) ||
+				FAILED(a_device->CreatePixelShader(drawPS->GetBufferPointer(), drawPS->GetBufferSize(), nullptr, &pipeline.drawPS)) ||
+				FAILED(a_device->CreateInputLayout(elements, 2, drawVS->GetBufferPointer(), drawVS->GetBufferSize(), &pipeline.layout)) ||
+				FAILED(a_device->CreateBuffer(&vertices, nullptr, &pipeline.vertices)) || FAILED(a_device->CreateBuffer(&captureConstants, nullptr, &pipeline.captureConstants)) ||
+				FAILED(a_device->CreateBuffer(&drawConstants, nullptr, &pipeline.drawConstants)) || FAILED(a_device->CreateSamplerState(&sampler, &pipeline.sampler)) ||
+				FAILED(a_device->CreateDepthStencilState(&depthWrite, &pipeline.depthWrite)) || FAILED(a_device->CreateDepthStencilState(&depthTest, &pipeline.depthTest)) ||
+				FAILED(a_device->CreateDepthStencilState(&noDepth, &pipeline.noDepth)) || FAILED(a_device->CreateBlendState(&blend, &pipeline.blend)) ||
+				FAILED(a_device->CreateBlendState(&opaque, &pipeline.opaque)) || FAILED(a_device->CreateRasterizerState(&raster, &pipeline.raster));
+			if (pipeline.failed) {
+				logger::error("doorway snapshot: could not create the pipeline");
+			}
+		}
+		for (auto* blob : blobs) {
+			blob->Release();
+		}
+		return !pipeline.failed;
+	}
+
+	// Made anew when the size was changed.
+	bool EnsureTarget(ID3D11Device* a_device, UINT a_width, UINT a_height)
+	{
+		if (pipeline.targetView && pipeline.targetWidth == a_width && pipeline.targetHeight == a_height) {
+			return true;
+		}
+		Release(pipeline.targetView);
+		Release(pipeline.target);
+		D3D11_TEXTURE2D_DESC target{ a_width, a_height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+		if (FAILED(a_device->CreateTexture2D(&target, nullptr, &pipeline.target)) || FAILED(a_device->CreateRenderTargetView(pipeline.target, nullptr, &pipeline.targetView))) {
+			logger::error("doorway snapshot: could not create a {}x{} target", a_width, a_height);
+			Release(pipeline.target);
+			return false;
+		}
+		pipeline.targetWidth = a_width;
+		pipeline.targetHeight = a_height;
+		return true;
+	}
+
+	// The engine tracks what it has bound; everything touched here goes back exactly as it was.
+	class SavedState
+	{
+	public:
+		explicit SavedState(ID3D11DeviceContext* a_context) :
+			context(a_context)
+		{
+			context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, targets, &depthView);
+			context->OMGetDepthStencilState(&depthState, &stencilRef);
+			context->OMGetBlendState(&blendState, blendFactor, &sampleMask);
+			context->RSGetState(&rasterState);
+			context->RSGetViewports(&viewportCount, viewports);
+			context->VSGetShader(&vertexShader, nullptr, nullptr);
+			context->PSGetShader(&pixelShader, nullptr, nullptr);
+			context->GSGetShader(&geometryShader, nullptr, nullptr);
+			context->HSGetShader(&hullShader, nullptr, nullptr);
+			context->DSGetShader(&domainShader, nullptr, nullptr);
+			context->IAGetInputLayout(&layout);
+			context->IAGetPrimitiveTopology(&topology);
+			context->IAGetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
+			context->PSGetShaderResources(0, 2, textures);
+			context->PSGetSamplers(0, 1, &sampler);
+			context->PSGetConstantBuffers(0, 1, &psConstants);
+			context->VSGetConstantBuffers(0, 1, &vsConstants);
+		}
+		~SavedState()
+		{
+			context->PSSetShaderResources(0, 2, textures);
+			context->PSSetSamplers(0, 1, &sampler);
+			context->PSSetConstantBuffers(0, 1, &psConstants);
+			context->VSSetConstantBuffers(0, 1, &vsConstants);
+			context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, targets, depthView);
+			context->OMSetDepthStencilState(depthState, stencilRef);
+			context->OMSetBlendState(blendState, blendFactor, sampleMask);
+			context->RSSetState(rasterState);
+			context->RSSetViewports(viewportCount, viewports);
+			context->VSSetShader(vertexShader, nullptr, 0);
+			context->PSSetShader(pixelShader, nullptr, 0);
+			context->GSSetShader(geometryShader, nullptr, 0);
+			context->HSSetShader(hullShader, nullptr, 0);
+			context->DSSetShader(domainShader, nullptr, 0);
+			context->IASetInputLayout(layout);
+			context->IASetPrimitiveTopology(topology);
+			context->IASetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
+			for (auto* target : targets) {
+				if (target) {
+					target->Release();
+				}
+			}
+			for (IUnknown* object : std::initializer_list<IUnknown*>{ depthView, depthState, blendState, rasterState, vertexShader, pixelShader, geometryShader, hullShader, domainShader,
+					 layout, vertexBuffer, textures[0], textures[1], sampler, psConstants, vsConstants }) {
+				if (object) {
+					object->Release();
+				}
+			}
+		}
+
+	private:
+		ID3D11DeviceContext*      context;
+		ID3D11RenderTargetView*   targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		ID3D11DepthStencilView*   depthView = nullptr;
+		ID3D11DepthStencilState*  depthState = nullptr;
+		UINT                      stencilRef = 0;
+		ID3D11BlendState*         blendState = nullptr;
+		FLOAT                     blendFactor[4]{};
+		UINT                      sampleMask = 0;
+		ID3D11RasterizerState*    rasterState = nullptr;
+		D3D11_VIEWPORT            viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		UINT                      viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+		ID3D11VertexShader*       vertexShader = nullptr;
+		ID3D11PixelShader*        pixelShader = nullptr;
+		ID3D11GeometryShader*     geometryShader = nullptr;
+		ID3D11HullShader*         hullShader = nullptr;
+		ID3D11DomainShader*       domainShader = nullptr;
+		ID3D11InputLayout*        layout = nullptr;
+		D3D11_PRIMITIVE_TOPOLOGY  topology{};
+		ID3D11Buffer*             vertexBuffer = nullptr;
+		UINT                      stride = 0, offset = 0;
+		ID3D11ShaderResourceView* textures[2]{};  // the capture's depth in the second
+		ID3D11SamplerState*       sampler = nullptr;
+		ID3D11Buffer*             psConstants = nullptr;
+		ID3D11Buffer*             vsConstants = nullptr;
+	};
+
+	void Upload(ID3D11DeviceContext* a_context, ID3D11Buffer* a_buffer, const void* a_data, std::size_t a_size)
+	{
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(a_context->Map(a_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			std::memcpy(mapped.pData, a_data, a_size);
+			a_context->Unmap(a_buffer, 0);
+		}
+	}
+
+	std::array<float, 4> ToClip(const Portal::Snapshot::View& a_view, const RE::NiPoint3& a_point)
+	{
+		const float          v[3] = { a_point.x - a_view.eye.x, a_point.y - a_view.eye.y, a_point.z - a_view.eye.z };
+		const float*         m = a_view.viewProj;
+		std::array<float, 4> clip{};
+		for (int column = 0; column < 4; ++column) {
+			clip[column] = v[0] * m[column] + v[1] * m[4 + column] + v[2] * m[8 + column] + m[12 + column];
+		}
+		return clip;
+	}
+
+	// A doorway's box on screen, in pixels, of its part in front of the camera: a doorway beside the
+	// camera reaches the edge of the screen. None with all of it behind.
+	std::optional<std::array<float, 4>> ScreenBox(const Portal::Snapshot::View& a_view, const Portal::Snapshot::Corners& a_corners)
+	{
+		constexpr float kNear = 1.0f;
+		// Corners holds bottom, bottom, top, top: round the doorway's edge in this order.
+		const std::array<std::array<float, 4>, 4> ring{ ToClip(a_view, a_corners[0]), ToClip(a_view, a_corners[1]), ToClip(a_view, a_corners[3]),
+			ToClip(a_view, a_corners[2]) };
+		float      minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
+		const auto add = [&](const std::array<float, 4>& a_clip) {
+			const float x = (a_clip[0] / a_clip[3] * 0.5f + 0.5f) * a_view.width;
+			const float y = (0.5f - a_clip[1] / a_clip[3] * 0.5f) * a_view.height;
+			minX = std::min(minX, x);
+			maxX = std::max(maxX, x);
+			minY = std::min(minY, y);
+			maxY = std::max(maxY, y);
+		};
+		for (std::size_t i = 0; i < ring.size(); ++i) {
+			const auto& from = ring[i];
+			const auto& to = ring[(i + 1) % ring.size()];
+			if (from[3] > kNear) {
+				add(from);
+			}
+			if ((from[3] > kNear) != (to[3] > kNear)) {
+				const float          t = (kNear - from[3]) / (to[3] - from[3]);
+				std::array<float, 4> cut{};
+				for (int k = 0; k < 4; ++k) {
+					cut[k] = from[k] + (to[k] - from[k]) * t;
+				}
+				add(cut);
+			}
+		}
+		if (minX > maxX) {
+			return std::nullopt;
+		}
+		return std::array{ std::clamp(minX, 0.0f, a_view.width), std::clamp(minY, 0.0f, a_view.height), std::clamp(maxX, 0.0f, a_view.width),
+			std::clamp(maxY, 0.0f, a_view.height) };
+	}
+
+	// Pictures taken a few frames ago, read back and written to disk (the copy is done by then;
+	// asked for at once, the read would wait for the GPU).
+	void WriteReadbacks(ID3D11DeviceContext* a_context)
+	{
+		ForgetAllIfDeleted();
+		std::erase_if(writing, [](Writing& a_write) {
+			if (a_write.done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+				return false;
+			}
+			if (!a_write.done.get()) {
+				logger::warn("doorway snapshot: could not write {}", Paths::Narrow(a_write.path.wstring()));
+			}
+			return true;
+		});
+		for (auto it = readbacks.begin(); it != readbacks.end();) {
+			if (++it->frames < 3) {
+				++it;
+				continue;
+			}
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT            result = a_context->Map(it->staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+			if (result == DXGI_ERROR_WAS_STILL_DRAWING && it->frames < 60) {
+				++it;
+				continue;
+			}
+			if (SUCCEEDED(result)) {
+				// The file's bytes, written off the main thread.
+				const std::uint32_t header[4]{ kMagic, kVersion, it->width, it->height };
+				// The fourth was the light scale a picture of the player's view was taken under.
+				const float       place[4]{ it->takenFrom[0], it->takenFrom[1], it->takenFrom[2], 1.0f };
+				const std::size_t rowBytes = std::size_t{ it->width } * 8;
+				std::vector<char> bytes(sizeof(header) + sizeof(place) + sizeof(it->extent) + rowBytes * it->height);
+				char*             out = bytes.data();
+				const auto        put = [&](const void* a_data, std::size_t a_size) {
+					std::memcpy(out, a_data, a_size);
+					out += a_size;
+				};
+				put(header, sizeof(header));
+				put(place, sizeof(place));
+				put(it->extent.data(), sizeof(it->extent));
+				for (UINT row = 0; row < it->height; ++row) {
+					put(static_cast<const char*>(mapped.pData) + row * mapped.RowPitch, rowBytes);
+				}
+				// Taken again meanwhile: the newer one's texels decide.
+				const auto found = pictures.find(it->key);
+				if (found != pictures.end() && found->second.taken == it->taken && it->key.ends_with("#inside")) {
+					found->second.brightness = Brightness(mapped.pData, it->width, it->height, mapped.RowPitch);
+				}
+				a_context->Unmap(it->staging, 0);
+				auto path = FileOf(it->key);
+				// One file written by one task at a time.
+				for (auto& write : writing) {
+					if (write.path == path) {
+						write.done.wait();
+					}
+				}
+				auto done = std::async(std::launch::async, [path, bytes = std::move(bytes)] {
+					std::error_code error;
+					std::filesystem::create_directories(path.parent_path(), error);
+					std::ofstream file(path, std::ios::binary | std::ios::trunc);
+					file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+					return static_cast<bool>(file);
+				});
+				writing.push_back({ std::move(path), std::move(done) });
+			}
+			it->staging->Release();
+			it = readbacks.erase(it);
+		}
+	}
+
+	// MeasureScene: one group of 16x16 threads, each taking 4x4 points of a 64x64 grid over the
+	// viewport; read back through a ring of staging copies so the GPU is never waited for.
+	struct Meter
+	{
+		ID3D11ComputeShader*                 shader = nullptr;
+		ID3D11Buffer*                        constants = nullptr;
+		ID3D11Texture2D*                     result = nullptr;
+		ID3D11UnorderedAccessView*           resultView = nullptr;
+		std::array<ID3D11Texture2D*, 4>      staging{};
+		std::array<bool, 4>                  pending{};
+		std::size_t                          next = 0;
+		bool                                 failed = false;
+		float                                adapted = 0.0f;  // 0: no reading yet
+		std::chrono::steady_clock::time_point read{};
+	} meter;
+
+	// An eye takes about this long to adapt to a brighter or darker view (the low end of real
+	// eyes' light adaptation; a doorway shouldn't brighten and dim as the head turns).
+	constexpr float kAdaptSeconds = 1.5f;
+
+	bool EnsureMeter(ID3D11Device* a_device)
+	{
+		if (meter.shader || meter.failed) {
+			return !meter.failed;
+		}
+		static const char source[] = R"(
+			Texture2D<float4>   Scene : register(t0);
+			RWTexture2D<float>  Out : register(u0);
+			cbuffer Meter : register(b0) { float4 Size; };  // xy: the viewport in pixels
+			groupshared float sums[256];
+			[numthreads(16, 16, 1)]
+			void CS(uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
+			{
+				float sum = 0;
+				for (uint y = 0; y < 4; ++y) {
+					for (uint x = 0; x < 4; ++x) {
+						float2 at = (float2(thread.xy * 4 + uint2(x, y)) + 0.5) / 64;
+						float3 color = Scene.Load(int3(at * Size.xy, 0)).rgb;
+#ifdef DOOR_CS_COLOR
+						color = DoorStore(color);
+#endif
+						sum += log(max(dot(color, float3(0.2126, 0.7152, 0.0722)), 1e-3));
+					}
+				}
+				sums[index] = sum;
+				GroupMemoryBarrierWithGroupSync();
+				for (uint half = 128; half > 0; half >>= 1) {
+					if (index < half)
+						sums[index] += sums[index + half];
+					GroupMemoryBarrierWithGroupSync();
+				}
+				if (index == 0)
+					Out[uint2(0, 0)] = exp(sums[0] / 4096);
+			}
+		)";
+		ID3DBlob* blob = nullptr;
+		ID3DBlob* errors = nullptr;
+		blob = Portal::DoorwayColor::Compile(source, "SeamlessMeter", true);
+		meter.failed = !blob && FAILED(::D3DCompile(source, sizeof(source) - 1, "SeamlessMeter", nullptr, nullptr, "CS", "cs_5_0", 0, 0, &blob, &errors));
+		if (errors) {
+			logger::error("scene brightness: shader failed: {}", static_cast<const char*>(errors->GetBufferPointer()));
+			errors->Release();
+		}
+		if (!meter.failed) {
+			D3D11_BUFFER_DESC    constants{ sizeof(float) * 4, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+			D3D11_TEXTURE2D_DESC result{ 1, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+			D3D11_TEXTURE2D_DESC staging{ 1, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+			meter.failed = FAILED(a_device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &meter.shader)) ||
+			               FAILED(a_device->CreateBuffer(&constants, nullptr, &meter.constants)) || FAILED(a_device->CreateTexture2D(&result, nullptr, &meter.result)) ||
+			               FAILED(a_device->CreateUnorderedAccessView(meter.result, nullptr, &meter.resultView));
+			for (auto*& copy : meter.staging) {
+				meter.failed = meter.failed || FAILED(a_device->CreateTexture2D(&staging, nullptr, &copy));
+			}
+			if (meter.failed) {
+				logger::error("scene brightness: could not create the meter");
+			}
+		}
+		if (blob) {
+			blob->Release();
+		}
+		return !meter.failed;
+	}
+
+	// MeasureSpaces: one group of 16x16 threads; each takes 4x4 points of a 64x64 grid over the
+	// doorway's box on screen, and 4x4 of one over the viewport, the latter only outside every merged
+	// doorway's box.
+	struct SpaceMeterConstants
+	{
+		float size[4]{};  // viewport width, height; how many doorways
+		float box[4]{};
+		float doorways[::Render::Backend::kMaxMergedRooms][4]{};
+	};
+	static_assert(sizeof(SpaceMeterConstants) % 16 == 0);
+
+	struct SpaceMeter
+	{
+		struct Pending
+		{
+			ID3D11Texture2D* staging = nullptr;
+			bool             pending = false;
+			RE::FormID       through = 0;
+			RE::FormID       around = 0;
+		};
+		ID3D11ComputeShader*                                     shader = nullptr;
+		ID3D11Buffer*                                            constants = nullptr;
+		ID3D11Texture2D*                                         result = nullptr;
+		ID3D11UnorderedAccessView*                               resultView = nullptr;
+		std::array<Pending, 4>                                   ring{};
+		std::size_t                                              next = 0;
+		bool                                                     failed = false;
+		std::vector<std::pair<RE::FormID, std::array<float, 3>>> lights;  // a few spaces
+		std::chrono::steady_clock::time_point                    read{};
+	} spaceMeter;
+
+	bool EnsureSpaceMeter(ID3D11Device* a_device)
+	{
+		if (spaceMeter.shader || spaceMeter.failed) {
+			return !spaceMeter.failed;
+		}
+		static const char source[] = R"(
+			Texture2D<float4>    Scene : register(t0);
+			RWTexture2D<float4>  Out : register(u0);
+			// Size.xy: viewport, Size.z: how many Doorways; Box: inside the measured doorway's frame;
+			// Doorways: all of that doorway, then the other merged doorways; in pixels.
+			cbuffer Meter : register(b0) { float4 Size; float4 Box; float4 Doorways[4]; };
+			groupshared float4 through[256];
+			groupshared float4 around[256];
+			[numthreads(16, 16, 1)]
+			void CS(uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex)
+			{
+				float4 inside = 0;
+				float4 outside = 0;
+				for (uint y = 0; y < 4; ++y) {
+					for (uint x = 0; x < 4; ++x) {
+						float2 cell = (float2(thread.xy * 4 + uint2(x, y)) + 0.5) / 64;
+						if (Box.z > Box.x)
+							inside += float4(Scene.Load(int3(lerp(Box.xy, Box.zw, cell), 0)).rgb, 1);
+						float2 at = cell * Size.xy;
+						bool rest = true;
+						for (uint i = 0; i < (uint)Size.z; ++i)
+							rest = rest && (any(at < Doorways[i].xy) || any(at > Doorways[i].zw));
+						if (rest)
+							outside += float4(Scene.Load(int3(at, 0)).rgb, 1);
+					}
+				}
+#ifdef DOOR_CS_COLOR
+				inside.rgb = DoorStore(inside.rgb);
+				outside.rgb = DoorStore(outside.rgb);
+#endif
+				through[index] = inside;
+				around[index] = outside;
+				GroupMemoryBarrierWithGroupSync();
+				for (uint half = 128; half > 0; half >>= 1) {
+					if (index < half) {
+						through[index] += through[index + half];
+						around[index] += around[index + half];
+					}
+					GroupMemoryBarrierWithGroupSync();
+				}
+				if (index == 0) {
+					Out[uint2(0, 0)] = through[0];
+					Out[uint2(1, 0)] = around[0];
+				}
+			}
+		)";
+		ID3DBlob* blob = nullptr;
+		ID3DBlob* errors = nullptr;
+		blob = Portal::DoorwayColor::Compile(source, "SeamlessSpaceMeter", true);
+		spaceMeter.failed = !blob && FAILED(::D3DCompile(source, sizeof(source) - 1, "SeamlessSpaceMeter", nullptr, nullptr, "CS", "cs_5_0", 0, 0, &blob, &errors));
+		if (errors) {
+			logger::error("space light: shader failed: {}", static_cast<const char*>(errors->GetBufferPointer()));
+			errors->Release();
+		}
+		if (!spaceMeter.failed) {
+			D3D11_BUFFER_DESC    constants{ sizeof(SpaceMeterConstants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+			D3D11_TEXTURE2D_DESC result{ 2, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+			D3D11_TEXTURE2D_DESC staging{ 2, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+			spaceMeter.failed = FAILED(a_device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &spaceMeter.shader)) ||
+			                    FAILED(a_device->CreateBuffer(&constants, nullptr, &spaceMeter.constants)) ||
+			                    FAILED(a_device->CreateTexture2D(&result, nullptr, &spaceMeter.result)) ||
+			                    FAILED(a_device->CreateUnorderedAccessView(spaceMeter.result, nullptr, &spaceMeter.resultView));
+			for (auto& slot : spaceMeter.ring) {
+				spaceMeter.failed = spaceMeter.failed || FAILED(a_device->CreateTexture2D(&staging, nullptr, &slot.staging));
+			}
+			if (spaceMeter.failed) {
+				logger::error("space light: could not create the meter");
+			}
+		}
+		if (blob) {
+			blob->Release();
+		}
+		return !spaceMeter.failed;
+	}
+
+	// Eased towards a_reading, per channel in log space as Adapt: a room's light changes as the view
+	// turns over it, and the doorway's light shouldn't flicker with it.
+	void AdaptSpace(RE::FormID a_cell, const float* a_reading, float a_seconds)
+	{
+		if (!std::isfinite(a_reading[0] + a_reading[1] + a_reading[2])) {
+			return;
+		}
+		const auto found = std::ranges::find(spaceMeter.lights, a_cell, &std::pair<RE::FormID, std::array<float, 3>>::first);
+		if (found == spaceMeter.lights.end()) {
+			spaceMeter.lights.emplace_back(a_cell, std::array<float, 3>{ a_reading[0], a_reading[1], a_reading[2] });
+			return;
+		}
+		const float toward = 1.0f - std::exp(-a_seconds / kAdaptSeconds);
+		for (int i = 0; i < 3; ++i) {
+			const float from = std::max(found->second[i], 1e-5f);
+			found->second[i] = std::exp(std::log(from) + (std::log(std::max(a_reading[i], 1e-5f)) - std::log(from)) * toward);
+		}
+	}
+
+	void Adapt(float a_reading)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (meter.adapted <= 0.0f) {
+			meter.adapted = a_reading;
+		} else {
+			// In log space, as the eye adapts: halving and doubling take as long.
+			const float seconds = std::chrono::duration<float>(now - meter.read).count();
+			const float toward = 1.0f - std::exp(-seconds / kAdaptSeconds);
+			meter.adapted = std::exp(std::log(meter.adapted) + (std::log(a_reading) - std::log(meter.adapted)) * toward);
+		}
+		meter.read = now;
+	}
+}
+
+
+namespace Portal::Snapshot
+{
+	void MeasureScene(void* a_scene, float a_width, float a_height)
+	{
+		auto* context = Context();
+		auto* device = Device();
+		if (!context || !device || !a_scene || !EnsureMeter(device)) {
+			return;
+		}
+		auto* copy = meter.staging[meter.next];
+		if (meter.pending[meter.next]) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT            result = context->Map(copy, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+			if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+				return;  // the GPU is behind: the next frame
+			}
+			if (SUCCEEDED(result)) {
+				const float reading = *static_cast<const float*>(mapped.pData);
+				context->Unmap(copy, 0);
+				if (std::isfinite(reading) && reading > 0.0f) {
+					Adapt(reading);
+				}
+			}
+			meter.pending[meter.next] = false;
+		}
+		const float size[4]{ a_width, a_height, 0.0f, 0.0f };
+		Upload(context, meter.constants, size, sizeof(size));
+		// The scene may still be bound as a target, and a view of it then reads as nothing.
+		const SavedState        saved(context);
+		ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+		ID3D11ComputeShader*       savedShader = nullptr;
+		ID3D11ShaderResourceView*  savedView = nullptr;
+		ID3D11UnorderedAccessView* savedOut = nullptr;
+		ID3D11Buffer*              savedConstants = nullptr;
+		context->CSGetShader(&savedShader, nullptr, nullptr);
+		context->CSGetShaderResources(0, 1, &savedView);
+		context->CSGetUnorderedAccessViews(0, 1, &savedOut);
+		context->CSGetConstantBuffers(0, 1, &savedConstants);
+		auto* scene = static_cast<ID3D11ShaderResourceView*>(a_scene);
+		context->CSSetShader(meter.shader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &scene);
+		context->CSSetUnorderedAccessViews(0, 1, &meter.resultView, nullptr);
+		context->CSSetConstantBuffers(0, 1, &meter.constants);
+		context->Dispatch(1, 1, 1);
+		context->CSSetShader(savedShader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &savedView);
+		context->CSSetUnorderedAccessViews(0, 1, &savedOut, nullptr);
+		context->CSSetConstantBuffers(0, 1, &savedConstants);
+		for (IUnknown* object : std::initializer_list<IUnknown*>{ savedShader, savedView, savedOut, savedConstants }) {
+			if (object) {
+				object->Release();
+			}
+		}
+		context->CopyResource(copy, meter.result);
+		meter.pending[meter.next] = true;
+		meter.next = (meter.next + 1) % meter.staging.size();
+	}
+
+	void MeasureSpaces(void* a_scene, const View& a_view, const Corners& a_doorway, const std::vector<Corners>& a_others, RE::FormID a_through, RE::FormID a_around)
+	{
+		auto* context = Context();
+		auto* device = Device();
+		if (!context || !device || !a_scene || !EnsureSpaceMeter(device)) {
+			return;
+		}
+		auto& slot = spaceMeter.ring[spaceMeter.next];
+		if (slot.pending) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT            result = context->Map(slot.staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+			if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+				return;
+			}
+			if (SUCCEEDED(result)) {
+				const auto* sums = static_cast<const float*>(mapped.pData);
+				const auto  now = std::chrono::steady_clock::now();
+				const float seconds = std::chrono::duration<float>(now - spaceMeter.read).count();
+				spaceMeter.read = now;
+				// The doorway's only when it was on screen.
+				if (sums[3] > 0.0f && slot.through) {
+					const float mean[3] = { sums[0] / sums[3], sums[1] / sums[3], sums[2] / sums[3] };
+					AdaptSpace(slot.through, mean, seconds);
+				}
+				if (sums[7] > 0.0f) {
+					const float mean[3] = { sums[4] / sums[7], sums[5] / sums[7], sums[6] / sums[7] };
+					AdaptSpace(slot.around, mean, seconds);
+				}
+				context->Unmap(slot.staging, 0);
+			}
+			slot.pending = false;
+		}
+		// The doorway's box on screen, shrunk to what lies inside its frame (its corners are frame
+		// and wall when seen at an angle, and an arched doorway's top corners are wall).
+		float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
+		for (const auto& corner : a_doorway) {
+			const auto clip = ToClip(a_view, corner);
+			// A corner behind the camera: the doorway may still be partly on screen, and the rest of
+			// the view isn't one space's.
+			if (clip[3] <= 1.0f) {
+				return;
+			}
+			const float x = (clip[0] / clip[3] * 0.5f + 0.5f) * a_view.width;
+			const float y = (0.5f - clip[1] / clip[3] * 0.5f) * a_view.height;
+			minX = std::min(minX, x);
+			maxX = std::max(maxX, x);
+			minY = std::min(minY, y);
+			maxY = std::max(maxY, y);
+		}
+		constexpr float kShrink = 0.2f;
+		const float     shrinkX = (maxX - minX) * kShrink, shrinkY = (maxY - minY) * kShrink;
+		float           box[4] = { std::clamp(minX + shrinkX, 0.0f, a_view.width), std::clamp(minY + shrinkY, 0.0f, a_view.height),
+			          std::clamp(maxX - shrinkX, 0.0f, a_view.width), std::clamp(maxY - shrinkY, 0.0f, a_view.height) };
+		// Too small to say much about the space behind it: measured as the rest of the view.
+		constexpr float kMinPixels = 24.0f;
+		const bool      seen = box[2] - box[0] >= kMinPixels && box[3] - box[1] >= kMinPixels;
+		if (!seen) {
+			box[0] = std::clamp(minX, 0.0f, a_view.width);
+			box[1] = std::clamp(minY, 0.0f, a_view.height);
+			box[2] = std::clamp(maxX, 0.0f, a_view.width);
+			box[3] = std::clamp(maxY, 0.0f, a_view.height);
+		}
+		// The rest of the view leaves out the whole doorway, not only what is measured inside it: the
+		// rim of the room beyond, lit by the street's light, counted as the street, and the street's
+		// light crept up without end (the Drunken Huntsman's door at night, red 8 to 24 in 20 s). Nor
+		// the other merged doorways: each shows its own room (a doorway beside the camera, cut where it
+		// passes it, reaches the screen's edge).
+		SEAMLESS_ASSERT(a_others.size() < std::size(SpaceMeterConstants{}.doorways));
+		SpaceMeterConstants constants{ {}, { box[0], box[1], box[2], box[3] },
+			{ { std::clamp(minX, 0.0f, a_view.width), std::clamp(minY, 0.0f, a_view.height), std::clamp(maxX, 0.0f, a_view.width), std::clamp(maxY, 0.0f, a_view.height) } } };
+		int doorways = 1;
+		for (const auto& other : a_others) {
+			if (const auto shown = ScreenBox(a_view, other)) {
+				std::ranges::copy(*shown, constants.doorways[doorways++]);
+			}
+		}
+		constants.size[0] = a_view.width;
+		constants.size[1] = a_view.height;
+		constants.size[2] = static_cast<float>(doorways);
+		Upload(context, spaceMeter.constants, &constants, sizeof(constants));
+		const SavedState        saved(context);
+		ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+		ID3D11ComputeShader*       savedShader = nullptr;
+		ID3D11ShaderResourceView*  savedView = nullptr;
+		ID3D11UnorderedAccessView* savedOut = nullptr;
+		ID3D11Buffer*              savedConstants = nullptr;
+		context->CSGetShader(&savedShader, nullptr, nullptr);
+		context->CSGetShaderResources(0, 1, &savedView);
+		context->CSGetUnorderedAccessViews(0, 1, &savedOut);
+		context->CSGetConstantBuffers(0, 1, &savedConstants);
+		auto* scene = static_cast<ID3D11ShaderResourceView*>(a_scene);
+		context->CSSetShader(spaceMeter.shader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &scene);
+		context->CSSetUnorderedAccessViews(0, 1, &spaceMeter.resultView, nullptr);
+		context->CSSetConstantBuffers(0, 1, &spaceMeter.constants);
+		context->Dispatch(1, 1, 1);
+		context->CSSetShader(savedShader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &savedView);
+		context->CSSetUnorderedAccessViews(0, 1, &savedOut, nullptr);
+		context->CSSetConstantBuffers(0, 1, &savedConstants);
+		for (IUnknown* object : std::initializer_list<IUnknown*>{ savedShader, savedView, savedOut, savedConstants }) {
+			if (object) {
+				object->Release();
+			}
+		}
+		context->CopyResource(slot.staging, spaceMeter.result);
+		slot.pending = true;
+		slot.through = seen ? a_through : 0;
+		slot.around = a_around;
+		spaceMeter.next = (spaceMeter.next + 1) % spaceMeter.ring.size();
+	}
+
+	std::optional<std::array<float, 3>> SpaceLight(RE::FormID a_cell)
+	{
+		const auto found = std::ranges::find(spaceMeter.lights, a_cell, &std::pair<RE::FormID, std::array<float, 3>>::first);
+		return found != spaceMeter.lights.end() ? std::optional(found->second) : std::nullopt;
+	}
+
+	std::optional<float> SceneBrightness()
+	{
+		return meter.adapted > 0.0f ? std::optional(meter.adapted) : std::nullopt;
+	}
+
+	std::optional<float> RoomBrightness(RE::FormID a_door)
+	{
+		auto*       device = Device();
+		const auto* picture = device ? Find(device, a_door, false) : nullptr;
+		if (picture && picture->brightness > 0.0f) {
+			return picture->brightness;
+		}
+		// A room merged beside the shown one may never have had its picture taken: as bright as
+		// the rooms that have, rather than as from inside.
+		double sum = 0.0;
+		int    count = 0;
+		for (const auto& [key, other] : pictures) {
+			if (other.brightness > 0.0f) {
+				sum += std::log(other.brightness);
+				++count;
+			}
+		}
+		return count ? std::optional(static_cast<float>(std::exp(sum / count))) : std::nullopt;
+	}
+
+	void Flush()
+	{
+		if (!readbacks.empty()) {
+			if (auto* context = Context()) {
+				WriteReadbacks(context);
+			}
+		}
+	}
+
+	std::optional<CaptureCamera> TakeCaptureRequest()
+	{
+		return std::exchange(captureWanted, std::nullopt);
+	}
+
+	CaptureCamera CameraFor(RE::FormID a_door, const Corners& a_corners, const RE::NiPoint3& a_eye)
+	{
+		return ::CameraFor(a_door, Frame(a_corners, a_eye), kRoomCamera, PlaceOf(kRoomCamera, 0.0f));
+	}
+
+	void Prewarm()
+	{
+		if (auto* device = Device()) {
+			const auto started = std::chrono::steady_clock::now();
+			EnsurePipeline(device);
+			logger::info("portal: doorway picture shaders made ahead ({:.1f} ms)", std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
+		}
+	}
+
+	bool CameraPictureWanted(RE::FormID a_door, const Corners& a_corners)
+	{
+		auto* device = Device();
+		if (!device || pipeline.failed) {
+			return false;
+		}
+		const auto* picture = Find(device, a_door, false);
+		const auto [width, height] = SizeFor(kRoomCamera.extent, pictureHeight.load(), AspectOf(a_corners));
+		return !picture || picture->version < kVersion || picture->extent != kRoomCamera.extent || picture->width != width || picture->height != height;
+	}
+
+	void Prefetch(RE::FormID a_door, bool a_outdoors)
+	{
+		if (auto* device = Device()) {
+			Find(device, a_door, a_outdoors);
+		}
+	}
+
+	void Capture(const View& a_view, const Source& a_source, RE::FormID a_door, bool a_outdoors, bool a_gate, const Corners& a_corners)
+	{
+		const auto& shape = CameraOf(a_gate);
+		auto* context = Context();
+		auto* device = Device();
+		// Without the depth a picture would be drawn flat again, and kept so on disk.
+		if (!context || !device || !a_source.color || !a_source.depth || !EnsurePipeline(device)) {
+			return;
+		}
+		SEAMLESS_ASSERT(a_source.portalFar > 0.0f);
+		WriteReadbacks(context);
+		const Frame frame(a_corners, a_view.eye);
+		const auto& extent = shape.extent;
+		const auto  cameraPlace = a_source.captureCamera && wantedFrom.first == a_door ? wantedFrom.second : PlaceOf(shape, frame.PlaceOf(a_view.eye)[1]);
+
+		const auto key = KeyOf(a_door, a_outdoors, PartOfDay());
+		auto&      picture = pictures[key];
+		picture.used = std::chrono::steady_clock::now();
+		// Its file still being read: taken now, the read would then put the older picture over it.
+		if (StillReading(device, picture)) {
+			return;
+		}
+		const auto [width, height] = SizeFor(extent, pictureHeight.load(), AspectOf(a_corners));
+		// One at another size or extent (the size was changed since, or it was taken with the
+		// player's view) is taken again at once. Otherwise it is kept: from its fixed place it comes
+		// out the same.
+		const bool sized = picture.width == width && picture.height == height && picture.extent == extent && picture.version == kVersion;
+		if (picture.view && sized) {
+			return;
+		}
+		if (!a_source.captureCamera) {
+			captureWanted = CameraFor(a_door, frame, shape, cameraPlace);
+			wantedFrom = { a_door, cameraPlace };
+			return;
+		}
+		const auto camera = CameraFor(a_door, frame, shape, cameraPlace);
+		std::array<std::array<float, 4>, 3> clip;
+		for (int i = 0; i < 3; ++i) {
+			clip[i] = CameraClip(camera, frame, extent[i & 1], extent[2 + (i >> 1)]);
+		}
+
+		if (!EnsureTarget(device, width, height)) {
+			return;
+		}
+		if (picture.texture && !sized) {
+			Release(picture.view);
+			Release(picture.texture);
+		}
+		if (!picture.texture && !MakeView(device, picture, nullptr, width, height)) {
+			return;
+		}
+		{
+			const SavedState saved(context);
+			float            constants[kCaptureConstants]{};
+			for (int i = 0; i < 3; ++i) {
+				std::memcpy(constants + i * 4, clip[i].data(), sizeof(float) * 4);
+			}
+			constants[12] = static_cast<float>(width);
+			constants[13] = static_cast<float>(height);
+			constants[14] = ::Render::SceneDepthReversed(a_view.viewProj) ? 1.0f : 0.0f;
+			constants[16] = a_source.portalNear;
+			constants[17] = a_source.portalFar;
+			constants[19] = shape.back;
+			Upload(context, pipeline.captureConstants, constants, sizeof(constants));
+			// The scene may still be bound as a target.
+			ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+			context->OMSetRenderTargets(1, &pipeline.targetView, nullptr);
+			context->OMSetDepthStencilState(pipeline.noDepth, 0);
+			context->OMSetBlendState(pipeline.opaque, nullptr, 0xFFFFFFFF);
+			context->RSSetState(pipeline.raster);
+			const D3D11_VIEWPORT viewport{ 0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1 };
+			context->RSSetViewports(1, &viewport);
+			context->VSSetShader(pipeline.captureVS, nullptr, 0);
+			context->PSSetShader(pipeline.capturePS, nullptr, 0);
+			context->GSSetShader(nullptr, nullptr, 0);
+			context->HSSetShader(nullptr, nullptr, 0);
+			context->DSSetShader(nullptr, nullptr, 0);
+			context->IASetInputLayout(nullptr);
+			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			ID3D11ShaderResourceView* sources[2]{ static_cast<ID3D11ShaderResourceView*>(a_source.color), static_cast<ID3D11ShaderResourceView*>(a_source.depth) };
+			context->PSSetShaderResources(0, 2, sources);
+			context->PSSetSamplers(0, 1, &pipeline.sampler);
+			context->PSSetConstantBuffers(0, 1, &pipeline.captureConstants);
+			context->Draw(3, 0);
+			ID3D11ShaderResourceView* none[2]{};
+			context->PSSetShaderResources(0, 2, none);
+		}
+		context->CopySubresourceRegion(picture.texture, 0, 0, 0, 0, pipeline.target, 0, nullptr);
+		context->GenerateMips(picture.view);
+		picture.taken = std::chrono::steady_clock::now();
+		picture.diskTried = true;
+		picture.takenFrom = cameraPlace;
+		picture.extent = extent;
+		picture.version = kVersion;
+		D3D11_TEXTURE2D_DESC staging{ width, height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+		ID3D11Texture2D*     copy = nullptr;
+		if (SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &copy))) {
+			context->CopyResource(copy, pipeline.target);
+			readbacks.push_back({ key, copy, width, height, picture.takenFrom, extent, 0, picture.taken });
+		}
+		logger::info("doorway snapshot: {} taken ({}x{})", key, width, height);
+	}
+
+	void Draw(const View& a_view, RE::FormID a_door, bool a_outdoors, bool a_gate, const Corners& a_corners, float a_alpha, const RE::NiColor& a_plain, const Adaptation& a_adaptation, const Mask& a_mask)
+	{
+		auto* context = Context();
+		auto* device = Device();
+		if (!context || !device || a_alpha <= 0.0f || !EnsurePipeline(device)) {
+			return;
+		}
+		WriteReadbacks(context);
+		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+		auto& rendererData = renderer->GetRuntimeData();
+		auto* sceneTarget = reinterpret_cast<ID3D11RenderTargetView*>(rendererData.renderTargets[RE::RENDER_TARGETS::kMAIN].RTV);
+		auto* motionTarget = reinterpret_cast<ID3D11RenderTargetView*>(rendererData.renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR].RTV);
+		auto* depthView = reinterpret_cast<ID3D11DepthStencilView*>(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].views[0]);
+		if (!sceneTarget || !depthView) {
+			return;
+		}
+		const auto* picture = Find(device, a_door, a_outdoors);
+
+		const SavedState saved(context);
+		{
+			// Corner order bottom, bottom across, top, top across: a strip; the picture's top row is v = 0.
+			const float uv[4][2] = { { 0, 1 }, { 1, 1 }, { 0, 0 }, { 1, 0 } };
+			float       vertices[4][5];
+			for (int i = 0; i < 4; ++i) {
+				vertices[i][0] = a_corners[i].x - a_view.eye.x;
+				vertices[i][1] = a_corners[i].y - a_view.eye.y;
+				vertices[i][2] = a_corners[i].z - a_view.eye.z;
+				vertices[i][3] = uv[i][0];
+				vertices[i][4] = uv[i][1];
+			}
+			Upload(context, pipeline.vertices, vertices, sizeof(vertices));
+			float constants[kDrawConstants]{};
+			std::memcpy(constants, a_view.viewProj, sizeof(float) * 16);
+			std::memcpy(constants + 16, a_view.viewProjUnjittered, sizeof(float) * 16);
+			std::memcpy(constants + 32, a_view.previousViewProjUnjittered, sizeof(float) * 16);
+			constants[48] = a_view.eyeDelta.x;
+			constants[49] = a_view.eyeDelta.y;
+			constants[50] = a_view.eyeDelta.z;
+			auto* const fogDoor = a_view.streetFog ? RE::TESForm::LookupByID<RE::TESObjectREFR>(a_door) : nullptr;
+			auto* const fogCell = fogDoor ? fogDoor->GetParentCell() : nullptr;
+			const bool  inStreet = fogCell && !fogCell->IsInteriorCell();
+			const auto& fog = inStreet ? *a_view.streetFog : a_view.fog;
+			std::memcpy(constants + 52, fog.data(), sizeof(float) * 4);
+			std::memcpy(constants + 64, fog.data() + 4, sizeof(float) * 3);
+			std::memcpy(constants + 68, fog.data() + 8, sizeof(float) * 3);
+			constants[56] = a_plain.red;
+			constants[57] = a_plain.green;
+			constants[58] = a_plain.blue;
+			constants[59] = picture ? 1.0f : 0.0f;
+			constants[60] = std::clamp(a_alpha, 0.0f, 1.0f);
+			constants[61] = picture ? 1.0f / picture->width : 0.0f;
+			constants[62] = picture ? 1.0f / picture->height : 0.0f;
+			const Frame frame(a_corners, a_view.eye);
+			const auto  takenFrom = picture ? picture->takenFrom : kPlainEye;
+			const auto  put = [&](int a_at, const RE::NiPoint3& a_value, float a_w) {
+				constants[a_at] = a_value.x;
+				constants[a_at + 1] = a_value.y;
+				constants[a_at + 2] = a_value.z;
+				constants[a_at + 3] = a_w;
+			};
+			put(72, frame.origin - a_view.eye, picture ? 1.0f : 0.0f);
+			put(76, frame.across, 1.0f / frame.across.SqrLength());
+			put(80, frame.up, 1.0f / frame.up.SqrLength());
+			put(84, frame.inward, takenFrom[2]);
+			put(88, frame.PointAt(takenFrom) - a_view.eye, a_outdoors ? kPlainBehindOutdoors : kPlainBehindRoom);
+			constants[92] = static_cast<float>(std::to_underlying(a_adaptation.kind));
+			constants[93] = std::clamp(a_adaptation.daylight, 0.0f, 1.0f);
+			constants[94] = a_outdoors ? 1.0f : 0.0f;
+			constants[95] = picture ? a_adaptation.lightScale : 1.0f;
+			const auto& extent = picture ? picture->extent : kDoorwayOnly;
+			std::memcpy(constants + 96, extent.data(), sizeof(float) * 4);
+			constants[100] = a_gate ? 1.0f : 0.0f;
+			for (std::size_t r = 0; r < a_mask.rooms.size(); ++r) {
+				const auto& room = a_mask.rooms[r];
+				constants[104 + 4 * r] = static_cast<float>(room.planes);
+				constants[105 + 4 * r] = room.keepInside ? 1.0f : 0.0f;
+				constants[106 + 4 * r] = room.dropAll ? 1.0f : 0.0f;
+				std::memcpy(constants + 120 + 24 * r, room.plane.data(), sizeof(room.plane));
+			}
+			Upload(context, pipeline.drawConstants, constants, sizeof(constants));
+		}
+		// Opaque, it stands in for the doorway like geometry (depth and motion); fading out, it only
+		// lies over what the real space drew there.
+		const bool              opaque = a_alpha >= 0.999f;
+		ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+		ID3D11RenderTargetView* targets[2] = { sceneTarget, opaque ? motionTarget : nullptr };
+		context->OMSetRenderTargets(opaque && motionTarget ? 2 : 1, targets, depthView);
+		context->OMSetDepthStencilState(opaque ? pipeline.depthWrite : pipeline.depthTest, 0);
+		context->OMSetBlendState(pipeline.blend, nullptr, 0xFFFFFFFF);
+		context->RSSetState(pipeline.raster);
+		const D3D11_VIEWPORT viewport{ 0, 0, a_view.width, a_view.height, 0, 1 };
+		context->RSSetViewports(1, &viewport);
+		context->VSSetShader(pipeline.drawVS, nullptr, 0);
+		context->PSSetShader(pipeline.drawPS, nullptr, 0);
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->HSSetShader(nullptr, nullptr, 0);
+		context->DSSetShader(nullptr, nullptr, 0);
+		context->IASetInputLayout(pipeline.layout);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		const UINT stride = sizeof(float) * 5, offset = 0;
+		context->IASetVertexBuffers(0, 1, &pipeline.vertices, &stride, &offset);
+		auto* pictureView = picture ? picture->view : nullptr;
+		context->PSSetShaderResources(0, 1, &pictureView);
+		context->PSSetSamplers(0, 1, &pipeline.sampler);
+		context->PSSetConstantBuffers(0, 1, &pipeline.drawConstants);
+		context->VSSetConstantBuffers(0, 1, &pipeline.drawConstants);
+		context->Draw(4, 0);
+	}
+
+	json Describe()
+	{
+		std::size_t inMemory = 0;
+		for (const auto& [key, picture] : pictures) {
+			inMemory += picture.view ? 1 : 0;
+		}
+		const int height = pictureHeight.load();
+		return { { "pictures", inMemory }, { "readbacks", readbacks.size() }, { "failed", pipeline.failed }, { "size", std::format("{}x{}", WidthFor(height), height) } };
+	}
+
+	int PictureHeight()
+	{
+		return pictureHeight.load();
+	}
+
+	void SetPictureHeight(int a_height)
+	{
+		// A multiple of 4, so that the width (three quarters) is whole.
+		pictureHeight = std::clamp(a_height, kMinHeight, kMaxHeight) / 4 * 4;
+	}
+
+	int DeleteAll()
+	{
+		forgetAllWanted = true;
+		int             deleted = 0;
+		std::error_code error;
+		for (const auto& entry : std::filesystem::directory_iterator(Folder(), error)) {
+			// One being read this moment stays (Windows won't delete an open file); it is a valid
+			// picture, only older.
+			std::error_code removeError;
+			if (entry.path().extension() == L".ssdw" && std::filesystem::remove(entry.path(), removeError)) {
+				++deleted;
+			}
+		}
+		logger::info("doorway snapshot: {} pictures deleted", deleted);
+		return deleted;
+	}
+}

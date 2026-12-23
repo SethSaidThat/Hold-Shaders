@@ -1,0 +1,30 @@
+Windows NG | Third-party notices
+
+Seamless Skyrim by OneManMonkeySquad
+https://github.com/OneManMonkeySquad/SeamlessSkyrim/tree/bc5fa6865874480fcf64e0df714e66841369ba89
+GPL-3.0-or-later. See COPYING.txt.
+The Windows NG changes are described in the source archive README.md.
+
+CommonLibSSE NG (CommonLibVR)
+https://github.com/alandtse/CommonLibVR/tree/786b514953853a9a75bd8fe990d1e6b977d7809d
+GPL-3.0-or-later with the modding and linking exceptions.
+See CommonLibSSE-NG-COPYING.txt and CommonLibSSE-NG-EXCEPTIONS.md.
+The Legacy MIT file preserves the original attribution. The HDE64 file
+covers the bundled Hacker Disassembler Engine.
+
+Dependencies in the desktop build
+
+directxmath-2025-04-03-LICENSE.txt
+directxtk-2025-10-27-LICENSE.txt
+fmt-12.1.0-LICENSE.txt
+nlohmann-json-3.12.0-LICENSE.txt
+rapidcsv-8.99-LICENSE.txt
+simpleini-4.25-LICENSE.txt
+spdlog-1.16.0-LICENSE.txt
+toml11-4.4.0-LICENSE.txt
+xbyak-7.28-LICENSE.txt
+
+Build tools
+
+vcpkg-cmake-2024-04-23-LICENSE.txt
+vcpkg-cmake-config-2024-05-23-LICENSE.txt

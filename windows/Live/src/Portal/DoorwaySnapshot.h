@@ -1,0 +1,177 @@
+#pragma once
+
+// Pictures of doorways, for a door that swings open before the space behind it has loaded
+// (Manager::StandIn). The space behind a doorway is drawn once by the portal pass from a camera of
+// its own (CaptureCamera), without its people, copied out small and kept per door (on disk, in
+// SeamlessSkyrim_Doorways); for a door to the outdoors one per part of the day. Shown blurred, so
+// that what changed since (light, the angle it is seen from) doesn't show, and faded out once the
+// real space is there. A door without one gets a plain colour instead.
+//
+// Each texel also keeps how far behind the doorway its surface was, and the picture where it was
+// taken from: drawn flat on the doorway it read as a board standing in it, nothing behind it
+// moving as the player did. It is drawn as the room in relief instead, the eye's ray marched
+// through it.
+namespace Portal::Snapshot
+{
+	// The main view as the doorway is drawn with (Render's MainView).
+	struct View
+	{
+		float        viewProj[16];                    // camera-relative, row vectors, as drawn (jittered)
+		float        viewProjInverse[16];             // of viewProj
+		float        viewProjUnjittered[16];
+		float        previousViewProjUnjittered[16];  // relative to the previous frame's eye
+		RE::NiPoint3 eye;                             // the world position the matrices are relative to
+		RE::NiPoint3 eyeDelta;                        // this frame's eye - the previous frame's
+		float        width = 0;                       // the scene's viewport in pixels (render scale applied)
+		float        height = 0;
+		// The fog of the player's space, as the engine's shaders take it: param (near / (far - near),
+		// 1 / (far - near), power, most it covers), near colour, far colour. The world is fogged by
+		// depth in the SSAO composite, before doorway pictures are drawn, so they fog themselves.
+		std::array<float, 12> fog{};
+		// With the player indoors, the fog of the street merged in beyond the door: a doorway standing
+		// in that street is in its haze, not in the room's. Fogged as the room, a door across a foggy
+		// market stood black in the grey.
+		std::optional<std::array<float, 12>> streetFog;
+	};
+
+	// The doorway's corners: bottom, bottom (across), top, top (across), as Doors::Quad gives them.
+	using Corners = std::array<RE::NiPoint3, 4>;
+
+	// What the portal pass drew the doorway's real space into this frame
+	// (ID3D11ShaderResourceViews). Not the main view of a merged space: its people are in that.
+	struct Source
+	{
+		void* color = nullptr;
+		void* depth = nullptr;
+		// Its image fills its target at any render scale, and its near plane is at the door.
+		float portalNear = 0.0f;
+		float portalFar = 0.0f;
+		// The portal pass drew this frame with the capture camera (TakeCaptureRequest), not the
+		// player's view.
+		bool captureCamera = false;
+	};
+
+	// A camera of its own for the doorway's picture, in front of the doorway's middle and looking
+	// straight through it, wide enough to see the room beside and above it too. A picture taken
+	// with the player's view had only what the doorway let through from where they stood, so a
+	// step aside showed the doorway's edge smeared over what the wall had hidden, and it had the
+	// room's people in it; from a fixed place the picture is the same whoever takes it. The portal
+	// pass draws one frame with it into the targets not on screen (the doorway keeps the last
+	// picture for that frame), the space's people hidden.
+	struct CaptureCamera
+	{
+		RE::FormID      door = 0;
+		RE::NiTransform transform;  // in the player's space, as an NiCamera's (looking along its rotation's first column)
+		float           left = 0.0f, right = 0.0f, bottom = 0.0f, top = 0.0f;  // the frustum at distance 1
+		float           toDoorway = 0.0f;  // the door plane's distance ahead, in the player's space
+	};
+
+	// Render (main thread), after the world is drawn into the main target and before first person:
+	// takes the doorway's picture if it has none at the current size, with the capture camera,
+	// which Capture asks for (TakeCaptureRequest) and waits a frame for. A room is merged as soon as
+	// it has loaded, so the manager holds the merge back for a door without one
+	// (Manager::PictureWanted).
+	// a_gate: a city gate's doorway, taken from further back (its far side is a street, not a room).
+	void Capture(const View& a_view, const Source& a_source, RE::FormID a_door, bool a_outdoors, bool a_gate, const Corners& a_corners);
+
+	// Render, before the portal pass: the capture camera, once after Capture asked for it.
+	std::optional<CaptureCamera> TakeCaptureRequest();
+
+	// The capture camera for a room door's doorway (a_corners as Capture's; a_eye the side it is seen from).
+	CaptureCamera CameraFor(RE::FormID a_door, const Corners& a_corners, const RE::NiPoint3& a_eye);
+
+	// Once, at kDataLoaded: the shaders compiled behind the startup screen, not on the first
+	// doorway of a session.
+	void Prewarm();
+
+	// Main thread: the door into a room has no picture taken with the capture camera at the
+	// current size. Such a picture is kept once taken: from its fixed place it comes out the same.
+	// a_corners: the doorway as the capture camera takes it (its shape sets the picture's).
+	bool CameraPictureWanted(RE::FormID a_door, const Corners& a_corners);
+
+	// Main thread: a_door's picture read from disk (off the main thread) before its doorway is
+	// shown, and kept as if drawn. Shown before the read is done, the doorway has the plain colour.
+	void Prefetch(RE::FormID a_door, bool a_outdoors);
+
+	// How the space behind the doorway is lit as seen from the player's. A picture is drawn as
+	// bright as the real space would be (lightScale; taken by the portal pass at 1). The
+	// plain colour has no light of its own to go by: by day a room seen from the street is made
+	// dark, the street seen from a room bright. A picture once had that too, and came out brighter
+	// or darker than the real space fading in over it.
+	struct Adaptation
+	{
+		enum class Kind
+		{
+			kNone,              // room to room
+			kRoomFromOutdoors,
+			kOutdoorsFromRoom,
+		};
+		Kind  kind = Kind::kNone;
+		float daylight = 0.0f;    // 0 at night .. 1 in full day
+		float lightScale = 1.0f;  // how bright the room's own lights are drawn right now (Manager::RoomLightScale)
+	};
+
+	// The merged doorways the picture is masked at, as the backend masks the shapes of its space:
+	// per merged room, up to six planes (unit normal, offset; kept where dot(n, P) + offset >= 0,
+	// P relative to View::eye) bounding what is seen through that room's doorway, and whether the
+	// picture is kept only there (it stands in the space seen through it) or only outside it.
+	struct Mask
+	{
+		struct Room
+		{
+			int                                planes = 0;  // 0: no doorway to mask at
+			bool                               keepInside = false;
+			bool                               dropAll = false;  // of the space beyond, with no line of sight into it
+			std::array<std::array<float, 4>, 6> plane{};
+		};
+		std::array<Room, 4> rooms{};
+	};
+
+	// Render, as Capture: draws the door's picture (or a_plain, without one) into the doorway,
+	// with a_alpha. Through a gate (a_gate) the picture's sky is left to the player's own.
+	void Draw(const View& a_view, RE::FormID a_door, bool a_outdoors, bool a_gate, const Corners& a_corners, float a_alpha, const RE::NiColor& a_plain, const Adaptation& a_adaptation, const Mask& a_mask);
+
+	// Render, every frame: pictures taken a few frames ago written to disk. Left to Capture and
+	// Draw, a picture taken just before turning to third person or walking through waited for the
+	// next doorway seen, and was never written if the game was quit first.
+	void Flush();
+
+	// The size pictures are taken at, as their height in texels; the width is three quarters of it.
+	// Pictures already taken keep their size until taken again (at once, when next seen).
+	int  PictureHeight();
+	void SetPictureHeight(int a_height);
+
+	// Any thread: every picture deleted from disk (returns how many) and, at the main thread's next
+	// use, from memory. Each door is taken again when next seen open.
+	int DeleteAll();
+
+	// Brightness as an eye judges a scene: the geometric mean of the luminance, in the main scene's
+	// units (before tone mapping). Skyrim has no lasting eye adaptation (the tone map's exposure is
+	// the ratio of two adapted copies of the same average, 1 once settled), so a room seen from a
+	// sunlit street came out as bright as from inside it; these are what Manager::RoomLightScale
+	// compares instead.
+	//
+	// Render, after the world is drawn: measures a_scene (the main scene's view), read back a few
+	// frames later. a_width, a_height: its viewport in pixels.
+	bool InterpolateLight(void* a_back, void* a_previous, float a_weight, float a_spread);
+	void MeasureScene(void* a_scene, float a_width, float a_height);
+	// The player's view, as an eye takes a second or so to adapt to it; none before the first reading.
+	std::optional<float> SceneBrightness();
+	// The room behind a door as drawn with its own light (its picture). Without one, the rooms'
+	// with pictures; none before any.
+	std::optional<float> RoomBrightness(RE::FormID a_door);
+
+	// Two interiors joined by an open doorway light each other through it, each with the light it
+	// gives off as drawn: whatever the load order's lights and shaders make of a room, which no
+	// estimate from its light records matched (inverse-square lights keep their radius elsewhere).
+	// Render, after the world is drawn: the mean colour (linear, before tone mapping) of what is
+	// seen through a_doorway and of the rest of the view, read back a few frames later and kept per
+	// space: a_through's and a_around's. a_doorway: the doorway's corners (Corners); a_others: the
+	// other merged doorways, left out of the rest of the view (up to three).
+	void MeasureSpaces(void* a_scene, const View& a_view, const Corners& a_doorway, const std::vector<Corners>& a_others, RE::FormID a_through, RE::FormID a_around);
+	// A space's light as last measured, eased over a second or so (the eye follows a room's light as
+	// it turns); none before the first reading.
+	std::optional<std::array<float, 3>> SpaceLight(RE::FormID a_cell);
+
+	json Describe();
+}

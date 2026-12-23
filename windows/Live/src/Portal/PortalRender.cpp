@@ -1,0 +1,5085 @@
+#include "Portal/PortalRender.h"
+#include "Portal/DoorDriveApi.h"
+#include "Portal/WhiterunGlass.h"
+#include "Portal/MeaderyGlass.h"
+#include "Portal/StreetPreview.h"
+#include "Portal/WindowForms.h"
+#include "Render/Native.h"
+#include "Render/PortalSun.h"
+#include "Portal/Travel.h"
+#include "Portal/DoorwayExposure.h"
+
+#include "FrameHooks.h"
+#include "Hooks.h"
+
+#include "Portal/ActorScope.h"
+#include "Portal/CameraLimit.h"
+#include "Portal/CullingProcess.h"
+#include "Portal/DoorPair.h"
+#include "Portal/DoorwaySnapshot.h"
+#include "Portal/LightOcclusion.h"
+#include "Portal/LightScene.h"
+#include "Portal/MergedCull.h"
+#include "Portal/NpcTravel.h"
+#include "Portal/PortalManager.h"
+#include "Portal/RemoteCell.h"
+#include "Portal/RenderPassChain.h"
+#include "Portal/StreetWeather.h"
+#include "Portal/StreetPhysics.h"
+#include <filesystem>
+#include "Portal/StreetVista.h"
+#include "Portal/StreetSky.h"
+#include "Portal/TimeSkip.h"
+#include "Render/Backend.h"
+#include "Portal/DoorwayColor.h"
+#include "Render/DoorwayPlanes.h"
+#include "Render/SceneDepth.h"
+
+#include "Paths.h"
+#include "WindowTables.h"
+#include "GlassWeather.h"
+#include "SillSnow.h"
+#include <map>
+#include <tuple>
+#include <fstream>
+#include <sstream>
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+
+#pragma comment(lib, "d3dcompiler.lib")
+
+namespace
+{
+	using Portal::Manager::Active;
+	bool sharingLiveScenes{};
+	namespace OpenWorldViews { bool Owns(std::uint32_t); }
+
+	struct FileRequest
+	{
+		std::string                         path;
+		std::shared_ptr<std::promise<json>> done;
+	};
+
+	std::mutex                 stateLock;
+	std::optional<FileRequest> pendingFile;
+	json                       lastFrame;
+
+	// 0x400 = RENDER_FLAG::kUpdateViewport.
+	// 0x4: without 0x4 or 0x80 one of the shaders' SetupGeometry (ID 107528) switches the depth mode
+	// to "test EQUAL, no write", which only works after a depth prepass. The portal pass has none,
+	// the mode then stuck for the rest of the pass and nothing was drawn whenever such an object was
+	// in view (most views into the Sleeping Giant Inn: the doorway was black).
+	// 0x200: the menu-3D renderer (ID 52727) passes it too. Without 0x200 or 0x80 the accumulator's
+	// post-accumulation stage (ID 106584) runs a world-only step under some conditions and then
+	// binds the world's main colour target for the rest of the pass, so the portal's blended and
+	// effect geometry was drawn straight into the main picture.
+	// 0x400: the viewport is the whole target. A picture for the doorway on screen leaves it out and
+	// adds 0x1 (the main view's jitter) instead: see LiveRenderFlags.
+	constexpr std::uint32_t kRenderFlags = 0x400 | 0x200 | 0x4;
+
+	// The picture shown in the doorway is drawn like the main view: at its render resolution (an
+	// upscaler or dynamic resolution draws the scene into the top-left part of its target) and with
+	// its subpixel jitter, so the upscaler resolves the doorway with the scene around it. Drawn at
+	// the full target size without jitter and point-sampled into the smaller scene, it showed
+	// staircased edges and shimmering foliage the upscaler couldn't smooth.
+	constexpr std::uint32_t LiveRenderFlags()
+	{
+		return (kRenderFlags & ~0x400u) | 0x1;
+	}
+
+	// The fraction of its target the main view is drawn into (1 without an upscaler or dynamic
+	// resolution).
+	std::array<float, 2> RenderScale()
+	{
+		// Not CommonLib's State::GetRuntimeData: before 1.6.629 it takes SE's layout, but AE's starts 8
+		// bytes later in 1.6.353 too. Read 8 bytes early, the width ratio was one of the jitter's
+		// Halton points (5/9): doorway pictures were placed at 56% of the screen's width, floating
+		// beside their doors.
+		auto*       state = RE::BSGraphics::State::GetSingleton();
+		const auto& data = *reinterpret_cast<const RE::BSGraphics::State::RUNTIME_DATA*>(reinterpret_cast<std::uintptr_t>(state) + Hooks::Offset(0x58, 0x60, 0x60, 0x70));
+		return { data.dynamicResolutionWidthRatio > 0.0f ? data.dynamicResolutionWidthRatio : 1.0f,
+			data.dynamicResolutionHeightRatio > 0.0f ? data.dynamicResolutionHeightRatio : 1.0f };
+	}
+
+	RE::NiPointer<RE::NiCamera> portalCamera;
+	// Ref-counted owner: the culling context also holds a reference, and when it drops it the
+	// accumulator would otherwise be freed.
+	RE::NiPointer<RE::BSShaderAccumulator> portalAccumulator;
+	// The portal pass's depth prepass (game's own shaders, sun shadows: see RenderPortal).
+	RE::NiPointer<RE::BSShaderAccumulator> portalDepthAccumulator;
+	float                                  defaultNear = 0.0f;
+
+	// The engine's targets whose table entries the portal pass takes over, with textures of its own
+	// (see OwnTargets; the colour made like the main scene's).
+	constexpr auto kColorTarget = RE::RENDER_TARGETS::kMENUBG;
+	constexpr auto kDepthTarget = RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN_COPY;
+
+	// The engine passes the RenderTargetManager object itself (&ID 411451) as `this` to these
+	// (AE 1.7.104, seen in ID 52727); CommonLib's wrappers pass a different object. SetColorTarget's
+	// function ignores it on both runtimes (docs/ENGINE.md).
+	void* RenderTargetManagerObject()
+	{
+		static REL::Relocation<std::uintptr_t> object{ REL::RelocationID(524970, 411451) };
+		return reinterpret_cast<void*>(object.address());
+	}
+
+	void* RendererObject()
+	{
+		static REL::Relocation<std::uintptr_t> object{ REL::RelocationID(524907, 411393) };
+		return reinterpret_cast<void*>(object.address());
+	}
+
+	void SetColorTarget(std::uint32_t a_slot, std::uint32_t a_target, std::uint32_t a_mode, bool a_updateViewport)
+	{
+		using func_t = void (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t, bool);
+		static REL::Relocation<func_t> func{ REL::RelocationID(75646, 77453) };
+		func(RenderTargetManagerObject(), a_slot, a_target, a_mode, a_updateViewport);
+	}
+
+	void SetDepthTarget(std::uint32_t a_target, std::uint32_t a_mode, std::uint32_t a_slice)
+	{
+		using func_t = void (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t, bool);
+		static REL::Relocation<func_t> func{ REL::RelocationID(75647, 77454) };
+		func(RenderTargetManagerObject(), a_target, a_mode, a_slice, false);
+	}
+
+	// Empties what a cull put into the accumulator. Without this, rendering every frame piled new
+	// passes onto the previous frame's stale ones and crashed in the batch renderer. Mirrors the
+	// cleanup Main::RenderPlayerView / RenderWorld do for the main accumulator.
+	void ResetAccumulator(RE::BSShaderAccumulator* a_accumulator)
+	{
+		static REL::Relocation<void (*)(RE::BSShaderAccumulator*)>                clearItems{ REL::RelocationID(99952, 106597) };  // NiBackToFrontAccumulator::ClearItemsList
+		static REL::Relocation<void (*)(RE::BSShaderAccumulator*, std::int32_t)> clearGroup{ REL::RelocationID(99955, 106600) };
+		clearItems(a_accumulator);
+		clearGroup(a_accumulator, 6);
+		clearGroup(a_accumulator, 5);
+		// The batch renderer empties a technique's list only when it draws it. The lists the portal
+		// submit leaves undrawn (water's: those RefractionPassesHook keeps out, others in some
+		// frames) kept their passes, and the next cull linked its new passes in front of them. By
+		// then those were rebuilt and freed: the portal pass walked into freed passes, a crash in
+		// SetupGeometry or a list running in a circle (the game frozen). The engine empties the
+		// main accumulator's lists the same way at the end of RenderPlayerView (ID 107143).
+		a_accumulator->GetRuntimeData().batchRenderer->ClearAllRenderPasses();
+	}
+
+	// SetupAndDrawPass call in the pass loop of BSBatchRenderer::RenderBatches (ID 107642); CS
+	// already redirects this call, so ours wraps theirs. The portal pass drew render passes that
+	// were already freed (crashes in the hooks further down) until its accumulators' lists were
+	// emptied whole (ResetAccumulator). Kept as a net for any other way a pass may be freed under
+	// the pass: such a pass is skipped and said. It is told by its shader field, which Engine
+	// Fixes' render pass cache override (bOverrideRenderPassCache, frees a pass to the heap at
+	// once) leaves holding the heap's own link; the game's own pool keeps a returned pass's
+	// shader, and there a freed pass isn't told apart.
+	std::atomic_bool inPortalSubmit = false;
+	std::atomic_bool forwardDoorReady = false;
+
+	// Environment maps and height fog use the viewer's coordinates. Surface
+	// weather belongs to the destination cell. Suppress it only when looking
+	// into a room, including through glass. Never write the renderer's buffer.
+	struct DoorFeatures
+	{
+		Microsoft::WRL::ComPtr<ID3D11Buffer> scratch, local, room;
+		struct Setting { UINT offset; bool indoorsOnly; };
+		Setting settings[8]{};
+		std::optional<UINT> snowSwitch;
+		UINT indoorCount = 0;
+		UINT count = 0;
+		UINT bytes = 0, capacity = 0;
+
+		void Prepare(ID3DBlob* a_shader)
+		{
+			*this = {};
+			Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
+			if (FAILED(D3DReflect(a_shader->GetBufferPointer(), a_shader->GetBufferSize(),
+					IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf()))))
+				return;
+			D3D11_SHADER_DESC shader{};
+			if (FAILED(reflection->GetDesc(&shader)))
+				return;
+			for (UINT i = 0; i < shader.BoundResources; ++i) {
+				D3D11_SHADER_INPUT_BIND_DESC slot{};
+				if (FAILED(reflection->GetResourceBindingDesc(i, &slot)) || slot.Type != D3D_SIT_CBUFFER || slot.BindPoint != 6)
+					continue;
+				auto* cb = reflection->GetConstantBufferByName(slot.Name);
+				D3D11_SHADER_BUFFER_DESC buffer{};
+				if (FAILED(cb->GetDesc(&buffer)))
+					return;
+				bytes = buffer.Size;
+				for (UINT j = 0; j < buffer.Variables && count < std::size(settings); ++j) {
+					auto* var = cb->GetVariableByIndex(j);
+					D3D11_SHADER_VARIABLE_DESC desc{};
+					if (FAILED(var->GetDesc(&desc)))
+						continue;
+					std::string_view name(desc.Name);
+					if (const auto separator = name.rfind("::"); separator != std::string_view::npos)
+						name.remove_prefix(separator + 2);
+					const auto add = [&](const char* member, bool indoorsOnly, bool scalar = false) {
+						auto* type = var->GetType()->GetMemberTypeByName(member);
+						D3D11_SHADER_TYPE_DESC field{};
+						if (!type || FAILED(type->GetDesc(&field)) || field.Class != D3D_SVC_SCALAR || field.Elements ||
+						    field.Offset + 4 > desc.Size || desc.StartOffset + desc.Size > bytes || count == std::size(settings))
+							return;
+						if (scalar ? field.Type != D3D_SVT_FLOAT : field.Type != D3D_SVT_UINT && field.Type != D3D_SVT_BOOL)
+							return;
+						settings[count++] = { desc.StartOffset + field.Offset, indoorsOnly };
+						indoorCount += indoorsOnly;
+					};
+					if (name == "iblSettings")
+						add("EnableIBL", false);
+					else if (name == "exponentialHeightFogSettings")
+						add("enabled", false);
+					else if (name == "snowCoverSettings") {
+						const auto before = count;
+						add("EnableSnowCover", true);
+						if (count > before)
+							snowSwitch = settings[before].offset;
+					} else if (name == "wetnessEffectsSettings") {
+						add("EnableWetnessEffects", true);
+						// Surface wetness can read the weather amounts directly,
+						// even with rain streaks off. Leave retained actor wetness alone.
+						for (const char* amount : { "Raining", "Wetness", "PuddleWetness", "MaxShoreWetness" })
+							add(amount, true, true);
+					}
+				}
+				break;
+			}
+		}
+
+		bool CanIsolateRoom() const
+		{
+			namespace color = Portal::DoorwayColor;
+			return snowSwitch.has_value() && (color::openShaders || (color::bottled && !color::communityV2));
+		}
+
+		bool MatchesFeatures(UINT size) const
+		{
+			// Bottled rounds constant buffers to 64 bytes. Never accept
+			// that padding for Open Shaders, where the snow block is optional.
+			return bytes && (size == bytes ||
+				(Portal::DoorwayColor::bottled && size == ((bytes + 63u) & ~63u)));
+		}
+
+		bool MatchesRoomBuffer(UINT size) const
+		{
+			return CanIsolateRoom() && MatchesFeatures(size);
+		}
+
+		bool Allocate(ID3D11DeviceContext* a_context, UINT a_bytes)
+		{
+			// The renderer can reserve more than the shader reads. Preserve the
+			// entire allocation, including any trailing CPU-side padding.
+			if (a_bytes < bytes)
+				return false;
+			if (capacity == a_bytes && local && room && scratch)
+				return true;
+			capacity = 0;
+			local.Reset();
+			room.Reset();
+			scratch.Reset();
+			Microsoft::WRL::ComPtr<ID3D11Device> device;
+			a_context->GetDevice(device.GetAddressOf());
+			// An ordinary D3D11 buffer permits four-byte updates. A constant
+			// buffer must be copied in full. Neither operation reads back to CPU.
+			D3D11_BUFFER_DESC desc{ a_bytes, D3D11_USAGE_DEFAULT, 0, 0, 0, 0 };
+			if (FAILED(device->CreateBuffer(&desc, nullptr, &scratch)))
+				return false;
+			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			if (FAILED(device->CreateBuffer(&desc, nullptr, &local)) ||
+			    FAILED(device->CreateBuffer(&desc, nullptr, &room)))
+				return false;
+			capacity = a_bytes;
+			logger::info("doorway: {} lighting and {} indoor weather controls ({} bytes in {}-byte buffer)", count - indoorCount, indoorCount, bytes, capacity);
+			return true;
+		}
+	};
+	DoorFeatures doorFeatures;
+
+	struct DoorFeatureScope
+	{
+		ID3D11DeviceContext* context;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> previous;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> installed;
+		enum class View { Preview, OccupiedRoom };
+		const bool door, inside, occupied, enabled;
+		DoorFeatureScope(ID3D11DeviceContext* a_context, bool a_door, bool a_inside, View view = View::Preview) :
+			context(a_context), door(a_door), inside(a_inside), occupied(view == View::OccupiedRoom),
+			enabled(occupied ? doorFeatures.CanIsolateRoom() :
+			    (door && doorFeatures.count > doorFeatures.indoorCount) || (inside && doorFeatures.indoorCount))
+		{
+			Refresh();
+		}
+
+		// A lighting pass may bind the weather buffer after submission begins.
+		// Copy each new binding once. Only restore the most recent one, and
+		// leave unrelated buffers (including an absent snow block) untouched.
+		void Refresh()
+		{
+			if (!enabled)
+				return;
+			Microsoft::WRL::ComPtr<ID3D11Buffer> current;
+			context->PSGetConstantBuffers(6, 1, current.GetAddressOf());
+			if (current && current == installed)
+				return;
+			previous.Reset();
+			installed.Reset();
+			if (!current)
+				return;
+			D3D11_BUFFER_DESC desc{};
+			current->GetDesc(&desc);
+			if (!doorFeatures.MatchesFeatures(desc.ByteWidth))
+				return;
+			previous = std::move(current);
+			if (!doorFeatures.Allocate(context, desc.ByteWidth)) {
+				static bool warned = false;
+				if (!std::exchange(warned, true))
+					logger::warn("doorway: cannot isolate feature settings ({} vs {}), leaving it unchanged", desc.ByteWidth, doorFeatures.bytes);
+				previous.Reset();
+				return;
+			}
+			auto* scratch = doorFeatures.scratch.Get();
+			context->CopyResource(scratch, previous.Get());
+			for (UINT i = 0; i < doorFeatures.count; ++i) {
+				const auto [offset, indoorsOnly] = doorFeatures.settings[i];
+				if (occupied ? offset != *doorFeatures.snowSwitch : !(indoorsOnly ? inside : door))
+					continue;
+				// Batch consecutive amounts, never crossing another feature.
+				UINT end = offset + 4;
+				while (!occupied && i + 1 < doorFeatures.count && doorFeatures.settings[i + 1].indoorsOnly == indoorsOnly &&
+				       doorFeatures.settings[i + 1].offset == end) {
+					end += 4;
+					++i;
+				}
+				const D3D11_BOX part{ offset, 0, 0, end, 1, 1 };
+				constexpr UINT zero[std::size(doorFeatures.settings)]{};
+				context->UpdateSubresource(scratch, 0, &part, zero, 0, 0);
+			}
+			installed = occupied ? doorFeatures.room : doorFeatures.local;
+			context->CopyResource(installed.Get(), scratch);
+			context->PSSetConstantBuffers(6, 1, installed.GetAddressOf());
+		}
+		void Restore()
+		{
+			if (!previous)
+				return;
+			Microsoft::WRL::ComPtr<ID3D11Buffer> current;
+			context->PSGetConstantBuffers(6, 1, current.GetAddressOf());
+			if (current == installed)
+				context->PSSetConstantBuffers(6, 1, previous.GetAddressOf());
+			installed.Reset();
+			previous.Reset();
+		}
+		~DoorFeatureScope() { Restore(); }
+	};
+
+	std::uint32_t    skippedFreedPasses = 0;
+	std::uint32_t    freedPassesThisSubmit = 0;
+	// Directional shadows also use RenderBatches, but must keep the engine's
+	// shadow techniques and depth buffer. Only the list guard is shared.
+	struct DrawBatch
+	{
+		enum class Kind { Portal, Shadow };
+
+		explicit DrawBatch(Kind a_kind = Kind::Portal) :
+			previous(std::exchange(active, this)),
+			wasSubmitting(inPortalSubmit.exchange(a_kind == Kind::Portal))
+		{}
+		~DrawBatch()
+		{
+			inPortalSubmit = wasSubmitting;
+			active = previous;
+		}
+		DrawBatch(const DrawBatch&) = delete;
+		DrawBatch& operator=(const DrawBatch&) = delete;
+
+		static inline thread_local DrawBatch* active = nullptr;
+		Portal::RenderPassChain<RE::BSRenderPass> chain;
+		DrawBatch* previous;
+		bool wasSubmitting;
+		bool forwardDoor = false;
+		bool nearGround = false;
+		DoorFeatureScope* preview = nullptr;
+	};
+	std::uint32_t    cutCycles = 0;
+	std::uint32_t    portalFrame = 0;  // portal frames drawn for the current remote space
+	// Diagnostics (portal_light_debug logPasses): the shapes drawn in the next portal pass.
+	std::atomic_bool                   logPassesNext = false;
+	std::map<std::string, std::uint32_t> loggedPasses;
+
+	// Reads a pointer without trusting the address it is read from.
+	bool ReadPointer(const void* a_address, std::uintptr_t& a_value)
+	{
+		__try {
+			a_value = *static_cast<const std::uintptr_t*>(a_address);
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	// Every real shader is one of the game's few singletons: once one has been seen with a vtable
+	// in SkyrimSE.exe it is known, and anything else is checked without trusting it.
+	bool ValidShader(const RE::BSShader* a_shader)
+	{
+		static const auto [begin, end] = [] {
+			const auto& module = REL::Module::get();
+			return std::pair{ module.base(), module.base() + module.segment(REL::Segment::rdata).offset() + module.segment(REL::Segment::rdata).size() };
+		}();
+		static std::vector<const RE::BSShader*> known;
+		if (!a_shader) {
+			return false;
+		}
+		if (std::ranges::find(known, a_shader) != known.end()) {
+			return true;
+		}
+		std::uintptr_t vtable = 0;
+		if (!ReadPointer(a_shader, vtable) || vtable < begin || vtable >= end) {
+			return false;
+		}
+		if (known.size() < 64) {
+			known.push_back(a_shader);
+		}
+		return true;
+	}
+
+	// A pass reached through a link, which may point at a freed pass: nothing of it
+	// is trusted, not even that its address is mapped.
+	bool PassLooksValid(const RE::BSRenderPass* a_pass)
+	{
+		std::uintptr_t shader = 0;
+		return ReadPointer(&a_pass->shader, shader) && ValidShader(reinterpret_cast<const RE::BSShader*>(shader));
+	}
+
+	// The far door's shapes (see RenderPortal): never drawn by the portal pass, whatever brings
+	// them there, in case culling its root isn't enough.
+	std::unordered_set<const void*> portalHiddenShapes;
+	std::uint32_t                   portalHiddenDrawn = 0;
+
+	// The far door's plane for the portal pass being drawn (unit normal away from the portal camera,
+	// offset): what lies on the camera's side of it can't be seen through the doorway.
+	std::optional<std::pair<RE::NiPoint3, float>> farDoorClip;
+
+	// The render backend cuts the portal pass at that plane per pixel, but only for some shaders
+	// (the patched Community Shaders in its Lighting and Utility shaders; the native backend also
+	// in effect shaders). The others (glow cards such as the city's window glows, particles, grass)
+	// weren't cut: between the portal camera and the far doorway they were drawn into the picture,
+	// more of them the closer the player got to the door. Shapes drawn with those that lie wholly
+	// on the camera's side are left out (a cut would have removed all of them anyway).
+	bool UncutShapeBeforeFarDoor(const RE::BSRenderPass* a_pass)
+	{
+		if (!farDoorClip || !a_pass->shader || !a_pass->geometry) {
+			return false;
+		}
+		const auto type = a_pass->shader->shaderType.get();
+		if (::Render::Backend::CutsPortalShader(type)) {
+			return false;
+		}
+		if (Portal::NpcTravel::CrossingShape(a_pass->geometry)) return false;
+		const auto& [normal, offset] = *farDoorClip;
+		const auto& bound = a_pass->geometry->worldBound;
+		if (bound.center.Dot(normal) + bound.radius >= offset) {
+			return false;
+		}
+		static std::unordered_set<const RE::BSGeometry*> reported;
+		if (reported.size() < 40 && reported.insert(a_pass->geometry).second) {
+			logger::info("portal: '{}' (shader type {}) left out of the portal pass: before the far door, where its shader isn't cut", a_pass->geometry->name.c_str(),
+				static_cast<int>(type));
+		}
+		return true;
+	}
+
+	// Before crossing, a room is a portal pass. After crossing it is the
+	// main world. A weather renderer can bind b6 late or replace it between
+	// batches. Keep its original settings for the street and outside views.
+	struct OccupiedRoom
+	{
+		static inline thread_local OccupiedRoom* pending = nullptr;
+		std::optional<DoorFeatureScope> cover;
+		RE::FormID roomID{};
+		bool mergedOnly = false;
+
+		explicit OccupiedRoom(bool drawing, bool mapped = false, bool mergedInterior = false)
+		{
+			if (!drawing || FrameHooks::loadingSave || !doorFeatures.CanIsolateRoom())
+				return;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* cell = player ? player->GetParentCell() : nullptr;
+			if (cell && cell->IsInteriorCell() && (mapped || !cell->cellFlags.any(RE::TESObjectCELL::Flag::kUseSkyLighting))) {
+				roomID = cell->GetFormID();
+				pending = this;
+			} else if (cell && !cell->IsInteriorCell() && mergedInterior) {
+				mergedOnly = true;
+				roomID = cell->GetFormID();
+				pending = this;
+			}
+		}
+
+		void Begin()
+		{
+			auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().context);
+			if (!ctx)
+				return;
+			if (cover)
+				cover->Refresh();
+			else
+				cover.emplace(ctx, false, true, DoorFeatureScope::View::OccupiedRoom);
+			// A first binding can arrive during geometry setup.
+			if (!cover->previous || mergedOnly)
+				return;
+			static thread_local RE::FormID lastCell{};
+			if (std::exchange(lastCell, roomID) != roomID)
+				logger::info("doorway: isolated {} snow in occupied room {:08X}",
+					Portal::DoorwayColor::openShaders ? "Open Shaders" : "Bottled Shaders", roomID);
+		}
+
+		~OccupiedRoom()
+		{
+			if (pending == this)
+				pending = nullptr;
+		}
+	};
+
+	// Other renderers can replace the settings inside SetupAndDrawPass.
+	// Only the current lighting pass may repair its own context's binding.
+	thread_local DoorFeatureScope* activeWeather = nullptr;
+	void RefreshSurfaceWeather(ID3D11DeviceContext* a_context)
+	{
+		if (activeWeather && activeWeather->context == a_context)
+			activeWeather->Refresh();
+	}
+
+	// Lighting technique IDs are offsets from the base, not bitfields.
+	// Clearing bits 6..8 in the ID can borrow from the material flags
+	// when the renderer subtracts the base to select the lighting shader.
+	constexpr std::uint32_t DoorLightingTechnique(std::uint32_t id)
+	{
+		constexpr auto base = RE::BSLightingShader::kTechniqueIDBase;
+		constexpr auto deferred = static_cast<std::uint32_t>(RE::BSLightingShader::TechniqueFlag::kDefShadow);
+		constexpr std::uint32_t shadowCount = 7u << 6;
+		if (id < base)
+			return id;
+		return base + ((id - base) & ~(deferred | shadowCount));
+	}
+
+	static_assert(DoorLightingTechnique(0x48000048u) == 0x48000048u);
+	static_assert(DoorLightingTechnique(0x480040C8u) == 0x48000048u);
+
+	// The local landscape and its LOD blend share the same layers. When a
+	// window has only the nearby grid, its distant map may still belong to
+	// the previous town. Request the local variant on this colour draw only.
+	constexpr bool NearFarmhouseGround(RE::FormID cell)
+	{
+		switch (cell) {
+		case 0x13A87:  // Dawnstar, Brina's House
+		case 0x161EF:  // Half-Moon Mill
+		case 0x13850:  // Shor's Stone, Odfel and Grogmar's House
+		case 0x13A8C:  // Darkwater Crossing, Verner's House
+		case 0x13979:  // Karthwasten, Miners' Barracks
+		case 0xA6D8E:  // Black-Briar Lodge
+		case 0x13A7D:  // Dragon Bridge Lumber Camp
+		case 0x13A5D:  // Nightgate Inn
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	constexpr std::uint32_t LocalGroundTechnique(std::uint32_t id)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		constexpr auto base = RE::BSLightingShader::kTechniqueIDBase;
+		constexpr auto blend = static_cast<std::uint32_t>(Feature::kMultiTexLandLODBlend);
+		constexpr auto local = static_cast<std::uint32_t>(Feature::kMultiTexLand);
+		if (id < base || ((id - base) >> 24) != blend)
+			return id;
+		return id - ((blend - local) << 24);
+	}
+
+	static_assert(LocalGroundTechnique(0x5B0040C8u) == 0x500040C8u);
+	static_assert(LocalGroundTechnique(0x48000048u) == 0x48000048u);
+	static_assert(LocalGroundTechnique(0x500040C8u) == 0x500040C8u);
+
+	struct DrawPassHook
+	{
+		static void Thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
+		{
+			if (sharingLiveScenes && !inPortalSubmit) {
+				func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+				return;
+			}
+			// A pass whose memory was freed may still name a "shader" that is garbage
+			// by now (its vtable 0: crashed walking out of the Sleeping Giant with the street
+			// behind the door; or a pointer into nothing: crashed reading it).
+			if (inPortalSubmit && a_pass && !PassLooksValid(a_pass)) {
+				if (skippedFreedPasses++ < 200) {
+					// Nothing of the pass is read: it may be memory reused for anything.
+					logger::warn("portal: skipped a freed render pass ({:X}, technique {:X}) in portal frame {}", reinterpret_cast<std::uintptr_t>(a_pass), a_technique, portalFrame);
+				}
+				// Only a group's first pass gets here (the chains into freed passes are cut before
+				// them, below), and the engine reads its link next, from the freed memory. Freed
+				// passes linking each other made a loop that never ended (the game froze right after
+				// a crossing). Only a write into that memory could end the engine's loop (it holds
+				// the pass in a register), and with Engine Fixes it is the heap's by now: more of
+				// them than any real list holds stop the game here instead.
+				++freedPassesThisSubmit;
+				SEAMLESS_ASSERT(freedPassesThisSubmit <= 256);
+				return;
+			}
+			// Even skipped geometry advances the engine's list. Guard the link
+			// before any visibility, clipping or water filter can return.
+			if (DrawBatch::active && a_pass && DrawBatch::active->chain.CutLoop(*a_pass)) {
+				if (cutCycles++ < 20) {
+					logger::warn("portal: cut circular {} batch at pass {:X}, technique {:X}",
+						inPortalSubmit ? "view" : "shadow", reinterpret_cast<std::uintptr_t>(a_pass), a_technique);
+				}
+			}
+			if (inPortalSubmit && logPassesNext && a_pass && a_pass->geometry) {
+				loggedPasses[std::format("{} [{:X}]", a_pass->geometry->name.c_str(), a_technique)]++;
+			}
+			if (inPortalSubmit && a_pass && (portalHiddenShapes.contains(a_pass->geometry) || UncutShapeBeforeFarDoor(a_pass))) {
+				portalHiddenDrawn += portalHiddenShapes.contains(a_pass->geometry) ? 1 : 0;
+				CutBeforeFreed(a_pass);
+				return;
+			}
+			// Water (an exterior's river seen from inside) depends on the world pass's water state
+			// (reflections, the water's own render targets), which this pass doesn't have. Left out
+			// for now.
+			if (inPortalSubmit && a_pass && a_pass->shader && a_pass->shader->shaderType.get() == RE::BSShader::Type::Water) {
+				CutBeforeFreed(a_pass);
+				return;
+			}
+			// Solstheim's distant sea shares the water system with the citadel.
+			// The room's own water is at zero, well below the window sills.
+			if (!inPortalSubmit && a_pass && a_pass->shader && a_pass->geometry &&
+			    a_pass->shader->shaderType.get() == RE::BSShader::Type::Water) {
+				const auto* player = RE::PlayerCharacter::GetSingleton();
+				const auto* room = player ? player->GetParentCell() : nullptr;
+				if (room && room->GetFormID() == WindowForms::runtime(0x0401BE37)) {
+					auto* shape = a_pass->geometry;
+					const auto* prop = netimmerse_cast<RE::BSWaterShaderProperty*>(shape->GetGeometryRuntimeData().shaderProperty.get());
+					const bool distant = prop && prop->waterFlags.any(RE::BSWaterShaderProperty::WaterFlag::kLODWater);
+					const float level = shape->worldBound.center.z;
+					if (distant || std::abs(level - 256.f) < 1.f) {
+						CutBeforeFreed(a_pass);
+						return;
+					}
+				}
+			}
+			// The game's own lighting shader leaves alpha-tested shapes (leaves, grass and flower
+			// cards) to the main view's depth prepass, which cuts them, and then draws them with depth
+			// test EQUAL. The portal pass has no prepass: through a gate every bush was a solid card.
+			// The shader's alpha-test variant cuts them itself. Community Shaders' lighting shader
+			// tests alpha in its own pass already.
+			if (inPortalSubmit && a_alphaTest && ::Render::Backend::GameShaders() && a_pass && a_pass->shader &&
+				a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+				a_technique |= static_cast<std::uint32_t>(RE::BSLightingShader::TechniqueFlag::kDoAlphaTest);
+			}
+			if (DrawBatch::active && DrawBatch::active->nearGround && a_pass && a_pass->shader &&
+				a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+				a_technique = LocalGroundTechnique(a_technique);
+			}
+			// Our offscreen door has no world deferred shadow buffer. CS versions
+			// that branch on this flag otherwise mix display-encoded walls and
+			// linear terrain in one target. Only change the local draw argument.
+			if (DrawBatch::active && DrawBatch::active->forwardDoor && a_pass && a_pass->shader &&
+				a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+				const auto adjusted = DoorLightingTechnique(a_technique);
+				if (Portal::DoorwayExposure::traceLight.load(std::memory_order_relaxed)) {
+					static bool reported = false;
+					if (!reported && (a_technique & 63u) < (RE::BSLightingShader::kTechniqueIDBase & 63u)) {
+						reported = true;
+						logger::info("doorway: lighting technique {:08X} -> {:08X}", a_technique, adjusted);
+					}
+				}
+				a_technique = adjusted;
+			}
+			// The portal pass with its own shadow mask (NativePortalShadows): its lighting passes read it.
+			if (inPortalSubmit && ::Render::Native::PortalShadowMask() && a_pass && a_pass->shader && a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+				using Flag = RE::BSLightingShader::TechniqueFlag;
+				a_technique |= static_cast<std::uint32_t>(Flag::kShadowDir) | static_cast<std::uint32_t>(Flag::kDefShadow);
+			}
+			// The street merged into an interior: the engine draws the sun's shadow mask indoors while
+			// it is (Native::SetStreetSun), but the street's shapes come with an interior's technique,
+			// without the bits that make the lighting shader read the mask: in full sun, without a
+			// shadow of their own. They get the bits the same shapes have outdoors; the interior's own
+			// shapes stay without them, unshadowed by a sun that doesn't shine inside.
+			if (!inPortalSubmit && ::Render::Native::StreetSunOn() && a_pass && a_pass->geometry && a_pass->shader &&
+				a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting && Portal::Manager::IsMergedShape(a_pass->geometry)) {
+				using Flag = RE::BSLightingShader::TechniqueFlag;
+				a_technique |= static_cast<std::uint32_t>(Flag::kShadowDir) | static_cast<std::uint32_t>(Flag::kDefShadow);
+			}
+			DoorFeatureScope* controls = nullptr;
+			if (a_pass && a_pass->shader && a_pass->shader->shaderType.get() == RE::BSShader::Type::Lighting) {
+				if (DrawBatch::active && DrawBatch::active->preview) {
+					controls = DrawBatch::active->preview;
+					controls->Refresh();
+				} else if (OccupiedRoom::pending && !DrawBatch::active && !inPortalSubmit) {
+					auto& room = *OccupiedRoom::pending;
+					const bool merged = a_pass->geometry && (room.mergedOnly || Portal::Manager::StreetMerged()) &&
+					                    Portal::Manager::IsMergedShape(a_pass->geometry);
+					if (merged != room.mergedOnly) {
+						if (room.cover)
+							room.cover->Restore();
+					}
+					else {
+						room.Begin();
+						if (room.cover)
+							controls = &*room.cover;
+					}
+				}
+			}
+			if (controls && controls->enabled)
+				::Render::Native::EnsureWeatherDraws(controls->context);
+			auto* previousControls = std::exchange(activeWeather, controls);
+			func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+			activeWeather = previousControls;
+			if (inPortalSubmit && a_pass) {
+				CutBeforeFreed(a_pass);
+			}
+		}
+
+		// The engine follows passGroupNext once this returns. Pointing into a freed pass, the
+		// chain is ended here, on a pass known to be live, instead of on the freed one: what
+		// follows it is drawn by the second portal pass (counted as freed, see RenderWorldHook).
+		static void CutBeforeFreed(RE::BSRenderPass* a_pass)
+		{
+			auto* next = a_pass->passGroupNext;
+			if (next && !PassLooksValid(next)) {
+				a_pass->passGroupNext = nullptr;
+				++freedPassesThisSubmit;
+				if (skippedFreedPasses++ < 200) {
+					logger::warn("portal: chain cut before a freed render pass ({:X}) in portal frame {}", reinterpret_cast<std::uintptr_t>(next), portalFrame);
+				}
+			}
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// Effect shaders that read the scene depth (soft particles and the like) unbind the depth
+	// buffer while they draw and afterwards rebind "the world's depth target" (ID 107522 + 0x6A
+	// asks ID 77457 which one that is). Inside the portal pass that put the main view's depth
+	// buffer in place of the portal's for everything drawn after the first such effect.
+	struct WorldDepthTargetHook
+	{
+		static std::uint32_t Thunk(void* a_renderTargetManager)
+		{
+			return inPortalSubmit ? static_cast<std::uint32_t>(kDepthTarget) : func(a_renderTargetManager);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// "Are there passes in this technique range?" as asked by the accumulator's draw routine
+	// (ID 106583 + 0x3B4) for the range 0x5C00006D..70: the refraction-style effects (heat haze
+	// over a fire pit). If so, the routine rebinds the *world's* render targets to draw them and
+	// leaves them bound. Inside the portal pass that put parts of the interior straight into the
+	// main picture; the portal does without those effects instead.
+	struct RefractionPassesHook
+	{
+		static bool Thunk(RE::BSBatchRenderer* a_batch, std::uint32_t a_first, std::uint32_t a_last)
+		{
+			return inPortalSubmit ? false : func(a_batch, a_first, a_last);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	struct LightDebug
+	{
+		float ambientScale = 1.0f;
+		float sunScale = 1.0f;
+		float shadowLightScale = 1.0f;
+		float pointLightScale = 1.0f;
+		bool  communityShaders = true;
+		bool  precipitation = true;   // rain and snow in the portal pass of an outdoor space
+		bool  sunShadows = true;      // the sun's shadows in the portal pass of an outdoor space
+		bool  tintDoorway = false;    // the doorway's picture tinted red: tells which flashes are in it
+		// Switches for finding a whole-screen flash (the in-game menu): each leaves one part out.
+		bool  skipPortalPass = false;   // no portal pass, nothing in the doorway
+		bool  skipComposite = false;    // the pass is drawn, the picture not put into the doorway
+		bool  skipMotion = false;       // the picture put in without motion vectors for the upscaler
+		bool  lateStandIns = false;     // the other doors' doorway pictures drawn after the whole world, as before
+	} lightDebug;
+
+	// The main view's camera as the renderer held it when Main::RenderWorld began, which the doorway's
+	// picture is placed with. When the world is done the renderer may hold another camera: every
+	// other frame something inside the world pass (a camera at (0,0,1) looking elsewhere) left its
+	// own there. The quad placed with it was behind that camera, so it wasn't drawn at all, and the
+	// doorway showed what the room has behind its door (a box with a closed door) every second
+	// frame: the flashing seen standing at a door in first person.
+	using ShadowStateData = std::remove_reference_t<decltype(RE::BSGraphics::RendererShadowState::GetSingleton()->GetRuntimeData())>;
+	struct MainView
+	{
+		decltype(std::declval<ShadowStateData>().posAdjust)         posAdjust;
+		decltype(std::declval<ShadowStateData>().previousPosAdjust) previousPosAdjust;
+		decltype(std::declval<ShadowStateData>().cameraData)        cameraData;
+	};
+	MainView mainView;
+
+	// The player's view is being drawn with no menu over it (RenderWorldHook), and the other doors'
+	// doorway pictures are in it already (BlendedWorldHook).
+	bool worldDrawing = false;
+	bool standInsDrawn = false;
+
+	// ---- rain and snow behind a door ----------------------------------------------------------
+	// The weather's precipitation is one particle shape (Sky::precip, under the world scene's
+	// "Weather" node) that the engine keeps centred on the camera. Rain writes no depth, so the
+	// doorway's picture, put over the main view after the world is drawn, covered the rain in front
+	// of a city gate too: it rained up to the gateway's outline and not in it. Both sides of a gate
+	// share the weather and the coordinates, so the main view's own rain is drawn into the picture,
+	// with the main camera and against the main view's depth: in the doorway it is then exactly the
+	// rain the picture covers. (The far side's rain drawn from the portal camera was only the far,
+	// thin streaks: its near plane stands at the far gate.)
+	void DrawMainPrecipitation(RE::ShadowSceneNode* a_root)
+	{
+		// Not cut at the far door: this rain is the main view's, in the main view's coordinates.
+		::Render::Backend::EndPortalPass();
+		::Render::Backend::SetPortalClip(nullptr);
+		auto* sun = a_root->GetRuntimeData().sunLight;
+		auto* camera = RE::Main::WorldRootCamera();
+		::Render::Backend::BeginPortalPass(sun ? skyrim_cast<RE::NiDirectionalLight*>(sun->light.get()) : nullptr, false, camera);
+		auto* precip = RE::Sky::GetSingleton()->precip;
+		ResetAccumulator(portalAccumulator.get());
+		auto& data = portalAccumulator->GetRuntimeData();
+		data.activeShadowSceneNode = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		data.eyePosition = camera->world.translate;
+		for (auto* shape : { precip->currentPrecip.get(), precip->lastPrecip.get() }) {
+			if (shape && !shape->GetAppCulled()) {
+				RE::BSCullingProcess::CullingContext context;
+				context.accumulator.reset(portalAccumulator.get());
+				context.camera.reset(camera);
+				context.scene.reset(shape);
+				RE::BSCullingProcess::Process(context);
+			}
+		}
+		SetDepthTarget(RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN, RE::BSGraphics::SRTM_NO_CLEAR, 0);
+		{
+			DrawBatch batch;
+			// In the live picture's viewport, pixel for pixel over the main view's depth.
+			RE::BSGraphics::Renderer::SubmitAccumulator(camera, portalAccumulator.get(), LiveRenderFlags());
+		}
+		SetDepthTarget(kDepthTarget, RE::BSGraphics::SRTM_NO_CLEAR, 0);
+	}
+
+	// The sky's precipitation update (ID 26179, from Sky::Update) gives the rain and snow no
+	// particles unless the sky is in full mode (the emitter's density 0, the shape culled), and
+	// indoors it is in dome-only mode. While the street is merged in, the update runs as outdoors:
+	// the street through the doorway has the weather's rain, fading in and out with the weather as
+	// it does outdoors. The shape follows the camera into the room; the doorway mask keeps it to the
+	// street (Manager::MergedRoomOf).
+	// The wind too is the weather's only in full mode (Sky::Update skips it otherwise), and the rain
+	// slants and streaks by it: with the wind of whenever the player was last outdoors (none after a
+	// load indoors) the rain through the doorway fell straight and thin, and changed on walking out.
+	// The emitter's wind is a direction in the camera's space, and the street is drawn turned into the
+	// room's (the Bannered Mare's by 90 degrees): the update is given the wind's angle turned with it.
+	// The engine hands the emitter the wind only when its speed changes; here also when the angle
+	// it is given changes, or the rain kept the room's angle on walking out and the street's on
+	// walking in.
+	// A weather a mod puts in the sky indoors in place of the outdoors' (StreetWeather) has no rain:
+	// the update is given the outdoor one, with the street merged and outdoors, where the mod puts
+	// the outdoor weather back only a moment after walking out. It makes the rain's shape anew only
+	// when the sky's weather is changed (Sky::flags bits 0 and 1; ForceWeather sets 1): it is told so when the
+	// weather it is given changes or its shape is gone, and not when only the sky's weather changed.
+	// The wind's angle is rolled anew from the weather's direction and range whenever the sky's
+	// weather changes (ID 26234, on those bits): the mod's swaps on walking in and out turned the
+	// rain twice, through the doorway one way, outside another. While the weather given stays the
+	// same, so does the angle.
+	struct PrecipitationUpdateHook
+	{
+		static void Thunk(RE::Precipitation* a_precip, float a_delta)
+		{
+			constexpr auto kWeatherChanged = static_cast<RE::Sky::Flags>(1 << 0);
+			constexpr auto kWeatherForced = static_cast<RE::Sky::Flags>(1 << 1);
+			auto*          sky = RE::Sky::GetSingleton();
+			const auto     mode = sky->mode;
+			const auto     flags = sky->flags;
+			auto* const    current = sky->currentWeather;
+			auto* const    last = sky->lastWeather;
+			const bool     merged = Portal::Manager::StreetMerged() && ::Render::Backend::MasksPrecipitation();
+			if (merged || !RE::TES::GetSingleton()->interiorCell) {
+				sky->currentWeather = Portal::StreetWeather::Outdoor(current);
+				sky->lastWeather = last ? Portal::StreetWeather::Outdoor(last) : nullptr;
+			}
+			if (merged) {
+				sky->mode = RE::Sky::Mode::kFull;
+				// The engine's own wind step, the one Sky::Update has inlined.
+				static REL::Relocation<void(RE::Sky*)> updateWind{ REL::RelocationID(25687, 26234) };
+				updateWind(sky);
+			}
+			const bool replaced = sky->currentWeather != current;
+			if (replaced || replacedBefore) {
+				// The mod's swap (ForceWeather, through Sky::ResetWeather) takes the rain's shape away too.
+				// No weather at all after ResetWeather alone (a load).
+				const bool shapeGone = !a_precip->currentPrecip && sky->currentWeather && sky->currentWeather->precipitationData;
+				if (sky->currentWeather != given || shapeGone) {
+					sky->flags.set(kWeatherForced);
+				} else {
+					sky->flags.reset(kWeatherChanged, kWeatherForced);
+				}
+				if (sky->currentWeather == given) {
+					sky->windAngle = givenAngle;
+				}
+			}
+			given = sky->currentWeather;
+			givenAngle = sky->windAngle;
+			replacedBefore = replaced;
+			const float angle = sky->windAngle;
+			if (merged) {
+				const auto wind = Portal::Manager::StreetPlacement().rotate * RE::NiPoint3{ std::cos(angle), std::sin(angle), 0.0f };
+				sky->windAngle = std::atan2(wind.y, wind.x);
+			}
+			// Only when what it is handed changed: set every frame, everyone's rain was handed the
+			// wind every frame, with or without a doorway.
+			if (sky->windAngle != handedAngle || sky->currentWeather != handedWeather) {
+				sky->flags.set(RE::Sky::Flags::kUpdateWind);
+				handedAngle = sky->windAngle;
+				handedWeather = sky->currentWeather;
+			}
+			original(a_precip, a_delta);
+			sky->windAngle = angle;
+			sky->flags = flags;
+			sky->mode = mode;
+			sky->currentWeather = current;
+			sky->lastWeather = last;
+		}
+
+		// The weather the last update was given, its wind's angle (the sky's, not turned into the room),
+		// and whether it was the outdoor one in place of the sky's.
+		static inline RE::TESWeather* given = nullptr;
+		static inline float           givenAngle = 0.0f;
+		static inline bool            replacedBefore = false;
+		// What the emitter was last handed (kUpdateWind): the wind's angle, turned into the room, and
+		// the weather it came with.
+		static inline float           handedAngle = std::numeric_limits<float>::quiet_NaN();
+		static inline RE::TESWeather* handedWeather = nullptr;
+
+		// Called from two places (Sky::Update and ID 26222), so the function itself is redirected:
+		// its first instructions (mov rax, rsp; push rbx; sub rsp, imm32: 11 bytes, position
+		// independent, the frame size differing between builds) are moved to a stub that continues
+		// behind them.
+		static void Install(bool a_checkOnly)
+		{
+			REL::Relocation<std::uintptr_t> target{ REL::RelocationID(25638, 26179) };
+			constexpr std::size_t           kMoved = 11;
+			const auto*                     code = reinterpret_cast<const std::uint8_t*>(target.address());
+			static constexpr std::uint8_t   expected[7] = { 0x48, 0x8B, 0xC4, 0x53, 0x48, 0x81, 0xEC };
+			Hooks::Require(std::memcmp(code, expected, sizeof(expected)) == 0 && code[9] == 0 && code[10] == 0, "portal: precipitation update");
+			if (a_checkOnly) {
+				return;
+			}
+			auto& trampoline = SKSE::GetTrampoline();
+			auto* stub = static_cast<std::uint8_t*>(trampoline.allocate(kMoved + 14));
+			std::memcpy(stub, code, kMoved);
+			const std::uint8_t jump[6] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };  // jmp [rip+0]
+			std::memcpy(stub + kMoved, jump, sizeof(jump));
+			const std::uintptr_t resume = target.address() + kMoved;
+			std::memcpy(stub + kMoved + sizeof(jump), &resume, sizeof(resume));
+			original = reinterpret_cast<decltype(original)>(stub);
+			trampoline.write_branch<5>(target.address(), Thunk);
+		}
+		static inline void (*original)(RE::Precipitation*, float) = nullptr;
+	};
+
+	// ---- the remote cell's lighting environment ----------------------------------------------
+	// Lighting shaders read one global directional ambient, set each frame for the current space
+	// by Sky::SetDirectionalAmbientColors (ID 105643, colors[3][2] + specular tint + fresnel). The
+	// portal's space needs its own, so it is set for the portal pass and the world's put back.
+	struct AmbientState
+	{
+		float colors[3][2][3];  // [x/y/z][max/min][rgb]
+		float tint[3];
+		float fresnel;
+	};
+
+	// A space's own colours, through the engine (and Community Shaders' hook on it, which adjusts
+	// them as it does for the engine's own calls).
+	void ApplyAmbient(const AmbientState& a_state)
+	{
+		static REL::Relocation<void (*)(const float*, const float*, float)> setAmbient{ REL::RelocationID(98989, 105643) };
+		setAmbient(&a_state.colors[0][0][0], a_state.tint, a_state.fresnel);
+	}
+
+	// Everything ID 105643 writes, as memory: a copy of its inputs (ID 414646, 0x48 bytes) and what
+	// it builds from them (from ID 390984: the ambient transform, then tint and fresnel, 17 floats).
+	// The world's ambient is put back from this, not by calling the function again with its saved
+	// inputs: those are the colours after Community Shaders' hook adjusted them (Effects11), and
+	// passed in again they were adjusted twice. The outdoor ambient changed, every frame a portal
+	// was drawn from inside and every second a room was merged in.
+	struct AmbientSnapshot
+	{
+		std::array<std::byte, 0x48> inputs;
+		std::array<std::byte, 0x44> built;
+	};
+
+	std::pair<std::byte*, std::byte*> AmbientMemory()
+	{
+		static const auto memory = [] {
+			auto* inputs = reinterpret_cast<std::byte*>(REL::RelocationID(527705, 414646).address());
+			auto* built = reinterpret_cast<std::byte*>(REL::RelocationID(513243, 390984).address());
+			// The layout read off the function (AE 1.7.104): both blocks contiguous.
+			SEAMLESS_ASSERT(REL::RelocationID(527716, 414657).address() - REL::RelocationID(527705, 414646).address() == 0x44);
+			SEAMLESS_ASSERT(REL::RelocationID(513259, 391000).address() - REL::RelocationID(513243, 390984).address() == 0x40);
+			return std::pair{ inputs, built };
+		}();
+		return memory;
+	}
+
+	// The directional ambient transform ID 105643 builds from six colours, worked out the same way
+	// without calling it: a room merged into the world got its own by setting the engine's global
+	// ambient to the room's for a moment, through Community Shaders' hook, and the outdoors
+	// flashed white when a room was merged in. Per colour channel c and axis a:
+	// rotate[c][a] = (min - max) / 2, translate[c] = (K[c] + sum over the axes of (max + min)) / 6,
+	// with K the engine's globals ID 410515..410517.
+	RE::NiTransform AmbientTransform(const AmbientState& a_state)
+	{
+		static REL::Relocation<const float*> offsets{ REL::RelocationID(523935, 410515) };
+		SEAMLESS_ASSERT(REL::RelocationID(523937, 410517).address() - REL::RelocationID(523935, 410515).address() == 8);  // three floats in a row
+		RE::NiTransform transform;
+		for (int channel = 0; channel < 3; ++channel) {
+			float sum = offsets.get()[channel];
+			for (int axis = 0; axis < 3; ++axis) {
+				const float max = a_state.colors[axis][0][channel];
+				const float min = a_state.colors[axis][1][channel];
+				transform.rotate.entry[channel][axis] = 0.5f * (min - max);
+				sum += max + min;
+			}
+			transform.translate[channel] = sum / 6.0f;
+		}
+		return transform;
+	}
+
+	AmbientSnapshot SaveAmbient()
+	{
+		const auto [inputs, built] = AmbientMemory();
+		AmbientSnapshot snapshot;
+		std::memcpy(snapshot.inputs.data(), inputs, snapshot.inputs.size());
+		std::memcpy(snapshot.built.data(), built, snapshot.built.size());
+		return snapshot;
+	}
+
+	void RestoreAmbient(const AmbientSnapshot& a_snapshot)
+	{
+		const auto [inputs, built] = AmbientMemory();
+		std::memcpy(inputs, a_snapshot.inputs.data(), a_snapshot.inputs.size());
+		std::memcpy(built, a_snapshot.built.data(), a_snapshot.built.size());
+	}
+
+	// The cell's directional ambient (DALC), from its lighting template when it inherits ambient.
+	std::optional<AmbientState> CellAmbient(RE::TESObjectCELL* a_cell)
+	{
+		auto* own = a_cell ? a_cell->GetLighting() : nullptr;
+		if (!own) {
+			return std::nullopt;
+		}
+		auto*       lightingTemplate = a_cell->GetRuntimeData().lightingTemplate;
+		const bool  inherit = lightingTemplate && own->lightingTemplateInheritanceFlags.any(RE::INTERIOR_DATA::Inherit::kAmbientColor);
+		const auto& dalc = inherit ? lightingTemplate->directionalAmbientLightingColors : own->directionalAmbientLightingColors;
+
+		auto toFloat = [](const RE::Color& a_color, float* a_out) {
+			a_out[0] = a_color.red / 255.0f;
+			a_out[1] = a_color.green / 255.0f;
+			a_out[2] = a_color.blue / 255.0f;
+		};
+		AmbientState state{};
+		const RE::BGSDirectionalAmbientLightingColors::Directional::MaxMin<RE::Color>* axes[3] = { &dalc.directional.x, &dalc.directional.y, &dalc.directional.z };
+		for (int axis = 0; axis < 3; ++axis) {
+			toFloat(axes[axis]->max, state.colors[axis][0]);
+			toFloat(axes[axis]->min, state.colors[axis][1]);
+		}
+		toFloat(dalc.specular, state.tint);
+		state.fresnel = dalc.fresnelPower;
+		return state;
+	}
+
+	void SetLightDirection(RE::NiLight* a_light, RE::NiPoint3 a_direction)
+	{
+		// A directional light shines along its local +X.
+		a_direction.Unitize();
+		RE::NiPoint3 side = a_direction.UnitCross({ 0.0f, 0.0f, 1.0f });
+		if (side.Length() < 0.5f) {
+			side = { 1.0f, 0.0f, 0.0f };
+		}
+		const RE::NiPoint3 up = side.UnitCross(a_direction);
+		auto&              m = a_light->local.rotate;
+		for (int row = 0; row < 3; ++row) {
+			m.entry[row][0] = a_direction[row];
+			m.entry[row][1] = side[row];
+			m.entry[row][2] = up[row];
+		}
+		RE::NiUpdateData update;
+		a_light->Update(update);
+	}
+
+	// The engine's directional light (its "sun") for a space, worked out the way Sun::Update
+	// (ID 26352) sets it, which it only does for the space the player is in. The light shines along
+	// its local +X, so a direction is the first column of the rotation the engine gives it.
+
+	// Interiors (sky in interior mode): rotation Rz(XY) * Ry(Z), the angles in degrees from the
+	// cell's own getters (ID 18929 / 18931: its lighting data, or its lighting template's when it
+	// inherits the rotation).
+	RE::NiPoint3 FormulaDirection(RE::TESObjectCELL* a_cell)
+	{
+		static REL::Relocation<std::uint32_t (*)(RE::TESObjectCELL*)> rotationXY{ REL::RelocationID(18487, 18929) };
+		static REL::Relocation<std::uint32_t (*)(RE::TESObjectCELL*)> rotationZ{ REL::RelocationID(18488, 18931) };
+		const float xy = RE::deg_to_rad(static_cast<float>(rotationXY(a_cell)));
+		const float z = RE::deg_to_rad(static_cast<float>(rotationZ(a_cell)));
+		return { std::cos(xy) * std::cos(z), -std::sin(xy) * std::cos(z), std::sin(z) };
+	}
+
+	// Interiors' directional light as the engine set it (the world light scene's sun) while the
+	// player was in them, by cell, for this session (CheckSunDirection). Preferred over the formula
+	// above, which was measured 89 degrees off in Arcadia's Cauldron: the engine's code builds the
+	// light's rotation that way, but something (a node above the light, another mod) turns it.
+	std::unordered_map<RE::FormID, RE::NiPoint3> seenDirections;
+
+	RE::NiPoint3 CellDirection(RE::TESObjectCELL* a_cell)
+	{
+		const auto it = seenDirections.find(a_cell->GetFormID());
+		return it != seenDirections.end() ? it->second : FormulaDirection(a_cell);
+	}
+
+	// Outdoors (sky in exterior mode): the sun's place on its arc, from the hour against the
+	// climate's sunrise and sunset (their middles, widened by half of fSunAlphaTransTime on each
+	// side): from east (+1) to west (-1) by day, and back by night. The light travels along
+	// (-fSunDirXExtreme x, -fSunDirXExtreme * fSunYExtreme / fSunXExtreme, fSunZExtreme), the
+	// settings read where Sun::Update reads them. a_synced: Sky Sync's direction (below), which is
+	// the light outdoors; otherwise a recent snapshot is preferred.
+	RE::NiPoint3 OutdoorSunDirection(bool* a_synced = nullptr)
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		auto* calendar = RE::Calendar::GetSingleton();
+		SEAMLESS_ASSERT(sky && calendar);  // only asked for with a game running
+		static REL::Relocation<const float*> alphaTransTime{ REL::RelocationID(502619, 370247) };
+		static REL::Relocation<const float*> xExtreme{ REL::RelocationID(502621, 370250) };
+		static REL::Relocation<const float*> yExtreme{ REL::RelocationID(502623, 370253) };
+		static REL::Relocation<const float*> zExtreme{ REL::RelocationID(502625, 370256) };
+		static REL::Relocation<const float*> dirXExtreme{ REL::RelocationID(502627, 370259) };
+		// The engine reads the sky's own hour, which may stand still while the sky is in interior
+		// mode; the calendar's is the same hour, always current.
+		const float hour = calendar->GetHour();
+		const float day = RE::Calendar::GetHoursPerDay();
+		const float widen = 0.5f * *alphaTransTime;
+		const float rise = 0.5f * (sky->GetSunriseBegin() + sky->GetSunriseEnd()) - widen;
+		const float set = 0.5f * (sky->GetSunsetBegin() + sky->GetSunsetEnd()) + widen;
+		float       x = 0.0f;
+		if (hour > rise && hour < set) {
+			x = 1.0f - 2.0f * (hour - rise) / (set - rise);
+		} else {
+			const float intoNight = hour >= set ? hour - set : day - set + hour;
+			x = 2.0f * intoNight / (day - (set - rise)) - 1.0f;
+		}
+		// Community Shaders' Sky Sync turns the light toward the sun's place in the sky (the
+		// position Sun::Update gives it, from the same x) instead: ~13 degrees steeper by day than
+		// the light above, and the street's shadows seen from indoors fell shorter than outside.
+		if (a_synced) {
+			*a_synced = false;
+		}
+		const float position[3] = { x * *xExtreme, *yExtreme, std::abs(*xExtreme) - std::abs(x * *xExtreme) };
+		float       towardSun[3]{};
+		if (::Render::Backend::OutdoorSunDirection(hour, position, towardSun)) {
+			if (a_synced) {
+				*a_synced = true;
+			}
+			return RE::NiPoint3{ -towardSun[0], -towardSun[1], -towardSun[2] };
+		}
+		RE::NiPoint3 direction{ -*dirXExtreme * x, -*dirXExtreme * *yExtreme / *xExtreme, *zExtreme };
+		direction.Unitize();
+		return direction;
+	}
+
+	// Render thread, before the world is drawn: the two formulas above against the engine's own
+	// light in the space the player is in, once per space, so a mistake in them shows in the log.
+	// A second after arriving: the engine brings a new space's light in a frame late, and on the
+	// frame of arrival the world's sun carries ours (see RenderWorldHook).
+	void CheckSunDirection()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		auto* scene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		auto* sun = scene ? scene->GetRuntimeData().sunLight : nullptr;
+		auto* light = sun ? sun->light.get() : nullptr;
+		if (!cell || !light) {
+			return;
+		}
+		static RE::FormID                            current = 0;
+		static bool                                  checked = false;
+		static std::chrono::steady_clock::time_point since;
+		const auto                                   now = std::chrono::steady_clock::now();
+		if (cell->GetFormID() != current) {
+			current = cell->GetFormID();
+			checked = false;
+			since = now;
+			return;
+		}
+		if (checked || now - since < std::chrono::seconds(1)) {
+			return;
+		}
+		checked = true;
+		const auto&        r = light->world.rotate;
+		const RE::NiPoint3 engine{ r.entry[0][0], r.entry[1][0], r.entry[2][0] };
+		const auto         ours = cell->IsInteriorCell() ? FormulaDirection(cell) : OutdoorSunDirection();
+		if (cell->IsInteriorCell()) {
+			seenDirections.insert_or_assign(current, engine);
+		}
+		const float        apart = RE::rad_to_deg(std::acos(std::clamp(engine.Dot(ours), -1.0f, 1.0f)));
+		static int         reported = 0;
+		if (apart > 2.0f && reported++ < 20) {
+			logger::warn("portal: sun direction in {:08X} is ({:.3f},{:.3f},{:.3f}), computed ({:.3f},{:.3f},{:.3f}): {:.1f} degrees apart", current, engine.x, engine.y,
+				engine.z, ours.x, ours.y, ours.z, apart);
+		} else if (apart <= 2.0f) {
+			static bool interiorConfirmed = false, exteriorConfirmed = false;
+			if (!std::exchange(cell->IsInteriorCell() ? interiorConfirmed : exteriorConfirmed, true)) {
+				logger::info("portal: computed sun direction matches the engine's {} ({:.2f} degrees apart)", cell->IsInteriorCell() ? "indoors" : "outdoors", apart);
+			}
+		}
+	}
+
+	// The portal light scene's sun is its own NiDirectionalLight (each ShadowSceneNode creates
+	// one), so it can carry the cell's directional colour without touching the world's sun.
+	void ApplyCellDirectional(RE::ShadowSceneNode* a_scene, RE::TESObjectCELL* a_cell)
+	{
+		auto* own = a_cell ? a_cell->GetLighting() : nullptr;
+		auto* sun = a_scene->GetRuntimeData().sunLight;
+		auto* light = sun ? sun->light.get() : nullptr;
+		if (!own || !light) {
+			return;
+		}
+		auto*      lightingTemplate = a_cell->GetRuntimeData().lightingTemplate;
+		const auto pick = [&](RE::INTERIOR_DATA::Inherit a_what) -> const RE::INTERIOR_DATA& {
+			return lightingTemplate && own->lightingTemplateInheritanceFlags.any(a_what) ? lightingTemplate->data : *own;
+		};
+		const auto& color = pick(RE::INTERIOR_DATA::Inherit::kDirectionalColor).directional;
+		auto&       runtime = light->GetLightRuntimeData();
+		runtime.diffuse = { color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f };
+		runtime.fade = pick(RE::INTERIOR_DATA::Inherit::kDirectionalFade).directionalFade;
+		SetLightDirection(light, CellDirection(a_cell));
+	}
+
+	// Outdoors seen from inside: the engine's sky is in interior mode then, so the exterior is lit
+	// from the weather's data for the current hour (sun colour, directional ambient; the sky
+	// colours for the background, see DrawSky) instead of from Sky's per-frame state.
+	struct SkyColors
+	{
+		RE::NiColor upper;
+		RE::NiColor horizon;
+		RE::NiColor lower;
+	};
+
+	struct Outdoors
+	{
+		RE::NiColor  sun;
+		AmbientState ambient;
+		SkyColors    sky;
+		// Distance fog: near and far distance, power, the most it covers, and its two colours.
+		float        fogNear = 0.0f;
+		float        fogFar = 0.0f;
+		float        fogPower = 1.0f;
+		float        fogMax = 1.0f;
+		RE::NiColor  fogNearColor;
+		RE::NiColor  fogFarColor;
+	};
+
+	// Blended the way the sky blends them outdoors (Sky::UpdateColors, ID 26232): between two of the
+	// weather's four colour sets by the hour, and from the previous weather during a transition.
+	// One fixed set per part of the day (the first version) jumped at the boundaries and was far
+	// off in between. Indoors the sky still runs this blend for its dome, then overwrites the sun
+	// and ambient with the interior's (mode 2), so the weather's values have to be redone here.
+	// The outdoor weather's, also where a mod has put its own in the sky indoors (StreetWeather):
+	// Helios's has an interior's light, a harsher sun and darker ambient, and the street through the
+	// doorway looked washed out next to the one outside.
+	std::optional<Outdoors> WeatherLighting()
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		auto* current = sky && sky->currentWeather ? Portal::StreetWeather::Outdoor(sky->currentWeather) : nullptr;
+		if (!current) {
+			return std::nullopt;
+		}
+		auto*                         last = sky->lastWeather ? Portal::StreetWeather::Outdoor(sky->lastWeather) : nullptr;
+		RE::Sky::COLOR_BLEND          blend{};
+		RE::TESWeather::ColorTime     time1{};
+		RE::TESWeather::ColorTime     time2{};
+		sky->FillColorBlend(blend, current, sky->currentWeatherPct, time1, time2);
+		const auto color = [&](RE::TESWeather::ColorType a_type) {
+			RE::Sky::COLOR_BLEND colors = blend;
+			sky->FillColorBlendColors(colors, current, last, a_type, time1, time2);
+			if (!last) {
+				colors.RGBVal[3] = RE::Color();
+			}
+			RE::NiColor result;
+			sky->SetColor(result, &colors, 0.0f);
+			return result;
+		};
+		Outdoors result;
+		result.sun = color(RE::TESWeather::ColorTypes::kSunlight);
+		result.sky = { color(RE::TESWeather::ColorTypes::kSkyUpper), color(RE::TESWeather::ColorTypes::kHorizon), color(RE::TESWeather::ColorTypes::kSkyLower) };
+
+		// The directional ambient the same way (ID 26252, which also hands it to the renderer, so it
+		// isn't called): current weather at the two times, then the previous weather's.
+		const auto mix = [&](auto a_get) {
+			float out[3] = { 0.0f, 0.0f, 0.0f };
+			const auto add = [&](RE::TESWeather* a_weather, RE::TESWeather::ColorTime a_time, float a_weight) {
+				const RE::Color& c = a_get(a_weather->directionalAmbientLightingColors[a_time]);
+				out[0] += c.red / 255.0f * a_weight;
+				out[1] += c.green / 255.0f * a_weight;
+				out[2] += c.blue / 255.0f * a_weight;
+			};
+			add(current, time1, blend.blend[0]);
+			add(current, time2, blend.blend[1]);
+			if (last) {
+				add(last, time1, blend.blend[2]);
+				add(last, time2, blend.blend[3]);
+			}
+			return std::array{ out[0], out[1], out[2] };
+		};
+		using DALC = RE::BGSDirectionalAmbientLightingColors;
+		const auto store = [](const std::array<float, 3>& a_from, float* a_to) { std::copy(a_from.begin(), a_from.end(), a_to); };
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.x.max; }), result.ambient.colors[0][0]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.x.min; }), result.ambient.colors[0][1]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.y.max; }), result.ambient.colors[1][0]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.y.min; }), result.ambient.colors[1][1]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.z.max; }), result.ambient.colors[2][0]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.directional.z.min; }), result.ambient.colors[2][1]);
+		store(mix([](const DALC& d) -> const RE::Color& { return d.specular; }), result.ambient.tint);
+		result.ambient.fresnel = current->directionalAmbientLightingColors[time1].fresnelPower * blend.blend[0] +
+		                         current->directionalAmbientLightingColors[time2].fresnelPower * blend.blend[1] +
+		                         (last ? last->directionalAmbientLightingColors[time1].fresnelPower * blend.blend[2] +
+		                                     last->directionalAmbientLightingColors[time2].fresnelPower * blend.blend[3] :
+		                                 0.0f);
+
+		// The fog's distances from each weather's day or night values, by the same weights.
+		result.fogNearColor = color(RE::TESWeather::ColorTypes::kFogNear);
+		result.fogFarColor = color(RE::TESWeather::ColorTypes::kFogFar);
+		result.fogNear = result.fogFar = result.fogPower = result.fogMax = 0.0f;
+		const auto addFog = [&](RE::TESWeather* a_weather, RE::TESWeather::ColorTime a_time, float a_weight) {
+			const auto& fog = a_weather->fogData;
+			const bool  night = a_time == RE::TESWeather::ColorTimes::kNight;
+			result.fogNear += (night ? fog.nightNear : fog.dayNear) * a_weight;
+			result.fogFar += (night ? fog.nightFar : fog.dayFar) * a_weight;
+			result.fogPower += (night ? fog.nightPower : fog.dayPower) * a_weight;
+			result.fogMax += (night ? fog.nightMax : fog.dayMax) * a_weight;
+		};
+		addFog(current, time1, blend.blend[0]);
+		addFog(current, time2, blend.blend[1]);
+		if (last) {
+			addFog(last, time1, blend.blend[2]);
+			addFog(last, time2, blend.blend[3]);
+		}
+		return result;
+	}
+
+	// The outdoors as the engine itself lit it, the last time the player was out (this very frame
+	// while they are): sun colour (with the weather's transitions and the time between its four
+	// colour sets) and direction, directional ambient and sky. Seen from indoors shortly after,
+	// that is what the street looks like; rebuilt from the weather's tables alone it didn't match
+	// (one fixed colour set per part of the day), and the sun's direction worked out the engine's
+	// way (OutdoorSunDirection) was measured ~20 degrees off what the engine drew.
+	struct OutdoorSnapshot
+	{
+		RE::NiColor         sun;
+		float               sunFade = 1.0f;
+		RE::NiPoint3        sunDirection;
+		AmbientSnapshot     ambient{};
+		SkyColors           sky{};
+		float               gameHour = 0.0f;
+		RE::TESWorldSpace*  world = nullptr;
+		bool                valid = false;
+	};
+	OutdoorSnapshot outdoorSnapshot;
+
+	// Open Shaders releases the world snow textures when an interior loads.
+	// Hold just the two read-only views and a private GPU copy of the settings.
+	// Never put the main pass into exterior mode or write its feature buffer.
+	struct StreetSnow
+	{
+		Microsoft::WRL::ComPtr<ID3D11Buffer> settings;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> surface, heights;
+		RE::FormID world = 0;
+		float hours = 0.f;
+		std::chrono::steady_clock::time_point nextSample{};
+
+		void Capture()
+		{
+			if (!Portal::DoorwayColor::openShaders || !doorFeatures.snowSwitch || FrameHooks::loadingSave)
+				return;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* here = player ? player->GetParentCell() : nullptr;
+			auto* calendar = RE::Calendar::GetSingleton();
+			if (!here || here->IsInteriorCell() || !calendar)
+				return;
+			auto* space = here->GetRuntimeData().worldSpace;
+			if (!space || space->GetFormID() != world)
+				*this = {};
+			if (!space)
+				return;
+			const auto now = std::chrono::steady_clock::now();
+			if (now < nextSample)
+				return;
+			nextSample = now + std::chrono::milliseconds(100);
+			auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().context);
+			Microsoft::WRL::ComPtr<ID3D11Buffer> source;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo, map;
+			ctx->PSGetConstantBuffers(6, 1, source.GetAddressOf());
+			ctx->PSGetShaderResources(38, 1, albedo.GetAddressOf());
+			ctx->PSGetShaderResources(44, 1, map.GetAddressOf());
+			D3D11_BUFFER_DESC desc{};
+			if (source)
+				source->GetDesc(&desc);
+			D3D11_SHADER_RESOURCE_VIEW_DESC a{}, h{};
+			if (albedo)
+				albedo->GetDesc(&a);
+			if (map)
+				map->GetDesc(&h);
+			world = space->GetFormID();
+			if (desc.ByteWidth != doorFeatures.bytes || a.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
+			    h.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
+				surface.Reset();
+				heights.Reset();
+				return;
+			}
+			if (!settings) {
+				Microsoft::WRL::ComPtr<ID3D11Device> device;
+				ctx->GetDevice(device.GetAddressOf());
+				D3D11_BUFFER_DESC copy{ desc.ByteWidth, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+				if (FAILED(device->CreateBuffer(&copy, nullptr, settings.GetAddressOf())))
+					return;
+				logger::info("street snow: captured exterior cover for {:08X}", world);
+			}
+			ctx->CopyResource(settings.Get(), source.Get());
+			surface = std::move(albedo);
+			heights = std::move(map);
+			hours = calendar->GetHoursPassed();
+		}
+
+		bool Matches(RE::TESObjectCELL* cell) const
+		{
+			if (!surface || !heights || !cell || cell->IsInteriorCell() || FrameHooks::loadingSave)
+				return false;
+			auto* space = cell->GetRuntimeData().worldSpace;
+			auto* calendar = RE::Calendar::GetSingleton();
+			if (!space || space->GetFormID() != world || !calendar)
+				return false;
+			const float age = calendar->GetHoursPassed() - hours;
+			// Keep the terrain through a visit. A long rest can change the
+			// season or storm, so never carry this sample across one.
+			return age >= 0.f && age < 6.f;
+		}
+	};
+	StreetSnow streetSnow;
+	std::atomic_bool forgetWeather{ false };
+
+	struct StreetSnowScope
+	{
+		ID3D11DeviceContext* ctx;
+		ID3D11ShaderResourceView* views[2]{};
+		Microsoft::WRL::ComPtr<ID3D11Buffer> previous;
+		explicit StreetSnowScope(ID3D11DeviceContext* context) : ctx(context)
+		{
+			if (!ctx)
+				return;
+			ID3D11ShaderResourceView* textures[]{ streetSnow.surface.Get(), streetSnow.heights.Get() };
+			ctx->PSGetConstantBuffers(7, 1, previous.GetAddressOf());
+			ctx->PSGetShaderResources(2, 2, views);
+			ctx->PSSetConstantBuffers(7, 1, streetSnow.settings.GetAddressOf());
+			ctx->PSSetShaderResources(2, 2, textures);
+			static bool logged = false;
+			if (!std::exchange(logged, true))
+				logger::info("street snow: drawing exterior from interior");
+		}
+		~StreetSnowScope()
+		{
+			if (!ctx)
+				return;
+			ctx->PSSetShaderResources(2, 2, views);
+			ctx->PSSetConstantBuffers(7, 1, previous.GetAddressOf());
+			for (auto* view : views)
+				if (view)
+					view->Release();
+		}
+	};
+
+	// Render thread, before the world is drawn, while the player is outdoors.
+	void CaptureOutdoors()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		auto* scene = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
+		auto* sky = RE::Sky::GetSingleton();
+		if (!cell || cell->IsInteriorCell() || !scene || !sky) {
+			return;
+		}
+		auto* sun = scene->GetRuntimeData().sunLight;
+		auto* light = sun ? sun->light.get() : nullptr;
+		if (!light) {
+			return;
+		}
+		OutdoorSnapshot snapshot;
+		snapshot.sun = ::Render::Backend::GameLightColor(light);
+		snapshot.sunFade = light->GetLightRuntimeData().fade;
+		const auto& r = light->world.rotate;
+		snapshot.sunDirection = { r.entry[0][0], r.entry[1][0], r.entry[2][0] };  // along its local +X
+		snapshot.ambient = SaveAmbient();
+		using Color = RE::TESWeather::ColorTypes;
+		snapshot.sky = { sky->skyColor[Color::kSkyUpper], sky->skyColor[Color::kHorizon], sky->skyColor[Color::kSkyLower] };
+		snapshot.gameHour = sky->currentGameHour;
+		snapshot.world = cell->GetRuntimeData().worldSpace;
+		snapshot.valid = true;
+		outdoorSnapshot = snapshot;
+	}
+
+	// The snapshot, while it still describes the outdoors of a_cell (same worldspace, under half a
+	// game hour old). With the player outdoors it was taken this frame: then it is the outdoors of
+	// any worldspace (the far side of a city gate shares the sky, the hour and the weather).
+	bool DrawingLiveWindow();
+	const OutdoorSnapshot* RecentOutdoors(RE::TESObjectCELL* a_cell)
+	{
+		auto* sky = RE::Sky::GetSingleton();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		const bool outdoorsNow = here && !here->IsInteriorCell();
+		if (DrawingLiveWindow() || !outdoorSnapshot.valid || !sky || !a_cell || (!outdoorsNow && a_cell->GetRuntimeData().worldSpace != outdoorSnapshot.world)) {
+			return nullptr;
+		}
+		float age = sky->currentGameHour - outdoorSnapshot.gameHour;
+		if (age < 0.0f) {
+			age += 24.0f;
+		}
+		return age < 0.5f ? &outdoorSnapshot : nullptr;
+	}
+
+	// The portal scene's sun and the directional ambient for the remote space; outdoors also the
+	// background colour.
+	std::optional<SkyColors> ApplyRemoteLighting(RE::ShadowSceneNode* a_scene, RE::TESObjectCELL* a_cell)
+	{
+		std::optional<AmbientState> ambient;
+		std::optional<SkyColors>    background;
+		auto*                       sun = a_scene->GetRuntimeData().sunLight;
+		auto*                       light = sun ? sun->light.get() : nullptr;
+		if (a_cell->IsInteriorCell()) {
+			ApplyCellDirectional(a_scene, a_cell);
+			ambient = CellAmbient(a_cell);
+		} else if (const auto* recent = RecentOutdoors(a_cell)) {
+			if (light) {
+				// Without the image space's HDR sunlight scale (2.5 outdoors) the world's sun gets: with
+				// it, and no shadows on the street, the view out of a dark room was far too bright.
+				light->GetLightRuntimeData().diffuse = recent->sun * lightDebug.sunScale;
+				light->GetLightRuntimeData().fade = recent->sunFade;
+				// As the merged street has it (MergedLighting): Sky Sync's direction moves with the
+				// hour, the snapshot stood still, and the shadows jumped at the hand-over to the merge.
+				bool       synced = false;
+				const auto computed = OutdoorSunDirection(&synced);
+				SetLightDirection(light, synced ? computed : recent->sunDirection);
+			}
+			// The engine's own state, as it was: not through the engine's function again.
+			RestoreAmbient(recent->ambient);
+			return recent->sky;
+		} else if (const auto outdoors = WeatherLighting()) {
+			if (light) {
+				light->GetLightRuntimeData().diffuse = outdoors->sun;
+				light->GetLightRuntimeData().fade = 1.0f;
+				SetLightDirection(light, OutdoorSunDirection());
+			}
+			ambient = outdoors->ambient;
+			background = outdoors->sky;
+		}
+		if (light) {
+			auto& diffuse = light->GetLightRuntimeData().diffuse;
+			diffuse = diffuse * lightDebug.sunScale;
+		}
+		if (ambient) {
+			for (auto& axis : ambient->colors) {
+				for (auto& bound : axis) {
+					for (auto& channel : bound) {
+						channel *= lightDebug.ambientScale;
+					}
+				}
+			}
+			ApplyAmbient(*ambient);
+		}
+		return background;
+	}
+
+	// ---- the sky behind an exterior seen from inside -----------------------------------------
+	// The engine's sky isn't drawn in the portal pass (it is in interior mode while the player is
+	// inside). Draw the weather colours and any available sky layers behind the street.
+
+	struct SkyPipeline
+	{
+		ID3D11VertexShader*      vertexShader = nullptr;
+		ID3D11PixelShader*       pixelShader = nullptr;
+		ID3D11Buffer*            constants = nullptr;
+		ID3D11DepthStencilState* depthState = nullptr;
+		ID3D11RasterizerState*   rasterState = nullptr;
+		ID3D11BlendState*        blendState = nullptr;
+		ID3D11SamplerState*      sampler = nullptr;
+	} sky;
+
+	struct alignas(16) SkyConstants
+	{
+		float forward[4];
+		float right[4];  // scaled by the frustum's half width at distance 1
+		float up[4];     // scaled by its half height
+		float upper[4];
+		float horizon[4];
+		float lower[4];
+		float size[4];
+		Portal::StreetSky::Parameters clouds;
+		Portal::StreetSky::Horizon ridge;
+	};
+
+	// Our own shaders and states: one that can't be made is our bug, not a state to draw around.
+	void CompileShader(const char* a_source, std::size_t a_size, const char* a_name, const char* a_entry, const char* a_profile, ID3DBlob** a_out)
+	{
+		ID3DBlob*     errors = nullptr;
+		const HRESULT result = ::D3DCompile(a_source, a_size, a_name, nullptr, nullptr, a_entry, a_profile, 0, 0, a_out, &errors);
+		if (FAILED(result)) {
+			logger::critical("portal: {} {} failed: {}", a_name, a_entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+		}
+		SEAMLESS_ASSERT(SUCCEEDED(result));
+		if (errors) {
+			errors->Release();
+		}
+	}
+
+	void EnsureSkyPipeline(ID3D11Device* a_device)
+	{
+		if (sky.vertexShader) {
+			return;
+		}
+		static const char source[] = R"(
+			struct Sheet { float4 Tint; float4 Motion; };
+			cbuffer Sky : register(b0) {
+				float4 Forward; float4 Right; float4 Up; float4 Upper; float4 Horizon; float4 Lower; float4 Size;
+				float4 Cloud; float4 Wind; Sheet Layer[4];
+				float4 Ridge[768]; float4 Origin;
+			};
+			Texture2D Skyline[4] : register(t0);
+			SamplerState CloudWrap : register(s0);
+			float SkyHash(float2 p) {
+				float3 q = frac(float3(p.xyx) * float3(.1031,.1030,.0973));
+				q += dot(q, q.yzx + 33.33);
+				return frac((q.x+q.y)*q.z);
+			}
+			float SkyNoise(float2 p) {
+				float2 i = floor(p), f = frac(p);
+				f = f*f*(3-2*f);
+				return lerp(lerp(SkyHash(i), SkyHash(i+float2(1,0)), f.x),
+				            lerp(SkyHash(i+float2(0,1)), SkyHash(i+1), f.x), f.y);
+			}
+			float3 RidgeSky(float3 skyRGB, float3 ray) {
+				float az = frac(atan2(ray.y,ray.x) * .1591549431) * 768;
+				uint j = min((uint)az,767u);
+				float4 v0 = Ridge[j], v1 = Ridge[(j+1)%768];
+				float4 top = lerp(v0,v1,frac(az));
+				float y = ray.z / max(.001,length(ray.xy));
+				float width = max(.0006,1.5/Size.y);
+				float4 slope = (Ridge[(j+2)%768] - Ridge[(j+767)%768]) * 40.74;
+				float2 rock = float2(az * .00818123,ray.z);
+				float grit = SkyNoise(rock*216) * .40 + SkyNoise(rock*83) * .60 - .5;
+				float relief = SkyNoise(rock*41 + grit*.25) - .5;
+				float crag = .55*SkyNoise(rock*56 + grit*.45) + .28*SkyNoise(rock*158) + .17*SkyNoise(rock*361) - .5;
+				top += .024*crag + .009*grit;
+				float3 fog = lerp(Horizon.rgb, Upper.rgb, .40);
+				float brightness = dot(fog, float3(.2126,.7152,.0722));
+				float3 land = skyRGB;
+				[unroll] for (int k=3; k>=0; --k) {
+					float z = top[k] - y;
+					float coverage = smoothstep(-width, width, z);
+					float light = saturate(.62 + .18*slope[k] + .40*relief + 1.0*grit + .5*crag);
+					float cap = smoothstep(.018,.17,top[k]+.05*relief + .12*crag - .46*z);
+					float3 stone = fog * (.36 + .37*light);
+					float3 snow = lerp(fog,brightness.xxx,.32) * (.63+.69*light);
+					float haze = saturate(.17 + k*.11 + .39*Wind.z + .15*relief);
+					float3 surface = lerp(lerp(stone,snow,cap),fog,haze);
+					land = lerp(land, surface, coverage);
+				}
+				return land;
+			}
+			float3 CloudSky(float3 rgb, float3 ray) {
+				// A sky dome stable in exterior coordinates, including near the horizon.
+				float h = max(0,ray.z);
+				float2 uv = .5 + float2(ray.x,-ray.y) * (.50 / (1 + h));
+				float3 skyColor = rgb;
+				if (Wind.w > 0) {
+					[unroll] for (int k = 0; k < 4; ++k) {
+						if (Layer[k].Tint.a > 0) {
+							float4 cloud = Skyline[k].Sample(CloudWrap, uv + Layer[k].Motion.xy);
+							skyColor = lerp(skyColor, cloud.rgb * Layer[k].Tint.rgb, saturate(cloud.a * Layer[k].Tint.a));
+						}
+					}
+				} else {
+					// Indoor starts can have no loaded cloud textures. Match weather
+					// opacity, time of day, colour and wind until a sheet is available.
+					float2 p = ray.xy * (1.65 / (.19 + h)) - Wind.xy;
+					float body = 0;
+					float w = .535;
+					[unroll] for (int i = 0; i < 4; ++i) {
+						body += SkyNoise(p)*w;
+						p = float2(p.x*1.72 + p.y*1.16, p.y*1.72 - p.x*1.16) + 7.2;
+						w *= .5;
+					}
+					float a = smoothstep(.48 - .33*Wind.z,.715 - .30*Wind.z,body);
+					float3 tint = lerp(Horizon.rgb,Cloud.rgb,.83) * (.71 + .43*body);
+					skyColor = lerp(rgb, tint, a * Cloud.a);
+				}
+				return lerp(rgb,skyColor, smoothstep(-.03,.12,ray.z));
+			}
+			float4 VS(uint id : SV_VertexID) : SV_Position { float2 uv = float2((id << 1) & 2, id & 2); return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }
+			float4 PS(float4 position : SV_Position) : SV_Target {
+				float2 ndc = float2(position.x / Size.x * 2 - 1, 1 - position.y / Size.y * 2);
+				float3 direction = normalize(Forward.xyz + ndc.x * Right.xyz + ndc.y * Up.xyz);
+				float  elevation = direction.z;
+				float3 color = elevation >= 0 ? lerp(Horizon.rgb, Upper.rgb, saturate(pow(max(0, elevation), 0.6))) : lerp(Horizon.rgb, Lower.rgb, saturate(-elevation * 4));
+				if (Cloud.a > 0 && elevation > -.03)
+					color = CloudSky(color, direction);
+				if (Origin.w > 0 && elevation < .90)
+					color = RidgeSky(color, direction);
+#ifdef DOOR_CS_COLOR
+				if (Size.z > 0)
+					color = DoorSky(color);
+#endif
+				return float4(color, 1);
+			}
+		)";
+		ID3DBlob* vs = nullptr;
+		ID3DBlob* ps = nullptr;
+		CompileShader(source, sizeof(source) - 1, "SeamlessPortalSky", "VS", "vs_5_0", &vs);
+		ps = Portal::DoorwayColor::Pixel(source, "SeamlessPortalSky");
+		if (!ps)
+			CompileShader(source, sizeof(source) - 1, "SeamlessPortalSky", "PS", "ps_5_0", &ps);
+		D3D11_SAMPLER_DESC wrap{};
+		wrap.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		wrap.AddressU = wrap.AddressV = wrap.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrap.MaxLOD = D3D11_FLOAT32_MAX;
+		wrap.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		wrap.MaxAnisotropy = 1;
+		D3D11_BUFFER_DESC        buffer{ sizeof(SkyConstants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		D3D11_DEPTH_STENCIL_DESC depth{};  // no depth test or write
+		D3D11_RASTERIZER_DESC    raster{};
+		raster.FillMode = D3D11_FILL_SOLID;
+		raster.CullMode = D3D11_CULL_NONE;
+		D3D11_BLEND_DESC blend{};
+		blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		const bool made = SUCCEEDED(a_device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &sky.vertexShader)) &&
+		                  SUCCEEDED(a_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &sky.pixelShader)) &&
+		                  SUCCEEDED(a_device->CreateSamplerState(&wrap, &sky.sampler)) &&
+		                  SUCCEEDED(a_device->CreateBuffer(&buffer, nullptr, &sky.constants)) && SUCCEEDED(a_device->CreateDepthStencilState(&depth, &sky.depthState)) &&
+		                  SUCCEEDED(a_device->CreateRasterizerState(&raster, &sky.rasterState)) && SUCCEEDED(a_device->CreateBlendState(&blend, &sky.blendState));
+		SEAMLESS_ASSERT(made);
+		vs->Release();
+		ps->Release();
+	}
+
+	// Into the top-left a_width x a_height of the target, where the picture is drawn.
+	void DrawSky(ID3D11DeviceContext* a_context, ID3D11RenderTargetView* a_target, const RE::NiCamera* a_camera, const SkyColors& a_colors, float a_width, float a_height, bool a_door, bool a_vista, RE::TESObjectCELL* a_unloaded)
+	{
+		ID3D11Device* device = nullptr;
+		a_context->GetDevice(&device);
+		EnsureSkyPipeline(device);
+		device->Release();
+
+		// NiCamera: looks along local +X, up is +Y, right is +Z.
+		const auto& m = a_camera->world.rotate;
+		const auto& frustum = a_camera->GetRuntimeData2().viewFrustum;
+		SkyConstants c{};
+		for (int row = 0; row < 3; ++row) {
+			c.forward[row] = m.entry[row][0];
+			c.up[row] = m.entry[row][1] * frustum.fTop;
+			c.right[row] = m.entry[row][2] * frustum.fRight;
+		}
+		const auto put = [](float* a_out, const RE::NiColor& a_color) {
+			a_out[0] = a_color.red;
+			a_out[1] = a_color.green;
+			a_out[2] = a_color.blue;
+		};
+		put(c.upper, a_colors.upper);
+		put(c.horizon, a_colors.horizon);
+		put(c.lower, a_colors.lower);
+		c.size[0] = a_width;
+		c.size[1] = a_height;
+		c.size[2] = a_door || (a_vista && Portal::DoorwayColor::communityV2) ? 1.f : 0.f;
+		ID3D11ShaderResourceView* layers[Portal::StreetSky::layers]{};
+		if (const auto* line = Portal::StreetSky::Profile(a_unloaded, a_camera->world.translate))
+			c.ridge = *line;
+		if (a_vista)
+			Portal::StreetSky::Read(c.clouds, layers);
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(a_context->Map(sky.constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			return;
+		}
+		std::memcpy(mapped.pData, &c, sizeof(c));
+		a_context->Unmap(sky.constants, 0);
+
+		// Everything touched here goes back as it was: the engine tracks its own bindings.
+		ID3D11RenderTargetView*  savedTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		ID3D11DepthStencilView*  savedDepthView = nullptr;
+		ID3D11DepthStencilState* savedDepthState = nullptr;
+		UINT                     savedStencilRef = 0;
+		ID3D11BlendState*        savedBlend = nullptr;
+		FLOAT                    savedBlendFactor[4]{};
+		UINT                     savedSampleMask = 0;
+		ID3D11RasterizerState*   savedRaster = nullptr;
+		D3D11_VIEWPORT           savedViewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+		UINT                     savedViewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+		ID3D11VertexShader*      savedVS = nullptr;
+		ID3D11PixelShader*       savedPS = nullptr;
+		ID3D11GeometryShader*    savedGS = nullptr;
+		ID3D11HullShader*        savedHS = nullptr;
+		ID3D11DomainShader*      savedDS = nullptr;
+		ID3D11InputLayout*       savedLayout = nullptr;
+		D3D11_PRIMITIVE_TOPOLOGY savedTopology{};
+		ID3D11Buffer*            savedConstants = nullptr;
+		a_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedTargets, &savedDepthView);
+		a_context->OMGetDepthStencilState(&savedDepthState, &savedStencilRef);
+		a_context->OMGetBlendState(&savedBlend, savedBlendFactor, &savedSampleMask);
+		a_context->RSGetState(&savedRaster);
+		a_context->RSGetViewports(&savedViewportCount, savedViewports);
+		a_context->VSGetShader(&savedVS, nullptr, nullptr);
+		a_context->PSGetShader(&savedPS, nullptr, nullptr);
+		a_context->GSGetShader(&savedGS, nullptr, nullptr);
+		a_context->HSGetShader(&savedHS, nullptr, nullptr);
+		a_context->DSGetShader(&savedDS, nullptr, nullptr);
+		a_context->IAGetInputLayout(&savedLayout);
+		a_context->IAGetPrimitiveTopology(&savedTopology);
+		a_context->PSGetConstantBuffers(0, 1, &savedConstants);
+
+		const D3D11_VIEWPORT viewport{ 0, 0, a_width, a_height, 0, 1 };
+		a_context->OMSetRenderTargets(1, &a_target, nullptr);
+		a_context->OMSetDepthStencilState(sky.depthState, 0);
+		a_context->OMSetBlendState(sky.blendState, nullptr, 0xFFFFFFFF);
+		a_context->RSSetState(sky.rasterState);
+		a_context->RSSetViewports(1, &viewport);
+		a_context->VSSetShader(sky.vertexShader, nullptr, 0);
+		a_context->PSSetShader(sky.pixelShader, nullptr, 0);
+		a_context->GSSetShader(nullptr, nullptr, 0);
+		a_context->HSSetShader(nullptr, nullptr, 0);
+		a_context->DSSetShader(nullptr, nullptr, 0);
+		a_context->IASetInputLayout(nullptr);
+		a_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		a_context->PSSetConstantBuffers(0, 1, &sky.constants);
+		ID3D11ShaderResourceView* savedLayers[Portal::StreetSky::layers]{};
+		ID3D11SamplerState* savedSampler = nullptr;
+		if (layers[0]) {
+			a_context->PSGetShaderResources(0, Portal::StreetSky::layers, savedLayers);
+			a_context->PSGetSamplers(0, 1, &savedSampler);
+			a_context->PSSetShaderResources(0, Portal::StreetSky::layers, layers);
+			a_context->PSSetSamplers(0, 1, &sky.sampler);
+		}
+		a_context->Draw(3, 0);
+		if (layers[0]) {
+			a_context->PSSetShaderResources(0, Portal::StreetSky::layers, savedLayers);
+			a_context->PSSetSamplers(0, 1, &savedSampler);
+			for (auto* layer : savedLayers)
+				if (layer) layer->Release();
+			if (savedSampler) savedSampler->Release();
+		}
+
+		a_context->PSSetConstantBuffers(0, 1, &savedConstants);
+		a_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedTargets, savedDepthView);
+		a_context->OMSetDepthStencilState(savedDepthState, savedStencilRef);
+		a_context->OMSetBlendState(savedBlend, savedBlendFactor, savedSampleMask);
+		a_context->RSSetState(savedRaster);
+		a_context->RSSetViewports(savedViewportCount, savedViewports);
+		a_context->VSSetShader(savedVS, nullptr, 0);
+		a_context->PSSetShader(savedPS, nullptr, 0);
+		a_context->GSSetShader(savedGS, nullptr, 0);
+		a_context->HSSetShader(savedHS, nullptr, 0);
+		a_context->DSSetShader(savedDS, nullptr, 0);
+		a_context->IASetInputLayout(savedLayout);
+		a_context->IASetPrimitiveTopology(savedTopology);
+		for (auto* target : savedTargets) {
+			if (target) {
+				target->Release();
+			}
+		}
+		for (IUnknown* object : std::initializer_list<IUnknown*>{ savedDepthView, savedDepthState, savedBlend, savedRaster, savedVS, savedPS, savedGS, savedHS, savedDS, savedLayout,
+				 savedConstants }) {
+			if (object) {
+				object->Release();
+			}
+		}
+	}
+
+	// ---- the portal pass ----------------------------------------------------------------------
+	// Runs in the middle of the engine's frame (right after the world is drawn, see RenderWorldHook),
+	// so everything it changes in the engine's render state is put back afterwards.
+
+	// Where the doorway is on screen, as a rectangle in the camera port's 0..1 coordinates
+	// (left, right, bottom, top); nothing when it is off screen. The portal is only rendered when
+	// the doorway can be seen, and only what is inside this rectangle is culled into it.
+	using ScreenRect = std::array<float, 4>;
+
+	// The doorway quad goes behind the panel of a door that swings: the panel swings towards the
+	// viewer, so every part of it is then in front of the quad and hides it. In front of the panel,
+	// the portal was drawn over the swinging door wherever the panel was still behind the quad
+	// (near the hinge, and all of it towards the end of closing). A city gate's leaves are hidden
+	// instead of swung (OpenDoor); its quad stays in front of its thick panel, clear of the gate's
+	// frame, and as wide and high as the gate's whole mesh: its leaves alone are narrower than the
+	// arch they close, and the arch's edges showed the player's own side (a brazier cut in half
+	// by the doorway's edge at Whiterun's gate). Where the masonry stands in front of the quad, the
+	// depth test keeps it hidden.
+	bool IsGate(const Active& a_portal)
+	{
+		auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_portal.sourceDoor);
+		auto* here = door ? door->GetParentCell() : nullptr;
+		return here && !here->IsInteriorCell() && a_portal.cell && !a_portal.cell->IsInteriorCell();
+	}
+
+#include "LiveViews.inl"
+	bool DrawingLiveWindow() { return LiveViews::wall!=nullptr; }
+	std::array<RE::NiPoint3, 4> DoorwayQuad(const Active& a_portal, const RE::NiPoint3& a_viewer)
+	{
+		if (LiveViews::pane) return LiveViews::pane->corners(LiveViews::paneLift);
+		const bool gate = IsGate(a_portal);
+		return Portal::Doors::Quad(Portal::Doors::Door(a_portal.sourceDoor), a_viewer, !gate, gate);
+	}
+
+	std::optional<ScreenRect> DoorwayOnScreen(const Active& a_portal)
+	{
+		auto*      camera = RE::Main::WorldRootCamera();
+		if (!camera) {
+			throw std::runtime_error("no main camera");
+		}
+		const auto& eye = camera->world.translate;
+		const auto corners = DoorwayQuad(a_portal, eye);
+		if (!LiveViews::pane && !LiveViews::wall && !IsGate(a_portal)) {
+			// A single corner behind the eye still needs the full mask. Only
+			// reject the whole panel if all four are behind the camera.
+			const auto& m = camera->world.rotate;
+			const RE::NiPoint3 forward{ m.entry[0][0], m.entry[1][0], m.entry[2][0] };
+			if (std::ranges::all_of(corners, [&](const auto& p) { return (p - eye).Dot(forward) <= 0.f; })) {
+				return std::nullopt;
+			}
+
+			// While crossing, the far face of the panel can still be ahead of
+			// the eye even though we're looking back into the current room.
+			// Use the actual opening, independent of the travel hook's state.
+			// Keep oblique views if even one frustum ray points through it.
+			auto* source = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_portal.sourceDoor);
+			auto* linked = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_portal.linkedDoor);
+			if (source && linked && source->GetParentCell() && linked->GetParentCell()) {
+				if (const auto door = Portal::Doors::TryCompute(a_portal);
+				    door && std::abs((eye - door->sourceCenter).Dot(door->inward)) <= door->halfDepth + 24.f) {
+					const auto n = m.Transpose() * door->inward;
+					const auto& f = camera->GetRuntimeData2().viewFrustum;
+					const float best = n.x + std::max(n.y * f.fBottom, n.y * f.fTop) + std::max(n.z * f.fLeft, n.z * f.fRight);
+					if (best < -0.01f) {
+						return std::nullopt;
+					}
+				}
+			}
+		}
+		ScreenRect rect{ 1.0f, 0.0f, 1.0f, 0.0f };
+		for (const auto& corner : corners) {
+			float x = 0, y = 0, z = 0;
+			camera->WorldPtToScreenPt3(corner, x, y, z, 1e-5f);
+			if (z <= 0.0f) {
+				// A corner behind the camera (standing in the doorway): the projection of the rest
+				// says nothing reliable; treat the whole screen as the doorway.
+				return ScreenRect{ 0.0f, 1.0f, 0.0f, 1.0f };
+			}
+			rect = { std::min(rect[0], x), std::max(rect[1], x), std::min(rect[2], y), std::max(rect[3], y) };
+		}
+		if (rect[1] < 0.0f || rect[0] > 1.0f || rect[3] < 0.0f || rect[2] > 1.0f) {
+			return std::nullopt;
+		}
+		constexpr float kMargin = 0.02f;
+		return ScreenRect{ std::clamp(rect[0] - kMargin, 0.0f, 1.0f), std::clamp(rect[1] + kMargin, 0.0f, 1.0f), std::clamp(rect[2] - kMargin, 0.0f, 1.0f),
+			std::clamp(rect[3] + kMargin, 0.0f, 1.0f) };
+	}
+
+	RE::NiPointer<RE::NiCamera> cullCamera;
+
+	// The portal camera's clip distances, for the doorway quad's motion vectors: its near plane is
+	// moved up to the door, so its depth values mean other distances than the main view's.
+	float portalNear = 15.0f;
+	float portalFar = 300000.0f;
+
+	// ---- the portal's own render targets ------------------------------------------------------
+	// The engine draws only into the targets of its own table, named by index. The portal pass
+	// borrowed two entries, the pause-menu background colour and the world's depth copy. The depth
+	// copy is read again later in the frame, so it was saved before the pass and put back after it,
+	// and the portal's depth was copied out for the doorway quad: three full-screen depth copies
+	// every frame. Instead, textures of our own, made like the engine's, stand in those two table
+	// entries for the length of the pass, and the quad reads them directly.
+	struct OwnTargets
+	{
+		RE::BSGraphics::RenderTargetData color{};  // texture, RTV, SRV, UAV (no copy texture)
+		RE::BSGraphics::DepthStencilData depth{};
+		// The top-left part of the targets the last picture was drawn into, in pixels.
+		float pictureWidth = 0.0f;
+		float pictureHeight = 0.0f;
+		RE::NiTransform toStreet{};
+	};
+
+	// Two sets: the pass draws into the one not on screen, and the doorway shows the other until
+	// the new picture is done (see RenderPortal). A doorway picture's capture draws into the
+	// hidden set while the doorway keeps showing the last live picture.
+	OwnTargets portalTargetSets[2];
+	int        shownTargets = 0;
+
+	OwnTargets& DrawingTargets()
+	{
+		return portalTargetSets[1 - shownTargets];
+	}
+
+	OwnTargets& ShownTargets()
+	{
+		return portalTargetSets[shownTargets];
+	}
+
+	template <class T>
+	void ReleaseView(T*& a_object)
+	{
+		if (a_object) {
+			reinterpret_cast<IUnknown*>(a_object)->Release();
+			a_object = nullptr;
+		}
+	}
+
+	void ReleaseDepth(RE::BSGraphics::DepthStencilData& a_depth)
+	{
+		for (auto& view : a_depth.views) {
+			ReleaseView(view);
+		}
+		for (auto& view : a_depth.readOnlyViews) {
+			ReleaseView(view);
+		}
+		ReleaseView(a_depth.depthSRV);
+		ReleaseView(a_depth.stencilSRV);
+		ReleaseView(a_depth.texture);
+	}
+
+	void ReleaseOwnTargets(OwnTargets& a_set)
+	{
+		ReleaseView(a_set.color.RTV);
+		ReleaseView(a_set.color.SRV);
+		ReleaseView(a_set.color.UAV);
+		ReleaseView(a_set.color.texture);
+		ReleaseDepth(a_set.depth);
+	}
+
+	D3D11_TEXTURE2D_DESC DescOf(REX::W32::ID3D11Texture2D* a_texture)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		reinterpret_cast<ID3D11Texture2D*>(a_texture)->GetDesc(&desc);
+		return desc;
+	}
+
+	// Video memory of a single-mip texture, for the log: what the doorway's targets hold.
+	double Megabytes(const D3D11_TEXTURE2D_DESC& a_desc)
+	{
+		std::uint64_t bits = 32;
+		switch (a_desc.Format) {
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R32G8X24_TYPELESS:
+		case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+		case DXGI_FORMAT_R32G32_FLOAT:
+			bits = 64;
+			break;
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+		case DXGI_FORMAT_R32G32B32A32_FLOAT:
+			bits = 128;
+			break;
+		case DXGI_FORMAT_R16_TYPELESS:
+		case DXGI_FORMAT_D16_UNORM:
+		case DXGI_FORMAT_R16_FLOAT:
+			bits = 16;
+			break;
+		default:
+			break;
+		}
+		return static_cast<double>(std::uint64_t{ a_desc.Width } * a_desc.Height * a_desc.ArraySize * a_desc.SampleDesc.Count * bits / 8) / (1024.0 * 1024.0);
+	}
+
+	bool SameTexture(const D3D11_TEXTURE2D_DESC& a_left, const D3D11_TEXTURE2D_DESC& a_right)
+	{
+		return a_left.Width == a_right.Width && a_left.Height == a_right.Height && a_left.MipLevels == a_right.MipLevels && a_left.ArraySize == a_right.ArraySize &&
+		       a_left.Format == a_right.Format && a_left.SampleDesc.Count == a_right.SampleDesc.Count && a_left.BindFlags == a_right.BindFlags;
+	}
+
+	// A full GPU (a high resolution, other mods' textures) refuses a target of ours, and the game
+	// may well go on: the doorway goes without the portal's picture or its shadows instead of the
+	// game stopping. A failed creation is tried again only after a while, as one that fails may
+	// first try to make room and take long doing it.
+	std::chrono::steady_clock::time_point targetsFailedAt{};
+
+	bool MayCreateTargets()
+	{
+		return targetsFailedAt == std::chrono::steady_clock::time_point{} || std::chrono::steady_clock::now() - targetsFailedAt > std::chrono::seconds(5);
+	}
+
+	void TargetsFailed(const char* a_what, HRESULT a_result)
+	{
+		targetsFailedAt = std::chrono::steady_clock::now();
+		static bool said = false;
+		if (!std::exchange(said, true)) {
+			logger::error("portal: {} could not be made (HRESULT {:08X}, video memory full?): doorways are drawn without it until it can", a_what, static_cast<std::uint32_t>(a_result));
+		}
+	}
+
+	// A view of ours like the engine's view a_like (same description), or none if it has none.
+	// Identical to a view the engine made of an identical texture: only failing for want of memory.
+	template <class View, class Desc, class Create>
+	HRESULT CloneView(REX::W32::ID3D11Texture2D* a_texture, auto* a_like, auto*& a_out, Create a_create)
+	{
+		if (!a_like) {
+			return S_OK;
+		}
+		Desc desc{};
+		reinterpret_cast<View*>(a_like)->GetDesc(&desc);
+		View*         view = nullptr;
+		const HRESULT created = a_create(reinterpret_cast<ID3D11Texture2D*>(a_texture), &desc, &view);
+		a_out = reinterpret_cast<std::remove_reference_t<decltype(a_out)>>(view);
+		return created;
+	}
+
+	// A depth-stencil target of ours made like the engine's a_like: the same texture, the same views
+	// (one per slice of an array). Made anew when the engine's has changed. False: there is none.
+	bool EnsureOwnDepth(RE::BSGraphics::DepthStencilData& a_ours, const RE::BSGraphics::DepthStencilData& a_like, const char* a_what)
+	{
+		SEAMLESS_ASSERT(a_like.texture);
+		const auto desc = DescOf(a_like.texture);
+		if (a_ours.texture && SameTexture(DescOf(a_ours.texture), desc)) {
+			return true;
+		}
+		ReleaseDepth(a_ours);
+		if (!MayCreateTargets()) {
+			return false;
+		}
+		const auto    started = std::chrono::steady_clock::now();
+		ID3D11Device* device = nullptr;
+		reinterpret_cast<ID3D11DeviceContext*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().context)->GetDevice(&device);
+		ID3D11Texture2D* texture = nullptr;
+		HRESULT          result = device->CreateTexture2D(&desc, nullptr, &texture);
+		if (SUCCEEDED(result)) {
+			a_ours.texture = reinterpret_cast<REX::W32::ID3D11Texture2D*>(texture);
+			const auto srv = [&](ID3D11Texture2D* t, const D3D11_SHADER_RESOURCE_VIEW_DESC* d, ID3D11ShaderResourceView** v) { return device->CreateShaderResourceView(t, d, v); };
+			const auto dsv = [&](ID3D11Texture2D* t, const D3D11_DEPTH_STENCIL_VIEW_DESC* d, ID3D11DepthStencilView** v) { return device->CreateDepthStencilView(t, d, v); };
+			for (std::size_t i = 0; i < std::size(a_like.views) && SUCCEEDED(result); ++i) {
+				result = CloneView<ID3D11DepthStencilView, D3D11_DEPTH_STENCIL_VIEW_DESC>(a_ours.texture, a_like.views[i], a_ours.views[i], dsv);
+				if (SUCCEEDED(result)) {
+					result = CloneView<ID3D11DepthStencilView, D3D11_DEPTH_STENCIL_VIEW_DESC>(a_ours.texture, a_like.readOnlyViews[i], a_ours.readOnlyViews[i], dsv);
+				}
+			}
+			if (SUCCEEDED(result)) {
+				result = CloneView<ID3D11ShaderResourceView, D3D11_SHADER_RESOURCE_VIEW_DESC>(a_ours.texture, a_like.depthSRV, a_ours.depthSRV, srv);
+			}
+			if (SUCCEEDED(result)) {
+				result = CloneView<ID3D11ShaderResourceView, D3D11_SHADER_RESOURCE_VIEW_DESC>(a_ours.texture, a_like.stencilSRV, a_ours.stencilSRV, srv);
+			}
+		}
+		device->Release();
+		if (FAILED(result)) {
+			ReleaseDepth(a_ours);
+			TargetsFailed(a_what, result);
+			return false;
+		}
+		logger::info("portal: {} made ({}x{}x{} format {}, {:.0f} MB, {:.2f} ms)", a_what, desc.Width, desc.Height, desc.ArraySize, static_cast<int>(desc.Format), Megabytes(desc),
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		return true;
+	}
+
+	// Made anew whenever the engine's targets have changed (it recreates them on a resolution change).
+	// False: there are none this frame.
+	bool EnsureOwnTargets(OwnTargets& a_set)
+	{
+		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+		// The colour is made like the main scene's, not like the pause-menu background whose table
+		// entry it takes: that one holds 8 bits per channel, and the world at this point of the
+		// frame is still in linear high dynamic range (tone mapped later, with the portal in it).
+		// The portal's darks came out in visible bands and its lights clipped.
+		const auto& engineColor = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+		const auto& engineDepth = renderer->GetDepthStencilData().depthStencils[kDepthTarget];
+		if (!engineColor.texture || !engineColor.RTV || !engineColor.SRV || !engineDepth.texture || !engineDepth.views[0]) {
+			return false;
+		}
+		const auto colorDesc = DescOf(engineColor.texture);
+		if (!a_set.color.texture || !SameTexture(DescOf(a_set.color.texture), colorDesc)) {
+			ReleaseView(a_set.color.RTV);
+			ReleaseView(a_set.color.SRV);
+			ReleaseView(a_set.color.UAV);
+			ReleaseView(a_set.color.texture);
+			if (!MayCreateTargets()) {
+				return false;
+			}
+			ID3D11Device* device = nullptr;
+			reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context)->GetDevice(&device);
+			ID3D11Texture2D* colorTexture = nullptr;
+			HRESULT          result = device->CreateTexture2D(&colorDesc, nullptr, &colorTexture);
+			if (SUCCEEDED(result)) {
+				a_set.color.texture = reinterpret_cast<REX::W32::ID3D11Texture2D*>(colorTexture);
+				const auto rtv = [&](ID3D11Texture2D* t, const D3D11_RENDER_TARGET_VIEW_DESC* d, ID3D11RenderTargetView** v) { return device->CreateRenderTargetView(t, d, v); };
+				const auto srv = [&](ID3D11Texture2D* t, const D3D11_SHADER_RESOURCE_VIEW_DESC* d, ID3D11ShaderResourceView** v) { return device->CreateShaderResourceView(t, d, v); };
+				const auto uav = [&](ID3D11Texture2D* t, const D3D11_UNORDERED_ACCESS_VIEW_DESC* d, ID3D11UnorderedAccessView** v) { return device->CreateUnorderedAccessView(t, d, v); };
+				result = CloneView<ID3D11RenderTargetView, D3D11_RENDER_TARGET_VIEW_DESC>(a_set.color.texture, engineColor.RTV, a_set.color.RTV, rtv);
+				if (SUCCEEDED(result)) {
+					result = CloneView<ID3D11ShaderResourceView, D3D11_SHADER_RESOURCE_VIEW_DESC>(a_set.color.texture, engineColor.SRV, a_set.color.SRV, srv);
+				}
+				if (SUCCEEDED(result)) {
+					result = CloneView<ID3D11UnorderedAccessView, D3D11_UNORDERED_ACCESS_VIEW_DESC>(a_set.color.texture, engineColor.UAV, a_set.color.UAV, uav);
+				}
+			}
+			device->Release();
+			if (FAILED(result)) {
+				ReleaseOwnTargets(a_set);
+				TargetsFailed("the doorway's render target", result);
+				return false;
+			}
+			logger::info("portal: own render target made ({}x{} colour format {}, {:.0f} MB)", colorDesc.Width, colorDesc.Height, static_cast<int>(colorDesc.Format), Megabytes(colorDesc));
+		}
+		return EnsureOwnDepth(a_set.depth, engineDepth, "the doorway's depth target");
+	}
+
+	bool EnsureOwnTargets()
+	{
+		for (auto& set : portalTargetSets) {
+			if (!EnsureOwnTargets(set)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// While alive, the engine's table names our targets under kColorTarget and kDepthTarget, so
+	// everything the engine binds by those indices (the pass's own targets, the clears, effects
+	// rebinding "the world's depth target", see WorldDepthTargetHook) is ours. The colour entry's
+	// copy texture stays the engine's: nothing in the pass copies the target.
+	class OwnTargetsInPlace
+	{
+	public:
+		// a_set: made (EnsureOwnTargets) this frame.
+		explicit OwnTargetsInPlace(const OwnTargets& a_set)
+		{
+			SEAMLESS_ASSERT(a_set.color.texture && a_set.depth.texture);
+			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+			color = &renderer->GetRuntimeData().renderTargets[kColorTarget];
+			depth = &renderer->GetDepthStencilData().depthStencils[kDepthTarget];
+			savedColor = *color;
+			savedDepth = *depth;
+			color->texture = a_set.color.texture;
+			color->RTV = a_set.color.RTV;
+			color->SRV = a_set.color.SRV;
+			color->UAV = a_set.color.UAV;
+			*depth = a_set.depth;
+		}
+		~OwnTargetsInPlace()
+		{
+			*color = savedColor;
+			*depth = savedDepth;
+		}
+		OwnTargetsInPlace(const OwnTargetsInPlace&) = delete;
+		OwnTargetsInPlace& operator=(const OwnTargetsInPlace&) = delete;
+
+	private:
+		RE::BSGraphics::RenderTargetData* color = nullptr;
+		RE::BSGraphics::DepthStencilData* depth = nullptr;
+		RE::BSGraphics::RenderTargetData  savedColor{};
+		RE::BSGraphics::DepthStencilData  savedDepth{};
+	};
+
+	// ---- the sun's shadows of an outdoor space behind a door -----------------------------------
+	// The portal pass had no sun shadows: through a city gate everything the other side's sun
+	// reaches was lit, also what its cliffs and walls shade, and a low sun's specular glinted on the
+	// needles of trees standing in a cliff's shadow. The other side's light scene has a sun shadow
+	// light of its own (made with the scene, ID 106320); it is run through the engine's sequence for
+	// the world's (ID 107132 aims and culls, ID 107137 accumulates, ID 107133 renders), with the
+	// portal camera and into shadow map arrays of our own: the world's are still read after the
+	// portal pass (Community Shaders keeps a soft copy of them for the rest of the frame).
+	RE::BSGraphics::DepthStencilData portalShadowMaps[2];
+	constexpr RE::RENDER_TARGETS_DEPTHSTENCIL::RENDER_TARGET_DEPTHSTENCIL kShadowMapTargets[2]{
+		RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS_ESRAM,                   // the cascades (BSShadowDirectionalLight::Render)
+		RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM  // drawn too in the engine's usual shadow mode (ID 391108)
+	};
+
+	// False: they can't be made this frame, and the pass goes without the sun's shadows.
+	bool EnsurePortalShadowMaps()
+	{
+		auto& table = RE::BSGraphics::Renderer::GetSingleton()->GetDepthStencilData().depthStencils;
+		for (std::size_t i = 0; i < std::size(kShadowMapTargets); ++i) {
+			if (!table[kShadowMapTargets[i]].texture) {
+				return false;
+			}
+			if (!EnsureOwnDepth(portalShadowMaps[i], table[kShadowMapTargets[i]], i == 0 ? "the doorway's shadow maps" : "the doorway's volumetric lighting shadow maps")) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// The forward shader path has no deferred lighting pass. It can share the
+	// portal camera's cascades, but must leave the player's shadow mask alone.
+	struct DoorSun
+	{
+		RE::NiPoint3 toward{};
+		float share = 0.f;
+	};
+
+	DoorSun PrepareDoorSun(RE::ShadowSceneNode* a_scene)
+	{
+		auto& scene = a_scene->GetRuntimeData();
+		auto* shadow = scene.sunShadowDirLight;
+		auto* sun = scene.sunLight ? scene.sunLight->light.get() : nullptr;
+		if (!sun || !shadow) {
+			static bool logged = false;
+			if (!logged) {
+				logged = true;
+				logger::info("portal: street daylight unavailable, light={} shadow={}", sun != nullptr, shadow != nullptr);
+			}
+			return {};
+		}
+		const auto& rotation = sun->world.rotate;
+		RE::NiPoint3 toward{ -rotation.entry[0][0], -rotation.entry[1][0], -rotation.entry[2][0] };
+		toward.Unitize();
+		const auto& data = sun->GetLightRuntimeData();
+		const auto& color = data.diffuse;
+		const float energy = (0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue) * data.fade;
+		// The street is already lit. Estimate the direct portion conservatively,
+		// leaving diffuse sky fill on the planks and avoiding dark bands at night.
+		if (!(energy > 0.015f && toward.z > 0.01f) || !EnsurePortalShadowMaps() || !portalShadowMaps[0].depthSRV) {
+			return {};
+		}
+		const auto along = toward * -1.f;
+		if (shadow->light && shadow->light.get() != sun) {
+			SetLightDirection(shadow->light.get(), along);
+		}
+		shadow->GetShadowDirectionalLightRuntimeData().sunVector = along;
+		const float share = std::min(0.62f, energy / (energy + 0.45f));
+		// Standard CS encodes the forward pass for the display. Bottled
+		// leaves it in scene units, with an optional linear pre-exposure.
+		return { toward, Portal::DoorwayColor::bottled ? share : 1.f - std::pow(1.f - share, 1.f / 2.2f) };
+	}
+
+	// a_root's shadow maps made this frame (EnsurePortalShadowMaps).
+	bool RenderPortalShadows(RE::ShadowSceneNode* a_root, RE::NiCamera* a_camera, bool a_trace)
+	{
+		auto* light = a_root->GetRuntimeData().sunShadowDirLight;
+		auto& table = RE::BSGraphics::Renderer::GetSingleton()->GetDepthStencilData().depthStencils;
+		// Cascades fitted to the portal camera, along the sun ApplyRemoteLighting aimed.
+		light->UpdateCamera(a_camera);
+
+		// The culling jobs take the scene's top nodes, shared out over one list per job (the world's
+		// are made by ID 106323); a light has a culling process per job.
+		auto& lightData = light->GetRuntimeData();
+		// Only UpdateCamera knows the current cascade count. On an indoor
+		// start the scene may have no descriptors before this first update.
+		if (lightData.shadowmapDescriptors.empty())
+			return false;
+		for (auto& descriptor : lightData.shadowmapDescriptors)
+			if (!descriptor.shaderAccumulator) return false;
+		RE::BSTArray<RE::BSTArray<RE::NiPointer<RE::NiAVObject>>> jobs;
+		jobs.resize(light->GetShadowDirectionalLightRuntimeData().fullFrustumCullingProcessArray.size());
+		std::uint32_t next = 0;
+		for (auto& child : a_root->GetChildren()) {
+			if (child) {
+				jobs[next++ % jobs.size()].push_back(child);
+			}
+		}
+		// The world's culls a last list on its own (from the main culling process); the scene has none.
+		RE::BSTArray<RE::NiPointer<RE::NiAVObject>> none;
+		for (auto& descriptor : lightData.shadowmapDescriptors) {
+			// As the portal's own accumulator (see RenderPortal): passes are made against a light scene.
+			descriptor.shaderAccumulator->GetRuntimeData().activeShadowSceneNode = a_root;
+		}
+		using Cull = void (*)(RE::BSShadowDirectionalLight*, RE::BSTArray<RE::BSTArray<RE::NiPointer<RE::NiAVObject>>>&, RE::BSTArray<RE::NiPointer<RE::NiAVObject>>&);
+		static REL::Relocation<Cull> cull{ REL::RelocationID(101498, 108492) };
+		cull(light, jobs, none);
+		if (a_trace) logger::info("portal: exterior shadow cull finished");
+		std::uint32_t shadowLights = 0;
+		light->Accumulate(shadowLights, 0, nullptr);
+		if (a_trace) logger::info("portal: exterior shadow batches ready");
+
+		RE::BSGraphics::DepthStencilData saved[std::size(kShadowMapTargets)];
+		for (std::size_t i = 0; i < std::size(kShadowMapTargets); ++i) {
+			saved[i] = table[kShadowMapTargets[i]];
+			table[kShadowMapTargets[i]] = portalShadowMaps[i];
+		}
+		std::uint32_t index = 0;
+		{
+			DrawBatch batch(DrawBatch::Kind::Shadow);
+			light->Render(index);
+		}
+		for (std::size_t i = 0; i < std::size(kShadowMapTargets); ++i) {
+			table[kShadowMapTargets[i]] = saved[i];
+		}
+		for (auto& descriptor : lightData.shadowmapDescriptors) {
+			ResetAccumulator(descriptor.shaderAccumulator.get());
+		}
+		::Render::Backend::SetPortalShadows(light, portalShadowMaps[0].depthSRV, portalShadowMaps[1].depthSRV);
+		if (a_trace) logger::info("portal: exterior shadow draw finished");
+		return true;
+	}
+
+	// Doors standing in the far door's doorway besides the far door itself: a second, ordinary door
+	// in the same frame (Riverwood Trader has one; from outside, the merged room's
+	// HideDoorsInDoorway hides them). Its back face lies on the clip plane at the far door (see
+	// cs.setClip in RenderPortal), so whether it was cut away or drawn changed with the smallest
+	// camera movement: a closed door flashed up in the doorway, close to it. Looked for once per
+	// far door.
+	std::vector<RE::NiAVObject*> DoorsBesideFarDoor(RE::TESObjectREFR* a_linked)
+	{
+		static RE::FormID              scannedFor = 0;
+		static std::vector<RE::FormID> found;
+		if (a_linked->GetFormID() != scannedFor) {
+			scannedFor = a_linked->GetFormID();
+			found.clear();
+			const auto center = Portal::Doors::Center(a_linked);
+			auto*      cell = a_linked->GetParentCell();
+			auto*      world = cell && !cell->IsInteriorCell() ? cell->GetRuntimeData().worldSpace : nullptr;
+			const auto visit = [&](RE::TESObjectCELL* a_cell) {
+				if (!a_cell) {
+					return;
+				}
+				a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+					auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+					if (a_ref != a_linked && base && base->Is(RE::FormType::Door) && a_ref->GetPosition().GetDistance(center) < 120.0f) {
+						found.push_back(a_ref->GetFormID());
+					}
+					return RE::BSContainer::ForEachResult::kContinue;
+				});
+			};
+			visit(cell);
+			if (world && world->persistentCell != cell) {
+				visit(world->persistentCell);  // load doors are persistent references
+			}
+			for (const auto id : found) {
+				logger::info("portal: door {:08X} stands in the far doorway of {:08X}; left out of the portal pass", id, scannedFor);
+			}
+		}
+		std::vector<RE::NiAVObject*> objects;
+		for (const auto id : found) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			if (auto* object = ref ? ref->Get3D() : nullptr) {
+				objects.push_back(object);
+			}
+		}
+		return objects;
+	}
+
+	// The cells' actors whose 3D carries NiAVObject::kNotVisible get it cleared for a cull; the
+	// returned ones are to have it back afterwards, for the engine.
+	std::vector<RE::NiAVObject*> ShowActorsForCull(const std::vector<RE::TESObjectCELL*>& a_cells)
+	{
+		std::vector<RE::NiAVObject*> shown;
+		for (auto* cell : a_cells) {
+			if (!cell || !cell->IsAttached()) {
+				continue;
+			}
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* actor = a_ref ? a_ref->As<RE::Actor>() : nullptr;
+				auto* object = Portal::ActorScope::Belongs(actor, cell) ? actor->Get3D() : nullptr;
+				if (object && !object->GetAppCulled() && object->GetFlags().any(RE::NiAVObject::Flag::kNotVisible)) {
+					object->GetFlags().reset(RE::NiAVObject::Flag::kNotVisible);
+					shown.push_back(object);
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		return shown;
+	}
+
+	void HideActorsAgain(const std::vector<RE::NiAVObject*>& a_shown)
+	{
+		for (auto* object : a_shown) {
+			object->GetFlags().set(RE::NiAVObject::Flag::kNotVisible);
+		}
+	}
+
+	// The doorway picture is of the room without its people: kept for good (and maybe shipped),
+	// it showed whoever stood there when it was taken, frozen and blurred, where they no longer
+	// were when the real room faded in. The returned ones are to be shown again afterwards.
+	std::vector<RE::NiAVObject*> HideActorsForCapture(const std::vector<RE::TESObjectCELL*>& a_cells)
+	{
+		std::vector<RE::NiAVObject*> hidden;
+		for (auto* cell : a_cells) {
+			if (!cell || !cell->IsAttached()) {
+				continue;
+			}
+			cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* actor = a_ref ? a_ref->As<RE::Actor>() : nullptr;
+				auto* object = Portal::ActorScope::Belongs(actor, cell) ? actor->Get3D() : nullptr;
+				if (object && object->GetFlags().none(RE::NiAVObject::Flag::kNotVisible)) {
+					object->GetFlags().set(RE::NiAVObject::Flag::kNotVisible);
+					hidden.push_back(object);
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		return hidden;
+	}
+
+	void ShowActorsAgain(const std::vector<RE::NiAVObject*>& a_hidden)
+	{
+		for (auto* object : a_hidden) {
+			object->GetFlags().reset(RE::NiAVObject::Flag::kNotVisible);
+		}
+	}
+
+	// A portal pass drawn with the doorway picture's own camera (Portal::Snapshot::CaptureCamera)
+	// this frame: its image is in the targets not on screen, with these clip distances.
+	struct CaptureDrawn
+	{
+		RE::FormID door;
+		bool       outdoors;  // the space behind the door
+		bool       gate;      // IsGate: the doorway is the gate's whole opening (DoorwayQuad)
+		float      nearClip;
+		float      farClip;
+	};
+	std::optional<CaptureDrawn> captureDrawn;
+
+	// a_fullTarget: the whole target at its size, unjittered, as a doorway picture's capture is
+	// drawn (a diagnostic file wants that too); otherwise the picture for the doorway on screen.
+	json RenderPortal(const Active& a_portal, const ScreenRect& a_doorway, const std::optional<Portal::Snapshot::CaptureCamera>& a_capture, bool a_fullTarget)
+	{
+		auto* root = Portal::LightScene::Get();
+		auto* mainCamera = RE::Main::WorldRootCamera();
+		if (!mainCamera || !root || !a_portal.cell || !a_portal.cell->IsAttached()) {
+			throw std::runtime_error("portal camera or remote scene unavailable");
+		}
+		if (!portalCamera) {
+			portalCamera.reset(static_cast<RE::NiCamera*>(mainCamera->Clone()));
+		}
+		// Frustum, viewport and projection from the main camera every frame: taken once, a change
+		// of field of view or aspect (a zoom, the FOV console command, a resized window) put the
+		// portal image out of line with the doorway, which is composited pixel for pixel.
+		portalCamera->GetRuntimeData2() = mainCamera->GetRuntimeData2();
+		defaultNear = portalCamera->GetRuntimeData2().viewFrustum.fNear;
+		struct RoomPass {
+			RE::NiPointer<RE::BSShaderAccumulator> color,depth;
+			std::uint32_t frame{};
+		};
+		static std::map<std::uint32_t,RoomPass> byGeneration;
+		static std::vector<RoomPass> retired;
+		static std::uint32_t generation=UINT32_MAX;
+		if(!portalAccumulator || generation!=a_portal.generation) {
+			if(portalAccumulator) {
+				byGeneration.emplace(generation,RoomPass{
+					std::move(portalAccumulator),std::move(portalDepthAccumulator),portalFrame});
+			}
+			auto found=byGeneration.find(a_portal.generation);
+			if(found!=byGeneration.end()) {
+				portalAccumulator=std::move(found->second.color);
+				portalDepthAccumulator=std::move(found->second.depth);
+				portalFrame=found->second.frame;
+				byGeneration.erase(found);
+			} else {
+				// Engine render passes may still hold an accumulator from a
+				// released cell. Retire it only when that load is gone.
+				for(auto it=byGeneration.begin();it!=byGeneration.end();) {
+					if(sharingLiveScenes ? OpenWorldViews::Owns(it->first) : Portal::Manager::WindowGeneration(it->first)) {++it;continue;}
+					retired.push_back(std::move(it->second));
+					it=byGeneration.erase(it);
+				}
+				portalFrame=0;
+				portalAccumulator.reset(RE::BSShaderAccumulator::Create(0x63));
+				portalDepthAccumulator.reset(RE::BSShaderAccumulator::Create(0x63));
+			}
+			generation=a_portal.generation;
+		}
+		const bool capturing = a_capture.has_value();
+		const auto* windowWall = !capturing ? LiveViews::wall : nullptr;
+		auto mapping = windowWall ? Portal::Doors::Mapping{} : Portal::Doors::Compute(a_portal);
+		if (windowWall) {
+			mapping.toLinked = LiveViews::placement ? LiveViews::placement->transform * windowWall->mapping : windowWall->mapping;
+			mapping.inward = windowWall->anchor.normal;
+		}
+		portalCamera->local = mapping.toLinked * (capturing ? a_capture->transform : mainCamera->world);
+		// A gate's mapping is scaled (Doors::Compute) for where the camera stands; what it sees from
+		// there doesn't change with its own scale.
+		portalCamera->local.scale = 1.0f;
+		if (capturing) {
+			auto& frustum = portalCamera->GetRuntimeData2().viewFrustum;
+			frustum.fLeft = a_capture->left;
+			frustum.fRight = a_capture->right;
+			frustum.fBottom = a_capture->bottom;
+			frustum.fTop = a_capture->top;
+		}
+
+		// The camera near plane is perpendicular to the line of sight. The
+		// opening is usually tilted relative to it, especially at the threshold.
+		auto*              linked = windowWall ? nullptr : Portal::Doors::Door(a_portal.linkedDoor);
+		const auto&        rotate = portalCamera->local.rotate;
+		const RE::NiPoint3 forward{ rotate.entry[0][0], rotate.entry[1][0], rotate.entry[2][0] };  // NiCamera looks along local +X
+		const auto* placement = windowWall ? LiveViews::placement : nullptr;
+		const float unit = placement ? placement->transform.scale : 1.f;
+		const float glassCut = windowWall ? LiveViews::wallInset(windowWall->anchor) * unit : 0.f;
+		float nearDistance = defaultNear;
+		if (windowWall) {
+			// A wall shares a single render across all its panes. The rasterizer
+			// clips to the far wall (SetPortalClip below). Keep even the nearest
+			// corner in the camera frustum, including when another pane is farther away.
+			nearDistance = std::max(defaultNear, LiveViews::windowNear) * unit;
+		} else if (capturing) {
+			// A capture extends beyond the doorway. Exclude slivers of the frame.
+			nearDistance = a_capture->toDoorway * mapping.toLinked.scale + 12.0f;
+		} else {
+			const float toDoor = (Portal::Doors::Center(linked) - portalCamera->local.translate).Dot(forward);
+			nearDistance = std::max(defaultNear, toDoor - 20.f);
+			if (!IsGate(a_portal) && (a_portal.cell->IsExteriorCell() ||
+			    (lightDebug.communityShaders && ::Render::Backend::CutsPortalShader(RE::BSShader::Type::Lighting)))) {
+				// The linked model and the actual opening may differ. Preserve
+				// the bottom of both when looking down at the first step.
+				const auto include = [&](const RE::NiPoint3& corner) {
+					const float depth = (corner - portalCamera->local.translate).Dot(forward);
+					nearDistance = std::min(nearDistance, std::max(1.f, depth - 1.f));
+				};
+				for (const auto& corner : Portal::Doors::Corners(linked)) include(corner);
+				if (a_portal.cell->IsExteriorCell()) {
+					for (const auto& corner : DoorwayQuad(a_portal, mainCamera->world.translate)) {
+						include(mapping.toLinked * corner);
+					}
+				}
+			}
+		}
+		// Keep one depth projection for the room, even while a follower
+		// straddles the threshold. Switching the near plane for the actor
+		// also changes fog on the walls and ceiling behind them. The door
+		// clip still rejects scenery on the camera side of the opening.
+		if (!windowWall && !capturing && !LiveViews::pane) {
+			const bool room = a_portal.cell->IsInteriorCell() && !IsGate(a_portal) && ::Render::Backend::CanMaskGate();
+			if (room || Portal::NpcTravel::CrossingDoor(a_portal.sourceDoor)) nearDistance = defaultNear;
+		}
+		auto& projection = portalCamera->GetRuntimeData2();
+		projection.viewFrustum.fNear = nearDistance;
+		// Interior clip distances can end inside the first exterior cell
+		// (Mistveil Keep uses 4000). Turning the camera then slices buildings
+		// and trees at different depths. Cover the street and its outer cells
+		// with one projection for culling, depth and colour.
+		projection.viewFrustum.fFar *= unit;
+		const float sourceFar = projection.viewFrustum.fFar;
+		const bool streetSky = !capturing && a_portal.cell->IsExteriorCell() && !IsGate(a_portal);
+		const bool streetDoor = streetSky && !windowWall && !LiveViews::pane;
+		const auto vista = Portal::StreetVista::Select(streetDoor ? a_portal.cell : nullptr, root);
+		// From the miners' house the ridge can be beyond the visible cell
+		// grid. Use the world's elevation profile behind the streamed meshes,
+		// just as for a doorway loaded from an interior save.
+		const auto* glass = windowWall ? &windowWall->anchor : LiveViews::pane;
+		const bool mineVista = streetSky && glass && glass->cell == 0x198DD && a_portal.cell->GetFormID() == 0x959F;
+		auto* skyTerrain = (streetDoor || mineVista) && !vista.count ? a_portal.cell : nullptr;
+		if (a_portal.cell->IsExteriorCell() && !IsGate(a_portal)) {
+			constexpr float streetDepth = 8.0f * 4096.0f;
+			projection.viewFrustum.fFar = std::max(sourceFar, vista.FarPlane(streetDepth) * unit);
+			projection.maxFarNearRatio = std::max(projection.maxFarNearRatio,
+				projection.viewFrustum.fFar / std::max(1.0f, std::min(defaultNear, nearDistance)));
+		}
+		// Depth and colour use the same projection, independent of the cull bounds.
+		RE::NiUpdateData update;
+		portalCamera->Update(update);
+		const float imageNear = portalCamera->GetRuntimeData2().viewFrustum.fNear;
+		const float imageFar = portalCamera->GetRuntimeData2().viewFrustum.fFar;
+
+		// The accumulator draws with the portal's own light scene (the root): with no light scene
+		// GetRenderPasses crashed while culling, and borrowing the main view's crashed as soon as
+		// the player moved. The eye position is what ID 52727 copies from its camera.
+		auto&       data = portalAccumulator->GetRuntimeData();
+		const auto& mainData = RE::BSShaderAccumulator::GetMainAccumulator()->GetRuntimeData();
+		data.activeShadowSceneNode = root;
+		data.renderMode = mainData.renderMode;
+		data.eyePosition = portalCamera->world.translate;
+
+		// ---- everything below is restored at the end ----
+		auto&       shadowState = RE::BSGraphics::RendererShadowState::GetSingleton()->GetRuntimeData();
+		const auto  savedColorTarget = shadowState.renderTargets[0];
+		const auto  savedColorMode = shadowState.setRenderTargetMode[0];
+		const auto  savedDepthTarget = shadowState.depthStencil;
+		const auto  savedDepthSlice = shadowState.depthStencilSlice;
+		const auto  savedDepthTargetMode = shadowState.setDepthStencilMode;
+		const auto  savedPosAdjust = shadowState.posAdjust;
+		const auto  savedPreviousPosAdjust = shadowState.previousPosAdjust;
+		const auto  savedCameraData = shadowState.cameraData;
+		auto* const savedAccumulator = RE::BSShaderAccumulator::GetCurrentAccumulator();
+		static REL::Relocation<RE::NiCamera**>  currentCamera{ REL::RelocationID(527667, 414580) };  // set by SubmitAccumulator
+		static REL::Relocation<std::uint32_t*> depthMode{ REL::RelocationID(524794, 388840) };       // cached DepthStencilDepthMode
+		static REL::Relocation<std::uint32_t*> dirtyStates{ REL::RelocationID(524773, 388819) };
+		static REL::Relocation<std::uint8_t*>  menuDrawGlobal{ REL::RelocationID(525013, 411494) };
+		auto* const savedCamera = *currentCamera;
+		const auto  savedDepthMode = *depthMode;
+		const auto  savedMenuDrawGlobal = *menuDrawGlobal;
+		const auto  mainAmbient = SaveAmbient();
+		auto*                   d3dContext = reinterpret_cast<ID3D11DeviceContext*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().context);
+		const OwnTargetsInPlace targets(DrawingTargets());  // to the end of the function, past the restore below
+
+		// The linked door itself sits right at the clip distance; hide it for this pass. Not when it
+		// is the one swung open (Manager's OpenDoor): its leaves stand in the space behind, and a
+		// city gate's doorway stood empty.
+		// A glass pass clips at the pane. Leave actual doors in the picture.
+		auto*      linked3D = linked ? linked->Get3D() : nullptr;
+		const bool wasCulled = linked3D && linked3D->GetAppCulled();
+		portalHiddenShapes.clear();
+		// Interior windows can have camera-facing glow cards in front of the glass.
+		// In the street view, clipping a card in half leaves a white triangle.
+		// Keep the actual lights and restore every visible card after this pass.
+		struct WindowGlows
+		{
+			std::array<RE::NiPointer<RE::NiAVObject>, 10> hidden{};
+			std::size_t used{};
+			~WindowGlows()
+			{
+				for (const auto& object : hidden) {
+					if (object) object->SetAppCulled(false);
+				}
+			}
+		} glows;
+		const auto hideWindowGlows = [&](const auto& fills, bool medium = false) {
+			for (const auto id : fills) {
+				if (glows.used == glows.hidden.size()) break;
+				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+				if (!ref || ref->GetParentCell() != a_portal.cell || ref->IsDisabled() || ref->IsDeleted()) continue;
+				auto* base = ref->GetBaseObject();
+				if (!base || (medium ? base->GetFormID() != 0x2EB0F : base->GetFormID() != 0x2EB11)) continue;
+				auto* object = ref->Get3D();
+				if (!object || object->GetAppCulled()) continue;
+				const auto i = glows.used++;
+				glows.hidden[i].reset(object);
+				object->SetAppCulled(true);
+			}
+		};
+		if (windowWall && windowWall->anchor.inside && windowWall->anchor.cell == 0x16A11 &&
+		    windowWall->anchor.shell == 0xA6E59 && windowWall->anchor.base == 0x37F09 &&
+		    a_portal.cell->GetFormID() == 0x16A11) {
+			constexpr RE::FormID fills[]{ 0xD4E90, 0xD4E91, 0x64C5D };
+			hideWindowGlows(fills);
+		} else if (windowWall && windowWall->anchor.inside && windowWall->anchor.cell == 0x16A0C &&
+		           windowWall->anchor.shell == 0x3E710 && windowWall->anchor.base == 0x37F0C &&
+		           windowWall->anchor.inside->door == 0x16AAA && windowWall->anchor.inside->base == 0x6ABE0 &&
+		           a_portal.cell->GetFormID() == 0x16A0C) {
+			// The six upper hall glow cards cross the glass clip plane. Leave
+			// the west gallery, downstairs glows and the actual lights alone.
+			constexpr RE::FormID fills[]{ 0x15FAF, 0x15FB0, 0x15FB1, 0x15FB2, 0x15FB3, 0x15FB4 };
+			hideWindowGlows(fills);
+		} else if (windowWall && windowWall->anchor.inside && windowWall->anchor.cell == 0x16A0C &&
+		           windowWall->anchor.shell == 0x3E710 && windowWall->anchor.base == 0x37F0C &&
+		           windowWall->anchor.inside->base == 0x6ABB2 && a_portal.cell->GetFormID() == 0x16A0C) {
+			// Each pair of leaded windows has one painted glow on the room side.
+			switch (windowWall->anchor.ref) {
+			case 0x6ABA6: hideWindowGlows(std::array{ 0x15FB9u }); break;
+			case 0x6AD89: hideWindowGlows(std::array{ 0x15FBAu }); break;
+			case 0x6AD9F: hideWindowGlows(std::array{ 0x15FBBu }); break;
+			case 0x6ADAD: hideWindowGlows(std::array{ 0x15FB5u }); break;
+			case 0x6ADB8: hideWindowGlows(std::array{ 0x15FB6u }); break;
+			case 0x6ADBD: hideWindowGlows(std::array{ 0x15FB7u }); break;
+			case 0x6ADC7: hideWindowGlows(std::array{ 0x15FB8u }); break;
+			case 0x6AC03: hideWindowGlows(std::array{ 0x15FC0u }); break;
+			case 0x6AD64: hideWindowGlows(std::array{ 0x15FBDu }); break;
+			case 0x6AD66: hideWindowGlows(std::array{ 0x15FBEu }); break;
+			case 0x6AD68: hideWindowGlows(std::array{ 0x15FBFu }); break;
+			case 0x6ADE7: hideWindowGlows(std::array{ 0x15FC1u }); break;
+			case 0x6C904: hideWindowGlows(std::array{ 0x15FBCu }); break;
+			}
+		} else if (windowWall && windowWall->anchor.inside && windowWall->anchor.cell == 0x16A0E &&
+		           windowWall->anchor.shell == 0x493AB && windowWall->anchor.base == 0x37F0B &&
+		           windowWall->anchor.inside->door == 0x16A8A && a_portal.cell->GetFormID() == 0x16A0E) {
+			// Only omit the original fill at the opening being viewed.
+			// Keep lights on the other walls and in the playable room.
+			for (const auto& pane : windowWall->panes) {
+				switch (pane.ref) {
+				case 0x60895: hideWindowGlows(std::array{ 0xAA906u }); break;
+				case 0x608A0: hideWindowGlows(std::array{ 0xAA903u }); break;
+				case 0x608AF: hideWindowGlows(std::array{ 0xAA8FFu }); break;
+				case 0x608F1: hideWindowGlows(std::array{ 0xAA900u }); break;
+				case 0x60970: hideWindowGlows(std::array{ 0xAA902u }); break;
+				case 0x6268D: hideWindowGlows(std::array{ 0xAA904u }); break;
+				case 0x6079E: hideWindowGlows(std::array{ 0xAA907u }); break;
+				case 0x62454: hideWindowGlows(std::array{ 0xA9F30u }, true); break;
+				case 0x60C1B: hideWindowGlows(std::array{ 0xA9F32u }, true); break;
+				case 0x60ADD: hideWindowGlows(std::array{ 0xA9F33u }, true); break;
+				case 0x57041: hideWindowGlows(std::array{ 0xA956Au }, true); break;
+				case 0x71E42: hideWindowGlows(std::array{ 0xA9569u }, true); break;
+				}
+			}
+		}
+		// The far side of a painted pane can survive the near cut when
+		// looking across a wall. Omit just the glass in this exterior
+		// preview submission. Never change an object's scene visibility.
+		if (windowWall && windowWall->anchor.shopLight() && a_portal.cell->IsExteriorCell()) {
+			auto* world = a_portal.cell->GetRuntimeData().worldSpace;
+			const auto hideGlass = [&](RE::FormID id, RE::FormID expected) {
+				auto* shell = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+				const auto* base = shell ? shell->GetBaseObject() : nullptr;
+				if (!base || base->GetFormID() != expected || !world || shell->GetWorldspace() != world) return;
+				if (auto* root3D = shell->Get3D()) {
+					RE::BSVisit::TraverseScenegraphGeometries(root3D, [](RE::BSGeometry* shape) {
+						auto* prop = netimmerse_cast<RE::BSLightingShaderProperty*>(shape->GetGeometryRuntimeData().shaderProperty.get());
+						auto* diffuse = prop && prop->GetBaseMaterial() ? prop->GetBaseTexture() : nullptr;
+						const std::string_view path = diffuse ? diffuse->name.c_str() : "";
+						if (LiveViews::shopGlass(path, shape->name.c_str())) {
+							portalHiddenShapes.insert(shape);
+						}
+						return RE::BSVisit::BSVisitControl::kContinue;
+					});
+				}
+			};
+			switch (windowWall->anchor.cell) {
+			case 0x165B3: hideGlass(0x1BF79, 0x1BF78); break;
+			case 0x165B6: hideGlass(0x4CC29, 0x4CC28); break;
+			case 0x1DB4E: hideGlass(0x22E47, 0x22E46); break;
+			case 0x165B7: hideGlass(0x1CD26, 0x1CD25); break;
+			case 0x36ED6: hideGlass(0x6B093, 0x6B092); break;
+			case 0x165B2: hideGlass(0x3DE2F, 0x3DE2E); break;
+			case 0x15207: hideGlass(0x7CD57, 0x7CD56); break;
+			case 0x1605E: hideGlass(0x2CC60, 0x2CC5F); break;
+			case 0x165AF: hideGlass(0x3CDEF, 0x3CDEE); break;
+			case 0x165A3:
+				hideGlass(0x56ABF, 0x56ABC);
+				hideGlass(0x56AC0, 0x56ABB);
+				break;
+			case 0x80C6A:
+				hideGlass(0x8FC42, 0x8FC41);
+				hideGlass(0x56AC2, 0x56ABD);
+				break;
+			case 0x165A7: hideGlass(0x51926, 0x51925); break;
+			}
+		}
+		if (linked3D && !Portal::Doors::IsSwung(linked->GetFormID())) {
+			linked3D->SetAppCulled(true);
+			RE::BSVisit::TraverseScenegraphGeometries(linked3D, [](RE::BSGeometry* a_shape) {
+				portalHiddenShapes.insert(a_shape);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+		// So are other doors standing in its doorway (see DoorsBesideFarDoor).
+		std::vector<std::pair<RE::NiAVObject*, bool>> besideCulled;
+		for (auto* object : linked ? DoorsBesideFarDoor(linked) : std::vector<RE::NiAVObject*>{}) {
+			besideCulled.emplace_back(object, object->GetAppCulled());
+			object->SetAppCulled(true);
+			RE::BSVisit::TraverseScenegraphGeometries(object, [](RE::BSGeometry* a_shape) {
+				portalHiddenShapes.insert(a_shape);
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+
+		// Keep Open World's lighting slot. Its scene can be empty after
+		// a merge, so cull only the verified remote roots.
+		const auto submitRoots = [&](RE::BSCullingProcess::CullingContext& pass) {
+			if (!placement) {
+				RE::BSCullingProcess::Process(pass);
+				return;
+			}
+			for (const auto& node : placement->roots) {
+				RE::BSCullingProcess::CullingContext child;
+				child.accumulator=pass.accumulator;
+				child.camera=pass.camera;
+				child.cullMode=RE::BSCullingProcess::BSCPCullingType::kIgnoreMultiBounds;
+				child.scene=node;
+				RE::BSCullingProcess::Process(child);
+			}
+		};
+		Portal::LightScene::PrepareForView();
+		ResetAccumulator(portalAccumulator.get());
+		RE::BSCullingProcess::CullingContext context;
+		context.accumulator.reset(portalAccumulator.get());
+		// A grouped street mesh can reach across the opening even when
+		// the group's bounds sit outside an oblique doorway. Keep room
+		// for those bounds; the scissor and far clip still use the door.
+		if (!cullCamera) {
+			cullCamera.reset(static_cast<RE::NiCamera*>(portalCamera->Clone()));
+		}
+		cullCamera->local = portalCamera->world;
+		{
+			cullCamera->GetRuntimeData2() = portalCamera->GetRuntimeData2();
+			const auto& full = portalCamera->GetRuntimeData2().viewFrustum;
+			auto&       narrow = cullCamera->GetRuntimeData2().viewFrustum;
+			// The capture camera's image is all room: none of it is hidden by walls.
+			constexpr ScreenRect whole{ 0.0f, 1.0f, 0.0f, 1.0f };
+			auto rect = capturing ? whole : a_doorway;
+			if (streetDoor) {
+				narrow.fNear = std::min(full.fNear, defaultNear);
+				// Include the optical axis. A very narrow off-centre slice can
+				// otherwise lose the entire group as the eye passes a jamb.
+				for (unsigned axis : { 0u, 2u }) {
+					const float pad = (rect[axis + 1] - rect[axis]) * 0.25f;
+					rect[axis] = std::clamp(rect[axis] - pad, 0.f, 0.5f);
+					rect[axis + 1] = std::clamp(rect[axis + 1] + pad, 0.5f, 1.f);
+				}
+			}
+			narrow.fLeft = full.fLeft + (full.fRight - full.fLeft) * rect[0];
+			narrow.fRight = full.fLeft + (full.fRight - full.fLeft) * rect[1];
+			narrow.fBottom = full.fBottom + (full.fTop - full.fBottom) * rect[2];
+			narrow.fTop = full.fBottom + (full.fTop - full.fBottom) * rect[3];
+			RE::NiUpdateData cullUpdate;
+			cullCamera->Update(cullUpdate);
+		}
+		context.camera.reset(cullCamera.get());
+		context.scene.reset(root);
+		// An interior built of rooms (room bounds: Jorrvaskr's living quarters, under rooms all of
+		// it) hangs its contents under BSMultiBoundRoom nodes, and a room's cull (ID 75886) walks
+		// into its children only when the context's portal graph lists the room, or when the cull
+		// ignores multibounds. The portal scene has no graph (see RemoteCell::AttachOne), so such
+		// a room drew nothing: a black doorway. Looking out through a door, the host room's
+		// occluders are just as invalid in the street's coordinate space.
+		if (a_portal.cell->IsInteriorCell() || (!windowWall && !IsGate(a_portal))) {
+			context.cullMode = RE::BSCullingProcess::BSCPCullingType::kIgnoreMultiBounds;
+		}
+		// With the game's own shaders the sun's shadows need a mask of the portal's own
+		// (NativePortalShadows), built from its depth: a depth prepass of its own first, as the
+		// engine draws the main view's (Main::RenderDepth). Not for a doorway picture's capture.
+		// Keep the first outdoor frame visible in the log if the driver or an
+		// engine job stalls after attaching the street.
+		static unsigned tracedViews = 0;
+		const bool traceStreet = !capturing && !portalFrame && a_portal.cell->IsExteriorCell() && tracedViews < 8;
+		if (traceStreet) {
+			++tracedViews;
+			logger::info("portal: first exterior view of {:08X}, far plane {:.0f} -> {:.0f}, cull {:.0f}",
+				a_portal.cell->GetFormID(), sourceFar, imageFar, cullCamera->GetRuntimeData2().viewFrustum.fFar);
+		}
+		const auto* sun = root->GetRuntimeData().sunShadowDirLight;
+		const bool canDrawShadows = lightDebug.communityShaders && lightDebug.sunShadows && !a_portal.cell->IsInteriorCell() &&
+		                             sun && !sun->GetShadowDirectionalLightRuntimeData().fullFrustumCullingProcessArray.empty();
+		bool nativeShadows = canDrawShadows && !capturing &&
+		                           ::Render::Backend::Current() == ::Render::Backend::Kind::kNative && EnsurePortalShadowMaps();
+		{
+			// NPCs of a remote interior keep NiAVObject::kNotVisible on their 3D root, and the cull
+			// skips them: in the portal the room was empty. Outdoors the flag was clear.
+			const auto actors = capturing ? HideActorsForCapture(Portal::Manager::RemoteCells()) :
+			                    ShowActorsForCull(LiveViews::actors ? *LiveViews::actors : Portal::Manager::RemoteCells());
+			if (capturing) {
+				Portal::LightOcclusion::ForPicture();
+			}
+			{
+				submitRoots(context);
+				vista.Cull(context);
+			}
+			if (capturing) {
+				ShowActorsAgain(actors);
+			} else {
+				HideActorsAgain(actors);
+			}
+		}
+
+		// The other side's sun and ambient, before its shadows are drawn with that sun.
+		const auto background = ApplyRemoteLighting(root, a_portal.cell);
+		// Diagnostics switch: without the render backend the portal is lit and clipped as the world.
+		const bool useBackend = lightDebug.communityShaders;
+		const bool forwardStreet = streetDoor && forwardDoorReady && ::Render::Backend::Current() == ::Render::Backend::Kind::kNone;
+		// Direct street views can resolve the sun against the finished
+		// surface. The native interior lighting permutation can ignore the
+		// deferred mask even when it contains the correct outdoor shadows.
+		const auto aim = (forwardStreet || (streetDoor && nativeShadows)) && canDrawShadows && background && DrawingTargets().depth.depthSRV ?
+			PrepareDoorSun(root) : DoorSun{};
+		auto doorSun = aim;
+		if (nativeShadows && doorSun.share > 0.f) {
+			// This pass replaces the prepass and its deferred mask. Keep the
+			// original path for windows, snapshots and unlit views.
+			nativeShadows = false;
+			doorSun.share = std::min(.52f, doorSun.share * 1.42f);
+		}
+		if (traceStreet && streetDoor && !forwardStreet)
+			logger::info("portal: native street sun altitude {:.3f} share {:.3f}", doorSun.toward.z, doorSun.share);
+		bool shadowed = nativeShadows || doorSun.share > 0.f ||
+		                      (canDrawShadows && ::Render::Backend::CanShadowPortal() && EnsurePortalShadowMaps());
+		if (traceStreet && forwardStreet) {
+			logger::info("portal: forward street sun, camera {} lighting {} altitude {:.3f} share {:.3f}",
+				canDrawShadows, background.has_value(), doorSun.toward.z, doorSun.share);
+		}
+		if (traceStreet) logger::info("portal: exterior view culled, shadows {}", shadowed);
+		if (shadowed && !RenderPortalShadows(root, portalCamera.get(), traceStreet)) {
+			shadowed = false;
+			nativeShadows = false;
+			doorSun = {};
+		}
+		if (useBackend) {
+			::Render::Backend::SetPortalWorldspace(a_portal.cell->IsInteriorCell() ? nullptr : a_portal.cell->GetRuntimeData().worldSpace);
+		}
+
+		// Same sequence as the engine's menu-3D renderer (ID 52727): bind with clear, let the clear
+		// happen now (the engine clears lazily, when the binding is applied), then bind without.
+		SetColorTarget(0, kColorTarget, RE::BSGraphics::SRTM_CLEAR, true);
+		SetDepthTarget(kDepthTarget, RE::BSGraphics::SRTM_CLEAR, 0);
+		{
+			// The portal camera into the renderer's camera state (as SubmitAccumulator does, ID 77503)
+			// before the clear: Bottled Shaders' Reverse Z-Buffer clears the depth for the camera last
+			// put there. After the portal's shadow maps that was a cascade's, cleared as standard depth
+			// while the portal camera then drew reversed: nothing passed, and a city gate's picture was
+			// the bare sky.
+			static REL::Relocation<void (*)(RE::BSGraphics::State*, const RE::NiCamera*, std::uint32_t)> setCameraData{ REL::RelocationID(75694, 77503) };
+			setCameraData(RE::BSGraphics::State::GetSingleton(), portalCamera.get(), (!capturing && !a_fullTarget) ? LiveRenderFlags() : kRenderFlags);
+		}
+		{
+			static REL::Relocation<void (*)(void*)>                resetState{ REL::RelocationID(75570, 77371) };  // Renderer::ResetState
+			static REL::Relocation<void (*)(void*, std::uint32_t)> applyState{ REL::RelocationID(75462, 77247) };
+			resetState(RendererObject());
+			applyState(RendererObject(), 0);
+		}
+		SetColorTarget(0, kColorTarget, RE::BSGraphics::SRTM_NO_CLEAR, true);
+		SetDepthTarget(kDepthTarget, RE::BSGraphics::SRTM_NO_CLEAR, 0);
+		// Binding the targets set the viewport the way the main view's is set, render scale included
+		// (ID 77240); the full target's comes with kRenderFlags at the submit.
+		const bool atRenderScale = !capturing && !a_fullTarget;
+		{
+			auto&      drawing = DrawingTargets();
+			const auto desc = DescOf(drawing.color.texture);
+			const auto scale = atRenderScale ? RenderScale() : std::array{ 1.0f, 1.0f };
+			drawing.pictureWidth = desc.Width * scale[0];
+			drawing.pictureHeight = desc.Height * scale[1];
+		}
+		// Start from the normal depth mode instead of whatever the previous pass ended in, and set
+		// the global ID 52727 sets around its own draw (the accumulator's draw routine, ID 106583,
+		// otherwise may switch to "test EQUAL").
+		*depthMode = static_cast<std::uint32_t>(RE::BSGraphics::DepthStencilDepthMode::kTestWrite);
+		*dirtyStates |= 0x4;  // DIRTY_DEPTH_MODE
+		*menuDrawGlobal = 1;
+		// Set by Main::RenderWaterEffects when the main view has water in it; the post-accumulation
+		// stage (ID 106584) then rebinds the world's depth buffer for its blended passes, which
+		// inside the portal pass would test and draw them against the main view's depth.
+		static REL::Relocation<std::uint32_t*> waterMode{ REL::RelocationID(513267, 391008) };
+		const auto                             savedWaterMode = *waterMode;
+		*waterMode = 0;
+
+		if (background) {
+			if (auto* view = reinterpret_cast<ID3D11RenderTargetView*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderTargets[kColorTarget].RTV)) {
+				DrawSky(d3dContext, view, portalCamera.get(), *background, DrawingTargets().pictureWidth, DrawingTargets().pictureHeight, (!windowWall && !LiveViews::pane) || forwardDoorReady, streetSky, skyTerrain);
+			}
+		}
+		{
+			// The far door's plane, facing away from the portal camera: nothing on the camera's side
+			// of it can be seen through the doorway (see SeamlessPortalClips in the fork). Its face
+			// on the camera's side, so the door's own frame isn't cut.
+			RE::NiPoint3 through = mapping.toLinked.rotate * mapping.inward;
+			through.z = 0.0f;
+			through.Unitize();
+			const auto face = windowWall ? (placement ? placement->transform * windowWall->anchor.outside : windowWall->anchor.outside) + through * glassCut :
+			                  Portal::Doors::Center(linked) - through * Portal::Doors::Size(linked).halfDepth;
+			farDoorClip = std::pair{ through, face.Dot(through) };
+			if (useBackend) {
+				const float plane[4] = { through.x, through.y, through.z, face.Dot(through) };
+				::Render::Backend::SetPortalClip(plane);
+			}
+		}
+		if (useBackend) {
+			auto* sun = root->GetRuntimeData().sunLight;
+			::Render::Backend::BeginPortalPass(sun ? skyrim_cast<RE::NiDirectionalLight*>(sun->light.get()) : nullptr, a_portal.cell->IsInteriorCell(), portalCamera.get());
+		}
+
+		std::vector<std::pair<RE::NiLight*, RE::NiColor>> scaledLights;
+		const auto scaleLights = [&](auto& a_lights, float a_scale) {
+			for (auto& bsLight : a_lights) {
+				if (auto* ni = bsLight ? bsLight->light.get() : nullptr; ni && a_scale != 1.0f) {
+					auto& diffuse = ni->GetLightRuntimeData().diffuse;
+					scaledLights.emplace_back(ni, diffuse);
+					diffuse = diffuse * a_scale;
+				}
+			}
+		};
+		scaleLights(root->GetRuntimeData().activeShadowLights, lightDebug.shadowLightScale);
+		scaleLights(root->GetRuntimeData().activeLights, lightDebug.pointLightScale);
+
+		portalFrame += 1;
+		freedPassesThisSubmit = 0;
+		// Only the doorway's part of the picture is ever shown, yet each shape the doorway's cull keeps
+		// was shaded across the whole picture: at Solitude's gate 24 times the doorway's pixels. The
+		// doorway's rectangle (with its margin) bounds the quad that shows the picture, at render scale
+		// and jitter alike. The main view's rain drawn into the picture below is cut the same way. A
+		// capture's picture is all of it.
+		// Switched off again on leaving, also by an exception (a door unloaded mid-frame, caught in
+		// the draw hook): left on, the rest of the frame was cut to the doorway's rectangle.
+		// The rectangles and mode before ours come back with it: whatever drew with a scissor after
+		// the pass (a mod's own draw, the engine's) would have been cut to the doorway's.
+		struct Scissor
+		{
+			decltype(shadowState) state;
+			ID3D11DeviceContext*  context;
+			bool                  on;
+			std::uint32_t         savedMode = 0;
+			UINT                  savedCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+			D3D11_RECT            savedRects[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+			void Off()
+			{
+				if (std::exchange(on, false)) {
+					context->RSSetScissorRects(savedCount, savedRects);
+					state.rasterStateScissorMode = savedMode;
+					state.stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
+				}
+			}
+			~Scissor() { Off(); }
+		} scissor{ shadowState, d3dContext, !capturing && !a_fullTarget };
+		if (scissor.on) {
+			d3dContext->RSGetScissorRects(&scissor.savedCount, scissor.savedRects);
+			scissor.savedMode = shadowState.rasterStateScissorMode;
+			const float     width = DrawingTargets().pictureWidth, height = DrawingTargets().pictureHeight;
+			const D3D11_RECT rect{ static_cast<LONG>(std::floor(a_doorway[0] * width)), static_cast<LONG>(std::floor((1.0f - a_doorway[3]) * height)),
+				static_cast<LONG>(std::ceil(a_doorway[1] * width)), static_cast<LONG>(std::ceil((1.0f - a_doorway[2]) * height)) };
+			d3dContext->RSSetScissorRects(1, &rect);
+			shadowState.rasterStateScissorMode = 1;
+			shadowState.stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_CULL_MODE);
+		}
+		const auto submitFlags = atRenderScale ? LiveRenderFlags() : kRenderFlags;
+		if (nativeShadows) {
+			{
+				// Culled again into an accumulator in the engine's depth mode (the main view's prepass
+				// accumulator's, ID 415008), which makes the passes the engine's prepass draws. Culled
+				// here, after the portal's shadow maps: their cull rebuilds the shapes' depth-mode pass
+				// lists, and the passes of a cull made before it were freed by the time they were drawn
+				// (crashed in SE 1.5.97 outside Whiterun's gate).
+				static REL::Relocation<RE::BSShaderAccumulator**> engineDepth{ REL::RelocationID(528063, 415008) };
+				auto& depthData = portalDepthAccumulator->GetRuntimeData();
+				depthData.renderMode = (*engineDepth.get())->GetRuntimeData().renderMode;
+				depthData.activeShadowSceneNode = root;
+				depthData.eyePosition = portalCamera->world.translate;
+				ResetAccumulator(portalDepthAccumulator.get());
+				RE::BSCullingProcess::CullingContext depthContext;
+				depthContext.accumulator.reset(portalDepthAccumulator.get());
+				depthContext.camera.reset(cullCamera.get());
+				depthContext.scene.reset(root);
+				depthContext.cullMode = context.cullMode;
+				const auto        actors = ShowActorsForCull(LiveViews::actors ? *LiveViews::actors : Portal::Manager::RemoteCells());
+				submitRoots(depthContext);
+				vista.Cull(depthContext);
+				HideActorsAgain(actors);
+			}
+			{
+				DrawBatch batch;
+				RE::BSGraphics::Renderer::SubmitAccumulator(portalCamera.get(), portalDepthAccumulator.get(), submitFlags | 0x20);  // kDepthPrepass
+			}
+			if (traceStreet) logger::info("portal: exterior depth draw finished");
+			auto*      light = root->GetRuntimeData().sunShadowDirLight;
+			const auto desc = DescOf(DrawingTargets().color.texture);
+			const auto view = shadowState.cameraData.getEye();
+			// The bias the shadow maps are compared with, in their depth units.
+			constexpr float kShadowBias = 0.0003f;
+			::Render::Native::BuildPortalShadowMask({ reinterpret_cast<ID3D11ShaderResourceView*>(DrawingTargets().depth.depthSRV),
+				reinterpret_cast<ID3D11ShaderResourceView*>(portalShadowMaps[0].depthSRV), light, &view, shadowState.posAdjust.getEye(), DrawingTargets().pictureWidth,
+				DrawingTargets().pictureHeight, desc.Width, desc.Height, kShadowBias });
+			if (traceStreet) logger::info("portal: exterior shadow mask finished");
+			// The colour pass then draws on cleared depth, as without the prepass, over a sky drawn
+			// again: tested against the prepass's depth, faces the lighting shader's vertex shader put
+			// a hair further away failed the test, and the prepass's own colour showed there (white
+			// specks along the bridges' shadows behind Whiterun's gate).
+			d3dContext->ClearDepthStencilView(reinterpret_cast<ID3D11DepthStencilView*>(DrawingTargets().depth.views[0]), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+			if (background) {
+				if (auto* skyTarget = reinterpret_cast<ID3D11RenderTargetView*>(RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderTargets[kColorTarget].RTV)) {
+					DrawSky(d3dContext, skyTarget, portalCamera.get(), *background, DrawingTargets().pictureWidth, DrawingTargets().pictureHeight, (!windowWall && !LiveViews::pane) || forwardDoorReady, streetSky, skyTerrain);
+				}
+			}
+		}
+		if (streetDoor) {
+			// The street colour pass starts on cleared depth. Rebind the
+			// normal depth test after the shadow prepass and sky draw, or
+			// EQUAL can reject opaque surfaces while particles still draw.
+			*menuDrawGlobal = 1;
+			*depthMode = static_cast<std::uint32_t>(RE::BSGraphics::DepthStencilDepthMode::kTestWrite);
+			*dirtyStates |= 0x4;
+		}
+		{
+			DrawBatch batch;
+			batch.forwardDoor = forwardDoorReady;
+			batch.nearGround = streetSky && glass &&
+			                   NearFarmhouseGround(glass->cell) &&
+			                   ::Render::Backend::Current() == ::Render::Backend::Kind::kNative;
+			DoorFeatureScope roomLighting(d3dContext, batch.forwardDoor, a_portal.cell->IsInteriorCell());
+			if (roomLighting.enabled)
+				batch.preview = &roomLighting;
+			RE::BSGraphics::Renderer::SubmitAccumulator(portalCamera.get(), portalAccumulator.get(), submitFlags);
+		}
+		::Render::Native::EndPortalShadowMask();
+		if (doorSun.share > 0.f) {
+			// The street has already written its own depth. Resolve against
+			// that depth, without a second depth cull, extra depth submissions or
+			// changes to the Community Shaders lighting permutations.
+			const auto& picture = DrawingTargets();
+			const auto desc = DescOf(picture.color.texture);
+			const auto view = shadowState.cameraData.getEye();
+			::Render::Native::ApplyPortalSun({ reinterpret_cast<ID3D11ShaderResourceView*>(picture.depth.depthSRV),
+				reinterpret_cast<ID3D11ShaderResourceView*>(portalShadowMaps[0].depthSRV), root->GetRuntimeData().sunShadowDirLight,
+				&view, shadowState.posAdjust.getEye(), picture.pictureWidth, picture.pictureHeight, desc.Width, desc.Height, 0.0003f },
+				reinterpret_cast<ID3D11RenderTargetView*>(picture.color.RTV), doorSun.toward, doorSun.share);
+		}
+		if (traceStreet) logger::info("portal: exterior colour draw finished");
+		// Not for the main view's rain drawn into the picture next (its own pass, see
+		// DrawMainPrecipitation); EndPortalPass puts the world's shadows back.
+		if (shadowed) {
+			::Render::Backend::SetPortalShadows(nullptr, nullptr, nullptr);
+		}
+		// The weather's rain falls through a city gate too. Not in a doorway picture: it is kept,
+		// and would show its streaks standing still in any weather.
+		if (useBackend && lightDebug.precipitation && atRenderScale && !a_portal.cell->IsInteriorCell() &&
+			!RE::PlayerCharacter::GetSingleton()->GetParentCell()->IsInteriorCell()) {
+			DrawMainPrecipitation(root);
+		}
+		scissor.Off();
+		if (portalHiddenDrawn) {
+			static std::uint32_t reported = 0;
+			if (reported++ < 50) {
+				logger::warn("portal: the far door's shapes came up {} time(s) in portal frame {} although culled; left out", portalHiddenDrawn, portalFrame);
+			}
+			portalHiddenDrawn = 0;
+		}
+		if (logPassesNext.exchange(false)) {
+			logger::info("portal: {} different shapes drawn in this pass", loggedPasses.size());
+			for (const auto& [name, count] : loggedPasses) {
+				logger::info("portal:   {} x{}", name, count);
+			}
+			loggedPasses.clear();
+		}
+		for (auto& [light, diffuse] : scaledLights) {
+			light->GetLightRuntimeData().diffuse = diffuse;
+		}
+		if (useBackend) {
+			::Render::Backend::EndPortalPass();
+			::Render::Backend::SetPortalClip(nullptr);
+		}
+
+
+		// SubmitAccumulator loads the portal camera into the renderer's camera state, including the
+		// "previous frame" matrices TAA and CS reproject with; left there, the whole image ghosted.
+		shadowState.posAdjust = savedPosAdjust;
+		shadowState.previousPosAdjust = savedPreviousPosAdjust;
+		shadowState.cameraData = savedCameraData;
+		*currentCamera = savedCamera;
+		RE::BSShaderAccumulator::SetCurrentAccumulator(savedAccumulator);
+		*menuDrawGlobal = savedMenuDrawGlobal;
+		*waterMode = savedWaterMode;
+		*depthMode = savedDepthMode;
+		*dirtyStates |= 0x4;
+		RestoreAmbient(mainAmbient);
+		ResetAccumulator(portalAccumulator.get());
+		ResetAccumulator(portalDepthAccumulator.get());
+		if (linked3D) {
+			linked3D->SetAppCulled(wasCulled);
+		}
+		for (auto& [object, culled] : besideCulled) {
+			object->SetAppCulled(culled);
+		}
+		SetColorTarget(0, savedColorTarget, static_cast<std::uint32_t>(savedColorMode), true);
+		SetDepthTarget(savedDepthTarget, static_cast<std::uint32_t>(savedDepthTargetMode), savedDepthSlice);
+		{
+			// Our targets are still bound until the engine next applies its state; the doorway quad
+			// reads them as textures, which D3D refuses while they are bound for output.
+			ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			d3dContext->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+		}
+
+		// Keep the image and its depth parameters together. A retry overwrites the incomplete
+		// back buffer, leaving the last good view and any cached capture untouched.
+		if (freedPassesThisSubmit == 0) {
+			if (capturing) {
+				const float scale = mapping.toLinked.scale;
+				captureDrawn = CaptureDrawn{ a_capture->door, !a_portal.cell->IsInteriorCell(), IsGate(a_portal), imageNear / scale, imageFar / scale };
+			} else {
+				DrawingTargets().toStreet = windowWall ? windowWall->mapping : mapping.toLinked;
+				portalNear = imageNear / unit;
+				portalFar = imageFar / unit;
+				shownTargets = 1 - shownTargets;
+			}
+		}
+		return json::object();
+	}
+
+	// ---- putting the portal into the world ---------------------------------------------------
+	// After the world is drawn and before first person, post-processing and the UI: the doorway
+	// quad goes into the scene's own colour target, depth-tested against the scene, showing the
+	// portal image pixel for pixel. So the player, the porch and the UI cover it like any other
+	// part of the world, and it gets the same tone mapping as everything around it.
+
+	// The fog of the player's space, laid out as the engine uploads it (ID 107320): the world scene's
+	// fog property (ID 105637, slot 0) as FogParam, near colour, far colour. The world gets it in the
+	// SSAO composite, which has run by the time a doorway's picture goes in, so the picture has to
+	// be fogged by itself or it stands out of the haze around it, sharp and dark.
+	std::array<float, 12> WorldFog()
+	{
+		static REL::Relocation<std::byte* (*)(int)> fogOf{ REL::RelocationID(98984, 105637) };
+		std::array<float, 12> out{};
+		const auto*           property = fogOf(0);
+		if (!property) {
+			return out;
+		}
+		const auto read = [&](std::size_t a_offset) {
+			float value;
+			std::memcpy(&value, property + a_offset, sizeof(value));
+			return value;
+		};
+		const float fogNear = read(0x50), fogFar = read(0x54);
+		// The engine uploads a constant for "no fog" when both are 0; a most-it-covers of 0 is that here.
+		if (fogFar - fogNear > 1e-3f) {
+			out[1] = 1.0f / (fogFar - fogNear);
+			out[0] = fogNear * out[1];
+			out[2] = read(0x84);
+			out[3] = read(0x88);
+		}
+		for (int i = 0; i < 3; ++i) {
+			out[4 + i] = read(0x38 + 4 * i);
+			out[8 + i] = read(0x44 + 4 * i);
+		}
+		return out;
+	}
+
+	struct QuadPipeline
+	{
+		ID3D11VertexShader*      vertexShader = nullptr;
+		ID3D11PixelShader*       pixelShader = nullptr;
+		ID3D11InputLayout*       layout = nullptr;
+		ID3D11Buffer*            vertices = nullptr;
+		ID3D11Buffer*            sill = nullptr;
+		ID3D11DepthStencilState* depthState = nullptr;
+		ID3D11RasterizerState*   rasterState = nullptr;
+		ID3D11BlendState*        blendState = nullptr;
+		ID3D11RasterizerState*   thresholdState = nullptr;
+		ID3D11Buffer*            motion = nullptr;  // constants for the doorway's motion vectors
+	} quad;
+
+	void EnsureQuadPipeline(ID3D11Device* a_device)
+	{
+		if (quad.vertexShader) {
+			return;
+		}
+		static const char source[] = R"(
+			Texture2D<float4> Portal : register(t0);
+			Texture2D<float>  PortalDepth : register(t1);
+			cbuffer Motion : register(b0)
+			{
+				row_major float4x4 InverseViewProj;      // of the frame as drawn (jittered)
+				row_major float4x4 ViewProj;             // unjittered
+				row_major float4x4 PreviousViewProj;     // unjittered, relative to the previous eye
+				float4             EyeDelta;             // this frame's eye - the previous frame's; w: portal near
+				float4             ViewSize;             // the scene's viewport in pixels; z: see-through; w: portal far
+				float4             Debug;                // x: tint the picture red (which flashes are in it); y: depth runs 1 near to 0 far
+				float4             Fog;                  // the player's space's, as the engine's FogParam
+				float4             FogNear;
+				float4             FogFar;
+				float4             Reach;                // the door's leaves swung into the picture end at this plane: xyz normal, w offset, camera-relative; 0 = none
+				float4 GlassLens; // pane precipitation, time and pattern seed
+				float4 GlassCoat; // water, snow, frost and rain exposure
+				float4 GlassEye;  // eye in window space and exterior scale
+				float4 GlassAir;  // location along facade and outdoor rain and snow
+				float4 GlassFlow; // integrated fall and crosswind
+				float4 Loft; // window and camera heights relative to the upper floor, tangent, active
+				float4 StreetEye; // outside eye, w: matching snow resources
+				float4 StreetX, StreetY, StreetZ; // mapping rows, X.w: falling snow
+				float4 GlassArch, ArchStops; // peak lift, changes of slope, horizontal knots
+			};
+			struct Vertex { float4 position : SV_Position; float2 scale : TEXCOORD0; float depth : TEXCOORD1; float2 pane : TEXCOORD2; };
+			struct Pixel { float4 color : SV_Target0; float2 motion : SV_Target1; float depth : SV_Depth; };
+			Vertex VS(float4 position : POSITION, float2 scale : TEXCOORD0, uint id : SV_VertexID) {
+				Vertex v; v.position = position; v.scale = scale; v.depth = position.w;
+				v.pane = float2(id & 1, (id >> 1) & 1); return v;
+			}
+			// The composite fogs the world by view depth (not distance); the doorway at its own depth
+			// matches the wall around it. What lies behind it was fogged by the portal pass.
+			float3 Fogged(float3 color, float depth)
+			{
+				if (Fog.w <= 0)
+					return color;
+				float f = min(Fog.w, pow(saturate(depth * Fog.y - Fog.x), Fog.z));
+#ifdef DOOR_CS_COLOR
+				return DoorFog(color, lerp(FogNear.rgb, FogFar.rgb, f), f);
+#else
+				return lerp(color, lerp(FogNear.rgb, FogFar.rgb, f), f);
+#endif
+			}
+			// The scene is drawn into the top-left part of its target when a render scale below 1 is
+			// in use (dynamic resolution, upscalers). The live picture is drawn the same way (scale
+			// 1); one drawn into its whole target (a diagnostic file) is spread over the scene's part.
+			)"
+#include "GlassShader.inl"
+			R"(
+#ifdef DOOR_OPEN_SNOW
+			Texture2D<float4> SnowSurface : register(t2);
+			Texture2D<float> SnowAltitude : register(t3);
+			#define Cover StreetCS::snowCoverSettings
+			// A street is rendered in the interior's pass. Restore snow on
+			// visible surfaces in street coordinates, before glass and fog.
+			float3 WinterStreet(float3 rgb, float3 ray, float distanceToView)
+			{
+				float3 relative = float3(dot(StreetX.xyz,ray),dot(StreetY.xyz,ray),dot(StreetZ.xyz,ray));
+				float3 p = StreetEye.xyz + relative;
+				float3 n = cross(ddx(relative), ddy(relative));
+				n *= rsqrt(max(dot(n,n),1e-10));
+				float up = dot(n,relative)>0 ? -n.z : n.z;
+				if (Cover.EnableSnowCover == 0 || distanceToView >= ViewSize.w * .999)
+					return rgb;
+				uint w,h;
+				SnowAltitude.GetDimensions(w,h);
+				float2 uv = saturate(p.xy * Cover.mapScale + Cover.mapOffset);
+				float map = SnowAltitude.Load(int3(min(uv * float2(w,h),float2(w,h)-1),0));
+				float height = p.z - Cover.SnowHeightOffset + (map-.5)*Cover.mapZscale + Cover.SeasonalAltitude;
+				float amount = saturate(height / max(Cover.BlendSmoothness,1.));
+				float weather = Cover.TimeSnowing;
+				weather *= weather * weather * max(500.,Cover.SnowingDensity)/500.;
+				weather *= 1. - smoothstep(Cover.WeatherFadeStart,max(Cover.WeatherFadeStart+1.,Cover.WeatherFadeEnd),distanceToView);
+				amount = saturate(amount*Cover.MainTint.a + weather);
+				if (amount<=0.) return rgb;
+				float slope = smoothstep(Cover.minAngle,max(Cover.minAngle+.001,Cover.maxAngle),up);
+				// Foliage cards and cobbles have broken depth at their edges.
+				// Keep fine vegetation separate from the upward-facing ground.
+				float green = smoothstep(.008,.060,rgb.g-max(rgb.r,rgb.b));
+				float leaf = Cover.AffectTreeTint ? green : 0.;
+				float light = dot(rgb,float3(.25,.65,.1));
+				float exposure = smoothstep(.012,.12,light);
+				float open = smoothstep(225.,435.,distanceToView);
+				float saturation = max(rgb.r,max(rgb.g,rgb.b))-min(rgb.r,min(rgb.g,rgb.b));
+				float stone = (1.-smoothstep(.04,.14,saturation))*smoothstep(.30,.68,up);
+				float cover = max(max(slope,stone),leaf*.62)*open*exposure;
+				SnowSurface.GetDimensions(w,h);
+				float2 tex = frac(p.xy * Cover.UVScale * .01);
+				float grain = SnowSurface.Load(int3(tex*float2(w,h),0)).g;
+				float day = StreetY.w;
+				float3 snow = Cover.MainTint.rgb * float3(.89,.96,1.) * ((.335+.055*grain)*day+.22*light);
+				float3 base = lerp(rgb, light * float3(.84,.93,.96), open*.73);
+				// The near frame and porch are sheltered from both snow and sky.
+				base *= lerp(1.,lerp(.56,.94,open),StreetX.w);
+				float3 coated = lerp(base,snow,cover);
+				float haze = StreetX.w * smoothstep(350.,1900.,distanceToView);
+				coated = lerp(coated,float3(.36,.41,.43)*day,.80*haze);
+				return lerp(rgb,coated,amount);
+			}
+			#undef Cover
+#endif
+			Pixel PS(Vertex v)
+			{
+				Pixel p;
+				[branch] if (v.scale.y<0.) return snowPixel(v);
+				int3 texel = int3(v.position.xy * v.scale, 0);
+				float3 scene=Portal.Load(texel).rgb;
+#ifdef DOOR_CS_COLOR
+				if (GlassCoat.w >= 0.)
+					scene = DoorToWorld(scene);
+#endif
+				// What is seen through the doorway moves on screen like static geometry at the
+				// portal image's depth (the portal camera is the main camera mapped rigidly).
+				float2 ndc = float2(v.position.x / ViewSize.x * 2 - 1, 1 - v.position.y / ViewSize.y * 2);
+				// The distance along the view axis from the portal camera's own depth (its near plane
+				// is at the door, not where the main view's is), then the point on this pixel's ray.
+				float depth = GlassCoat.w<0. ? 0.5 : PortalDepth.Load(texel);
+				// The portal pass's target is made like the scene's depth, and with Reverse Z-Buffer
+				// both run from 1 near to 0 far. Read in that convention, not turned into the standard
+				// one: 1 - depth rounds to 1 (empty) for everything further than a few hundred units.
+				const bool reversed = Debug.y > 0.5;
+				// A city gate: where the portal pass drew nothing (sky, or beyond the few cells it
+				// has), the player's own worldspace shows through the doorway. Both worldspaces
+				// share their coordinates, distant land and sky, which the portal pass has not.
+				if (ViewSize.z > 0.5 && (reversed ? depth <= 0.0 : depth >= 1.0))
+					discard;
+				float viewDistance = reversed ? EyeDelta.w * ViewSize.w / max(EyeDelta.w + depth * (ViewSize.w - EyeDelta.w), 1e-3) :
+				                                EyeDelta.w * ViewSize.w / max(ViewSize.w - depth * (ViewSize.w - EyeDelta.w), 1e-3);
+				float4 world = mul(float4(ndc, 0.5, 1), InverseViewProj);
+				world /= world.w;
+				world.xyz *= viewDistance / mul(world, ViewProj).w;
+#ifdef DOOR_OPEN_SNOW
+				[branch] if (StreetEye.w > .5)
+					scene = WinterStreet(scene,world.xyz,viewDistance);
+#endif
+				p.color = float4(GlassCoat.w<0. ? scene : Fogged(scene, v.depth), 1);
+				if (Debug.x > 0.5)
+					p.color.gb *= 0.35;
+				if (abs(Debug.z)>.5) {
+#ifdef DOOR_CS_COLOR
+					p.color.rgb = DoorStore(p.color.rgb);
+#endif
+					p.color.rgb = weatherGlass(v,p.color.rgb,texel.xy,viewDistance);
+#ifdef DOOR_CS_COLOR
+					p.color.rgb = DoorRecall(p.color.rgb);
+#endif
+				}
+#ifdef DOOR_CS_V2
+				if (FogNear.w > .5)
+					p.color.rgb = DoorDaylight(p.color.rgb);
+#endif
+				float4 now = mul(world, ViewProj);
+				float4 before = mul(float4(world.xyz + EyeDelta.xyz, 1), PreviousViewProj);
+				p.motion = float2(-0.5, 0.5) * (now.xy / now.w - before.xy / before.w);
+				// The doorway's door swung open into the space behind stands in front of the picture:
+				// its depth is put as far back as the leaves reach (no further than what it shows, no
+				// nearer than the doorway), and the leaves, drawn with the world, stay in front of it.
+				p.depth = v.position.z;
+				float toward = dot(Reach.xyz, world.xyz);
+				if (any(Reach.xyz) && toward > 0) {
+					float4 at = mul(float4(world.xyz * min(Reach.w / toward, 1), 1), ViewProj);
+					if (at.w > v.depth)
+						p.depth = at.z / at.w;
+				}
+				// A threshold can be closer than the main camera's near plane.
+				// Keep the hardware depth test, including on reverse-Z renderers.
+				p.depth = saturate(p.depth);
+				return p;
+			}
+		)";
+		ID3DBlob* vs = nullptr;
+		ID3DBlob* ps = nullptr;
+		CompileShader(source, sizeof(source) - 1, "SeamlessPortalQuad", "VS", "vs_5_0", &vs);
+		ps = Portal::DoorwayColor::Pixel(source, "SeamlessPortalQuad");
+		if (ps)
+			doorFeatures.Prepare(ps);
+		forwardDoorReady = ps && (Portal::DoorwayColor::splitShadowEncoding || Portal::DoorwayColor::bottled || Portal::DoorwayColor::openShaders);
+		if (!ps)
+			CompileShader(source, sizeof(source) - 1, "SeamlessPortalQuad", "PS", "ps_5_0", &ps);
+		const D3D11_INPUT_ELEMENT_DESC elements[]{
+			{ "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+		};
+		D3D11_BUFFER_DESC        buffer{ sizeof(float) * 6 * 4, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		D3D11_BUFFER_DESC        snowBuffer{ sizeof(float) * 6 * SillSnow::capacity, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		D3D11_BUFFER_DESC        motionBuffer{ sizeof(float) * 124, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		D3D11_DEPTH_STENCIL_DESC depth{};
+		depth.DepthEnable = TRUE;
+		depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+		depth.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+		D3D11_RASTERIZER_DESC raster{};
+		raster.FillMode = D3D11_FILL_SOLID;
+		raster.CullMode = D3D11_CULL_NONE;
+		raster.DepthClipEnable = TRUE;
+		auto threshold = raster;
+		// The doorway is a mask in the main camera, not a physical surface.
+		// Intersecting its near plane must not cut a triangle out of the mask.
+		// D3D still clips against positive W and the four screen edges.
+		threshold.DepthClipEnable = FALSE;
+		D3D11_BLEND_DESC blend{};
+		blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		const bool made = SUCCEEDED(a_device->CreateRasterizerState(&threshold, &quad.thresholdState)) &&
+		                  SUCCEEDED(a_device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &quad.vertexShader)) &&
+		                  SUCCEEDED(a_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &quad.pixelShader)) &&
+		                  SUCCEEDED(a_device->CreateInputLayout(elements, 2, vs->GetBufferPointer(), vs->GetBufferSize(), &quad.layout)) &&
+		                  SUCCEEDED(a_device->CreateBuffer(&snowBuffer, nullptr, &quad.sill)) &&
+		                  SUCCEEDED(a_device->CreateBuffer(&buffer, nullptr, &quad.vertices)) && SUCCEEDED(a_device->CreateDepthStencilState(&depth, &quad.depthState)) &&
+		                  SUCCEEDED(a_device->CreateRasterizerState(&raster, &quad.rasterState)) && SUCCEEDED(a_device->CreateBlendState(&blend, &quad.blendState)) &&
+		                  SUCCEEDED(a_device->CreateBuffer(&motionBuffer, nullptr, &quad.motion));
+		SEAMLESS_ASSERT(made);
+		vs->Release();
+		ps->Release();
+	}
+
+	bool Invert4x4(const double m[16], double out[16])
+	{
+		double inv[16];
+		inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+		inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+		inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+		inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+		inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+		inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+		inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+		inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+		inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+		inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+		inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+		inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+		inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+		inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+		inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+		inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+		const double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+		if (std::abs(det) < 1e-30) {
+			return false;
+		}
+		for (int i = 0; i < 16; ++i) {
+			out[i] = inv[i] / det;
+		}
+		return true;
+	}
+
+	json DrawDoorQuad(const Active& a_portal)
+	{
+		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+		auto& rendererData = renderer->GetRuntimeData();
+		auto* context = reinterpret_cast<ID3D11DeviceContext*>(rendererData.context);
+		auto& sceneColor = rendererData.renderTargets[RE::RENDER_TARGETS::kMAIN];
+		auto& sceneDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+		const bool weatherOnly=LiveViews::coatOnly && LiveViews::pane;
+		auto& portal = weatherOnly ? DrawingTargets().color : ShownTargets().color;
+		auto* sceneRTV = reinterpret_cast<ID3D11RenderTargetView*>(sceneColor.RTV);
+		auto* sceneDSV = reinterpret_cast<ID3D11DepthStencilView*>(sceneDepth.views[0]);
+		auto* portalSRV = reinterpret_cast<ID3D11ShaderResourceView*>(portal.SRV);
+		auto* portalDepthSRV = reinterpret_cast<ID3D11ShaderResourceView*>(ShownTargets().depth.depthSRV);
+		if (!portalSRV || !sceneRTV || !sceneDSV || !sceneColor.texture || !portal.texture) {
+			throw std::runtime_error("scene or portal render target missing");
+		}
+		ID3D11Device* device = nullptr;
+		context->GetDevice(&device);
+		EnsureQuadPipeline(device);
+		device->Release();
+
+		D3D11_TEXTURE2D_DESC sceneDesc{}, portalDesc{};
+		reinterpret_cast<ID3D11Texture2D*>(sceneColor.texture)->GetDesc(&sceneDesc);
+		reinterpret_cast<ID3D11Texture2D*>(portal.texture)->GetDesc(&portalDesc);
+		if (sceneDesc.Width != portalDesc.Width || sceneDesc.Height != portalDesc.Height) {
+			throw std::runtime_error(std::format("scene target is {}x{}, portal image is {}x{}", sceneDesc.Width, sceneDesc.Height, portalDesc.Width, portalDesc.Height));
+		}
+
+		// Clip-space corners with the main view's own matrix (camera-relative, row vectors), so the
+		// quad sits exactly where the engine drew the door frame, jitter included.
+		const auto  eye = mainView.posAdjust.getEye();
+		const auto  view = mainView.cameraData.getEye();
+		const auto* m = reinterpret_cast<const float*>(&view.viewProjMat);
+		const auto  corners = DoorwayQuad(a_portal, RE::Main::WorldRootCamera()->world.translate);
+		const auto [scaleX, scaleY] = RenderScale();
+		float       clip[4][6];
+		for (int i = 0; i < 4; ++i) {
+			const float v[3] = { corners[i].x - eye.x, corners[i].y - eye.y, corners[i].z - eye.z };
+			for (int column = 0; column < 4; ++column) {
+				clip[i][column] = v[0] * m[column] + v[1] * m[4 + column] + v[2] * m[8 + column] + m[12 + column];
+			}
+			clip[i][4] = weatherOnly ? 1.f : ShownTargets().pictureWidth / (sceneDesc.Width * scaleX);
+			clip[i][5] = weatherOnly ? 1.f : ShownTargets().pictureHeight / (sceneDesc.Height * scaleY);
+		}
+
+		// For an unloaded interior, refract the original window instead. Copy
+		// only the visible patch plus the droplet sampling margin into the
+		// spare colour target, leaving the active doorway image untouched.
+		if (weatherOnly) {
+			if (sceneDesc.Format != portalDesc.Format || sceneDesc.SampleDesc.Count!=1 ||
+			    sceneDesc.Width != portalDesc.Width || sceneDesc.Height != portalDesc.Height) return {};
+			const float w=sceneDesc.Width*scaleX,h=sceneDesc.Height*scaleY;
+			float x0=w,y0=h,x1=0.f,y1=0.f;
+			for(const auto& v:clip) {
+				if(!(v[3]>.001f)) return {};
+				const float x=.5f*w*(1.f+v[0]/v[3]), y=.5f*h*(1.f-v[1]/v[3]);
+				x0=std::min(x0,x-18.f); x1=std::max(x1,x+18.f);
+				y0=std::min(y0,y-18.f); y1=std::max(y1,y+18.f);
+			}
+			const D3D11_BOX box{UINT(std::max(0.f,x0)),UINT(std::max(0.f,y0)),0,
+			                     UINT(std::min(float(sceneDesc.Width),x1)),UINT(std::min(float(sceneDesc.Height),y1)),1};
+			if (box.left>=box.right || box.top>=box.bottom) return {};
+			context->CopySubresourceRegion(reinterpret_cast<ID3D11Texture2D*>(portal.texture),0,box.left,box.top,0,
+			                              reinterpret_cast<ID3D11Texture2D*>(sceneColor.texture),0,&box);
+		}
+		// The engine tracks what it has bound; everything touched here goes back exactly as it was.
+		struct Saved
+		{
+			ID3D11RenderTargetView*   targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+			ID3D11DepthStencilView*   depthView = nullptr;
+			ID3D11DepthStencilState*  depthState = nullptr;
+			UINT                      stencilRef = 0;
+			ID3D11BlendState*         blendState = nullptr;
+			FLOAT                     blendFactor[4]{};
+			UINT                      sampleMask = 0;
+			ID3D11RasterizerState*    rasterState = nullptr;
+			D3D11_VIEWPORT            viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
+			UINT                      viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+			ID3D11VertexShader*       vertexShader = nullptr;
+			ID3D11PixelShader*        pixelShader = nullptr;
+			ID3D11GeometryShader*     geometryShader = nullptr;
+			ID3D11HullShader*         hullShader = nullptr;
+			ID3D11DomainShader*       domainShader = nullptr;
+			ID3D11InputLayout*        layout = nullptr;
+			D3D11_PRIMITIVE_TOPOLOGY  topology{};
+			ID3D11Buffer*             vertexBuffer = nullptr;
+			UINT                      stride = 0, offset = 0;
+			ID3D11ShaderResourceView* texture = nullptr;
+			ID3D11ShaderResourceView* texture1 = nullptr;
+			ID3D11Buffer*             constants = nullptr;
+		} saved;
+		context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved.targets, &saved.depthView);
+		context->OMGetDepthStencilState(&saved.depthState, &saved.stencilRef);
+		context->OMGetBlendState(&saved.blendState, saved.blendFactor, &saved.sampleMask);
+		context->RSGetState(&saved.rasterState);
+		context->RSGetViewports(&saved.viewportCount, saved.viewports);
+		context->VSGetShader(&saved.vertexShader, nullptr, nullptr);
+		context->PSGetShader(&saved.pixelShader, nullptr, nullptr);
+		context->GSGetShader(&saved.geometryShader, nullptr, nullptr);
+		context->HSGetShader(&saved.hullShader, nullptr, nullptr);
+		context->DSGetShader(&saved.domainShader, nullptr, nullptr);
+		context->IAGetInputLayout(&saved.layout);
+		context->IAGetPrimitiveTopology(&saved.topology);
+		context->IAGetVertexBuffers(0, 1, &saved.vertexBuffer, &saved.stride, &saved.offset);
+		context->PSGetShaderResources(0, 1, &saved.texture);
+		context->PSGetShaderResources(1, 1, &saved.texture1);
+		context->PSGetConstantBuffers(0, 1, &saved.constants);
+
+		// The portal image may still be bound as a render target from the portal pass.
+		ID3D11RenderTargetView* noTargets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+		context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, noTargets, nullptr);
+		const D3D11_VIEWPORT viewport{ 0, 0, sceneDesc.Width * scaleX, sceneDesc.Height * scaleY, 0, 1 };
+		const UINT           stride = sizeof(float) * 6, offset = 0;
+		// Motion vectors for the doorway, when the portal's depth can be read (the engine's depth
+		// copy, which ours is made like, has a view for that).
+		auto* motionRTV = reinterpret_cast<ID3D11RenderTargetView*>(rendererData.renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR].RTV);
+		const bool withMotion = !weatherOnly && motionRTV && portalDepthSRV && !lightDebug.skipMotion;
+		bool coveredStreet = false;
+		{
+			float constants[124]{};
+			const auto* current = reinterpret_cast<const float*>(&view.viewProjMat);
+			double      a[16], inverse[16];
+			for (int i = 0; i < 16; ++i) {
+				a[i] = current[i];
+			}
+			// The picture's points are found on their rays from its depth, for the motion vectors and
+			// for the door's leaves in front of it.
+			if (portalDepthSRV && Invert4x4(a, inverse)) {
+				for (int i = 0; i < 16; ++i) {
+					constants[i] = static_cast<float>(inverse[i]);
+				}
+				std::memcpy(constants + 16, &view.viewProjMatrixUnjittered, sizeof(float) * 16);
+				std::memcpy(constants + 32, &view.previousViewProjMatrixUnjittered, sizeof(float) * 16);
+				const auto previousEye = mainView.previousPosAdjust.getEye();
+				auto* playerCell = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+				if (!weatherOnly && playerCell && playerCell->IsInteriorCell() && streetSnow.Matches(a_portal.cell)) {
+					const auto& transform = ShownTargets().toStreet;
+					const auto origin = transform * RE::NiPoint3{ eye.x, eye.y, eye.z };
+					constants[100] = origin.x;
+					constants[101] = origin.y;
+					constants[102] = origin.z;
+					constants[103] = 1.f;
+					for (int row = 0; row < 3; ++row)
+						for (int column = 0; column < 3; ++column)
+							constants[104 + row * 4 + column] = transform.rotate.entry[row][column] * transform.scale;
+					auto* sky = RE::Sky::GetSingleton();
+					auto* weather = sky && sky->currentWeather ? Portal::StreetWeather::Outdoor(sky->currentWeather) : nullptr;
+					constants[107] = weather && weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow) ? 1.f : 0.f;
+					const float hour = sky ? sky->currentGameHour : 12.f;
+					constants[111] = std::clamp(std::min(hour - 5.f, 21.f - hour) / 3.f, .16f, 1.f);
+					coveredStreet = true;
+				}
+				constants[48] = eye.x - previousEye.x;
+				constants[49] = eye.y - previousEye.y;
+				constants[50] = eye.z - previousEye.z;
+				// Only with the world's own shapes behind the doorway masked as far (Manager's
+				// UpdateGateMask): what closes a doorway from behind stood in front of the picture.
+				const auto reach = !LiveViews::pane && ::Render::Backend::GatePassage() > 0.0f ? Portal::NpcTravel::PassagePlane(a_portal, Portal::Doors::Door(a_portal.sourceDoor), RE::Main::WorldRootCamera()->world.translate) :
+				                                                             std::nullopt;
+				if (reach) {
+					constants[72] = (*reach)[0];
+					constants[73] = (*reach)[1];
+					constants[74] = (*reach)[2];
+					constants[75] = (*reach)[3] - ((*reach)[0] * eye.x + (*reach)[1] * eye.y + (*reach)[2] * eye.z);
+				}
+			}
+			constants[51] = portalNear;
+			constants[55] = portalFar;
+			constants[56] = lightDebug.tintDoorway ? 1.0f : 0.0f;
+			constants[57] = ::Render::SceneDepthReversed(m) ? 1.0f : 0.0f;
+			constants[58] = LiveViews::pane ? LiveViews::pane->glassWidth() * (LiveViews::pane->style==LiveViews::Pane::Style::Sash ? -1.f : 1.f) : 0.0f;
+			constants[59] = LiveViews::pane ? LiveViews::pane->glassHeight() * (LiveViews::pane->style==LiveViews::Pane::Style::Clear ? -1.f : 1.f) : 0.0f;
+			auto* here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+			constants[54] = portalDepthSRV && here && !here->IsInteriorCell() && a_portal.cell && !a_portal.cell->IsInteriorCell() ? 1.0f : 0.0f;
+			constants[52] = sceneDesc.Width * scaleX;
+			constants[53] = sceneDesc.Height * scaleY;
+			{
+				const auto fog = WorldFog();
+				std::memcpy(constants + 60, fog.data(), sizeof(float) * 4);
+				std::memcpy(constants + 64, fog.data() + 4, sizeof(float) * 3);
+				constants[67] = !weatherOnly && here && here->IsInteriorCell() &&
+					a_portal.cell && a_portal.cell->IsExteriorCell() ? 1.f : 0.f;
+				std::memcpy(constants + 68, fog.data() + 8, sizeof(float) * 3);
+			}
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (LiveViews::pane) {
+				LiveViews::fillWeather(constants+76,RE::Main::WorldRootCamera()->world.translate);
+				LiveViews::pane->arch.constants(constants+116);
+			}
+			if (SUCCEEDED(context->Map(quad.motion, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				std::memcpy(mapped.pData, constants, sizeof(constants));
+				context->Unmap(quad.motion, 0);
+			} else {
+				coveredStreet = false;
+			}
+		}
+		ID3D11RenderTargetView* quadTargets[2] = { sceneRTV, withMotion ? motionRTV : nullptr };
+		context->OMSetRenderTargets(withMotion ? 2 : 1, quadTargets, sceneDSV);
+		context->PSSetConstantBuffers(0, 1, &quad.motion);
+		context->PSSetShaderResources(1, 1, &portalDepthSRV);
+		StreetSnowScope street(coveredStreet ? context : nullptr);
+		// LESS_EQUAL also with Reverse Z-Buffer: Bottled Shaders turns the states bound with its
+		// reversed depth targets round itself (ReverseZ's OMSetDepthStencilState hook).
+		context->OMSetDepthStencilState(quad.depthState, 0);
+		context->OMSetBlendState(quad.blendState, nullptr, 0xFFFFFFFF);
+		// Use the doorway depth clamp for the close shop panes only. The
+		// normal depth test still hides the glass behind the window trim.
+		const bool threshold = LiveViews::pane ? LiveViews::pane->nearGlass() && !weatherOnly : !IsGate(a_portal);
+		context->RSSetState(threshold ? quad.thresholdState : quad.rasterState);
+		context->RSSetViewports(1, &viewport);
+		context->VSSetShader(quad.vertexShader, nullptr, 0);
+		context->PSSetShader(quad.pixelShader, nullptr, 0);
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->HSSetShader(nullptr, nullptr, 0);
+		context->DSSetShader(nullptr, nullptr, 0);
+		context->IASetInputLayout(quad.layout);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		context->IASetVertexBuffers(0, 1, &quad.vertices, &stride, &offset);
+		{
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(context->Map(quad.vertices, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+				std::memcpy(mapped.pData, clip, sizeof(clip));
+				context->Unmap(quad.vertices, 0);
+				context->PSSetShaderResources(0, 1, &portalSRV);
+				context->Draw(4, 0);
+				LiveViews::drawSill(context,quad.sill,m,clip[0]);
+			}
+		}
+
+		context->PSSetShaderResources(0, 1, &saved.texture);
+		context->PSSetShaderResources(1, 1, &saved.texture1);
+		context->PSSetConstantBuffers(0, 1, &saved.constants);
+		context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved.targets, saved.depthView);
+		context->OMSetDepthStencilState(saved.depthState, saved.stencilRef);
+		context->OMSetBlendState(saved.blendState, saved.blendFactor, saved.sampleMask);
+		context->RSSetState(saved.rasterState);
+		context->RSSetViewports(saved.viewportCount, saved.viewports);
+		context->VSSetShader(saved.vertexShader, nullptr, 0);
+		context->PSSetShader(saved.pixelShader, nullptr, 0);
+		context->GSSetShader(saved.geometryShader, nullptr, 0);
+		context->HSSetShader(saved.hullShader, nullptr, 0);
+		context->DSSetShader(saved.domainShader, nullptr, 0);
+		context->IASetInputLayout(saved.layout);
+		context->IASetPrimitiveTopology(saved.topology);
+		context->IASetVertexBuffers(0, 1, &saved.vertexBuffer, &saved.stride, &saved.offset);
+		for (auto* target : saved.targets) {
+			if (target) {
+				target->Release();
+			}
+		}
+		for (IUnknown* object : std::initializer_list<IUnknown*>{ saved.depthView, saved.depthState, saved.blendState, saved.rasterState, saved.vertexShader, saved.pixelShader,
+				 saved.geometryShader, saved.hullShader, saved.domainShader, saved.layout, saved.vertexBuffer, saved.texture, saved.texture1, saved.constants }) {
+			if (object) {
+				object->Release();
+			}
+		}
+		return { { "composited", true }, { "depthReversed", ::Render::SceneDepthReversed(m) }, { "renderScale", { scaleX, scaleY } }, { "sceneSize", { sceneDesc.Width, sceneDesc.Height } }, { "sceneFormat", static_cast<int>(sceneDesc.Format) },
+			{ "portalFormat", static_cast<int>(portalDesc.Format) } };
+	}
+
+	// ---- the outdoors' light, seen from inside a place --------------------------------------------
+
+	// ---- doorways before the space behind them is there (Portal::Snapshot) -------------------
+
+	// An interior never seen through its door: almost black, a dark room. A door set to stand open
+	// always shows it from afar until the room has loaded.
+	constexpr RE::NiColor kPlainInside{ 0.01f, 0.01f, 0.01f };
+
+	Portal::Snapshot::View SnapshotView()
+	{
+		const auto             eye = mainView.posAdjust.getEye();
+		const auto             previousEye = mainView.previousPosAdjust.getEye();
+		const auto             view = mainView.cameraData.getEye();
+		Portal::Snapshot::View out;
+		std::memcpy(out.viewProj, &view.viewProjMat, sizeof(out.viewProj));
+		double matrix[16], inverse[16];
+		for (int i = 0; i < 16; ++i) {
+			matrix[i] = out.viewProj[i];
+		}
+		if (Invert4x4(matrix, inverse)) {
+			for (int i = 0; i < 16; ++i) {
+				out.viewProjInverse[i] = static_cast<float>(inverse[i]);
+			}
+		}
+		std::memcpy(out.viewProjUnjittered, &view.viewProjMatrixUnjittered, sizeof(out.viewProjUnjittered));
+		std::memcpy(out.previousViewProjUnjittered, &view.previousViewProjMatrixUnjittered, sizeof(out.previousViewProjUnjittered));
+		out.eye = { eye.x, eye.y, eye.z };
+		out.eyeDelta = { eye.x - previousEye.x, eye.y - previousEye.y, eye.z - previousEye.z };
+		auto&                scene = RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+		D3D11_TEXTURE2D_DESC desc{};
+		if (scene.texture) {
+			reinterpret_cast<ID3D11Texture2D*>(scene.texture)->GetDesc(&desc);
+		}
+		const auto [widthScale, heightScale] = RenderScale();
+		out.width = desc.Width * widthScale;
+		out.height = desc.Height * heightScale;
+		out.fog = WorldFog();
+		if (RE::PlayerCharacter::GetSingleton()->GetParentCell()->IsInteriorCell()) {
+			if (const auto street = Portal::Render::MergedFog()) {
+				// As the fork's shaders take the merged fog (Render::Backend).
+				const auto& f = *street;
+				const float range = std::max(f[1] - f[0], 1.0f);
+				out.streetFog = std::array<float, 12>{ f[0] / range, 1.0f / range, f[2], f[3], f[4], f[5], f[6], 0.0f, f[7], f[8], f[9], 0.0f };
+			}
+		}
+		return out;
+	}
+
+	// A doorway picture is masked at the merged doorways as the shapes of its door's space are: a
+	// door of the street standing open into the same building (the Drunken Huntsman's second door)
+	// stood in the room seen through the first, its picture drawn over the room.
+	Portal::Snapshot::Mask PictureMask(RE::FormID a_door, const RE::NiPoint3& a_eye)
+	{
+		Portal::Snapshot::Mask mask;
+		int                    slot = -1;  // the merged room the door stands in
+		RE::BSVisit::TraverseScenegraphGeometries(RE::TESForm::LookupByID<RE::TESObjectREFR>(a_door)->Get3D(), [&](RE::BSGeometry* a_shape) {
+			slot = Portal::Manager::MergedRoomOf(a_shape);
+			return slot >= 0 ? RE::BSVisit::BSVisitControl::kStop : RE::BSVisit::BSVisitControl::kContinue;
+		});
+		// Not at its own doorway: the room merged behind it is what the picture stands in for and
+		// fades out over. Masked there too, the picture went the moment the room was merged.
+		const int own = Portal::Manager::MergedRoomBehind(a_door);
+		for (int r = 0; r < ::Render::Backend::MergedRooms(); ++r) {
+			float raw[12];
+			if (r == own || !::Render::Backend::MergedDoor(r, raw)) {
+				continue;
+			}
+			const auto door = ::Render::Doorway::Door::From(raw);
+			const bool cameraSpace = (slot == r) == door.cameraMerged;
+			auto&      room = mask.rooms[r];
+			::Render::Doorway::Plane planes[6];
+			::Render::Doorway::Plane doorway[5];
+			if (!::Render::Doorway::Planes(door, a_eye, doorway)) {
+				room.dropAll = !cameraSpace;
+				continue;
+			}
+			std::ranges::copy(doorway, planes);
+			room.planes = 5;
+			if (const float passage = ::Render::Backend::GatePassage(); r == 0 && passage > 0.0f) {
+				planes[room.planes++] = ::Render::Doorway::Through(door.center + door.normal * passage, door.normal * -1.0f);
+			}
+			room.keepInside = !cameraSpace;
+			for (int i = 0; i < room.planes; ++i) {
+				const auto& n = planes[i].n;
+				room.plane[i] = { static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]), static_cast<float>(planes[i].At(a_eye)) };
+			}
+		}
+		return mask;
+	}
+
+	// One door at a time: a door that throws (unloaded meanwhile) leaves the others drawn.
+	void Guarded(auto&& a_draw)
+	{
+		try {
+			a_draw();
+		} catch (const std::exception& e) {
+			static int reported = 0;
+			if (reported++ < 10) {
+				logger::warn("doorway snapshot: {}", e.what());
+			}
+		}
+	}
+
+	// The doorway pictures of the doors standing open before their space is there.
+	void DrawStandIns(const Portal::Snapshot::View& a_view, const std::vector<Portal::Manager::DoorwayFill>& a_standIns)
+	{
+		auto*      camera = RE::Main::WorldRootCamera();
+		const auto viewer = camera ? camera->world.translate : RE::NiPoint3{};
+		auto        plainOutside = kPlainInside;
+		const auto  weather = WeatherLighting();
+		float       daylight;
+		if (weather) {
+			// The horizon's colour for the hour, half way to grey: the sky alone read as a blue
+			// panel, a street is mostly walls and ground under it.
+			const auto& sky = weather->sky.horizon;
+			const float grey = 0.2126f * sky.red + 0.7152f * sky.green + 0.0722f * sky.blue;
+			plainOutside = { 0.5f * (sky.red + grey), 0.5f * (sky.green + grey), 0.5f * (sky.blue + grey) };
+			// The horizon rather than the sun: under heavy cloud the sun's colour is dim by day, and
+			// a street is still far brighter than a room.
+			daylight = std::clamp((grey - 0.1f) / 0.3f, 0.0f, 1.0f);
+		} else {
+			auto*       calendar = RE::Calendar::GetSingleton();
+			const float hour = calendar ? calendar->GetHour() : 12.0f;
+			daylight = std::clamp(std::min(hour - 5.0f, 21.0f - hour) / 3.0f, 0.0f, 1.0f);
+		}
+		auto*      here = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+		const bool hereIndoors = here && here->IsInteriorCell();
+		for (const auto& standIn : a_standIns) {
+			Guarded([&] {
+				// Shown: an always-open door of the street merged into a room is drawn moved with it.
+				const auto corners = Portal::Doors::ShownQuad(Portal::Doors::Door(standIn.door), viewer, !standIn.gate, standIn.gate);
+				using Kind = Portal::Snapshot::Adaptation::Kind;
+				Portal::Snapshot::Adaptation adaptation{ Kind::kNone, daylight };
+				if (standIn.outdoors && hereIndoors) {
+					adaptation.kind = Kind::kOutdoorsFromRoom;
+				} else if (!standIn.outdoors && !hereIndoors) {
+					adaptation.kind = Kind::kRoomFromOutdoors;
+					adaptation.lightScale = Portal::Manager::RoomLightScale(standIn.door);
+				}
+				Portal::Snapshot::Draw(a_view, standIn.door, standIn.outdoors, standIn.gate, corners, standIn.alpha, standIn.outdoors ? plainOutside : kPlainInside, adaptation,
+					PictureMask(standIn.door, a_view.eye));
+			});
+		}
+	}
+
+	// Before the world's blended shapes, effects and particles (BlendedWorldHook), which are then
+	// drawn over the pictures as over any wall: drawn after the whole world, a picture covered the
+	// mist and the glow in front of its doorway (the College of Winterhold's yard at night: a hall's
+	// inner doorway stood sharp and black in the haze).
+	void StandInPictures()
+	{
+		const auto standIns = Portal::Manager::StandIns();
+		if (standIns.empty()) {
+			return;
+		}
+		const auto view = SnapshotView();
+		DrawStandIns(view, standIns);
+		standInsDrawn = true;
+	}
+
+	// After the world (and the portal's picture) is drawn: the doorway shown open on the real space
+	// is photographed, and a door swung open before its space is there gets its picture.
+	// a_realShown: the real space is in the doorway this frame. A frame without it (the picture
+	// not composited) was photographed with the void behind the door, and
+	// that picture was kept on disk and shown on every slow load of the door after.
+	void DoorwayPictures(bool a_realShown)
+	{
+		Portal::Snapshot::Flush();
+		const auto view = SnapshotView();
+		// With the stand-in pictures in it, as a merged room is: measured before them (before the
+		// blended shapes), the scene came out a third darker in mist, a step whenever a door got or
+		// lost its picture.
+		auto* scene = RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].SRV;
+		Portal::Snapshot::MeasureScene(scene, view.width, view.height);
+		if (const auto doorway = Portal::Manager::MergedDoorway()) {
+			// With the camera through the doorway (walking in), the room is all round it and the
+			// player's space is what the doorway shows.
+			const auto offset = view.eye - doorway->center;
+			const bool beyond = offset.x * doorway->inward.x + offset.y * doorway->inward.y > 0.0f;
+			if (doorway->outdoors) {
+				// From the street only the street is measured, all round, and only from in front of
+				// the doorway: behind its plane is the rest of the street beside and behind the house,
+				// and the room seen from the street is drawn for the street's eye, with whatever
+				// stands in front of its doorway. Measured so, a brazier and lit windows made Whiterun's
+				// street at night six times as bright as the eye found it, and the rooms and the
+				// ground at their doors glowed orange.
+				if (!beyond) {
+					Portal::Snapshot::MeasureSpaces(scene, view, doorway->corners, doorway->others, 0, doorway->here);
+				}
+			} else {
+				Portal::Snapshot::MeasureSpaces(scene, view, doorway->corners, doorway->others, beyond ? doorway->here : doorway->behind, beyond ? doorway->behind : doorway->here);
+			}
+		}
+		const auto chance = Portal::Manager::SnapshotChance();
+		const auto standIns = Portal::Manager::StandIns();
+		if (!chance && standIns.empty() && !captureDrawn) {
+			return;
+		}
+		auto*      camera = RE::Main::WorldRootCamera();
+		const auto viewer = camera ? camera->world.translate : RE::NiPoint3{};
+		if (captureDrawn && Portal::LightOcclusion::UnmeasuredThisFrame() > 0) {
+			// Lux's lights not yet known to stand clear of some of the room were half on there; the
+			// manager asks again, and the next capture frame measures further.
+		} else if (captureDrawn) {
+			// Whether or not the doorway is settled (a room waits to be merged for this).
+			Guarded([&] {
+				// The doorway as the picture was asked for with (the snapshot chance's, below): a
+				// gate's with another shape was a picture of another size, never the one asked for,
+				// and Whiterun's gate was captured every other frame for good, every other frame
+				// showing the picture of the frame before (the view through it stuttered, and lagged
+				// a turn by a frame half the time).
+				const auto                     corners = Portal::Doors::Quad(Portal::Doors::Door(captureDrawn->door), viewer, !captureDrawn->gate, captureDrawn->gate);
+				const Portal::Snapshot::Source source{ DrawingTargets().color.SRV, DrawingTargets().depth.depthSRV, captureDrawn->nearClip, captureDrawn->farClip, true };
+				Portal::Snapshot::Capture(view, source, captureDrawn->door, captureDrawn->outdoors, captureDrawn->gate, corners);
+			});
+		} else if (chance && a_realShown && !Portal::Manager::Merged()) {
+			// Only from the portal pass, which hides the space's people for the capture camera's
+			// frame. Taken from the main view of a merged room, a picture kept whoever stood in it.
+			Guarded([&] {
+				const auto                     corners = Portal::Doors::Quad(Portal::Doors::Door(chance->door), viewer, !chance->gate, chance->gate);
+				const Portal::Snapshot::Source source{ ShownTargets().color.SRV, ShownTargets().depth.depthSRV, portalNear, portalFar, false };
+				Portal::Snapshot::Capture(view, source, chance->door, chance->outdoors, chance->gate, corners);
+			});
+		}
+		if (!standInsDrawn) {
+			DrawStandIns(view, standIns);
+		}
+	}
+
+	// ---- the frame hook -----------------------------------------------------------------------
+
+#include "DrawLiveViews.inl"
+
+	std::optional<Active> PortalToDraw()
+	{
+		auto portal = Portal::Manager::ActivePortal();
+		// Right after an attach the remote cell's references load their 3D over the next frames;
+		// until both doors have it there's nothing to map through, which is not a failure (treating
+		// it as one made the manager release and re-attach every frame).
+		const auto has3D = [](RE::FormID a_id) {
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id);
+			return ref && ref->Get3D();
+		};
+		if (portal && (!has3D(portal->sourceDoor) || !has3D(portal->linkedDoor))) {
+			static int reported = 0;
+			if (Portal::Manager::DoorwayOpen() && reported++ < 50) {
+				// Diagnostics: with the door already open this is a doorway blinking empty.
+				logger::warn("portal: not drawn this frame, a door has no 3D (source {}, linked {})", has3D(portal->sourceDoor), has3D(portal->linkedDoor));
+			}
+			portal.reset();
+		}
+		// A door swung shut (walking away, Manager::Update) is a door: the portal's quad on its face
+		// would show the other side through it. A room waiting to be merged keeps its door to its
+		// stand-in and the pass draws no quad, only the capture camera's picture: held back here
+		// too, no picture was ever taken, and the room was merged without one after 3 s.
+		if (portal && !Portal::Manager::DoorwayOpen() && Portal::Manager::PortalPassShown()) {
+			portal.reset();
+		}
+		return portal;
+	}
+
+	// Main::RenderPlayerView as called from ID 36558 (+0x11D): the main view is culled inside it,
+	// before Main::RenderWorld. While the camera is at the player's head (walking through a
+	// portal doorway, Portal::CameraLimit) the player's body is left out of the main view.
+	struct RenderPlayerViewHook
+	{
+		static void Thunk(void* a_main, bool a_arg2, bool a_arg3)
+		{
+			Portal::CullingProcess::ReportFullQueue();
+			// A dungeon with no active panes has no second scene. Do not
+			// adjust actor visibility or cull the player's room in that case.
+			if (!Portal::MergedCull::HasWindowWork()) {
+				func(a_main, a_arg2, a_arg3);
+				return;
+			}
+			Portal::Manager::BeforePlayerView();
+			Portal::MergedCull::BeforeView();
+			func(a_main, a_arg2, a_arg3);
+			Portal::MergedCull::AfterView();
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// The engine decides per actor whether it is drawn (ID 40335, run for every actor with 3D
+	// each frame): a frustum test, then a test against the space the camera is in (ID 106433).
+	// An actor of a space shown behind a door fails the second one: its 3D gets
+	// NiAVObject::kNotVisible and the "drawn" bits of the actor (low nibble of unk274) are cleared.
+	// The engine then treats it as off screen: a merged room was empty and its NPCs faded in on
+	// walking in, and seen from indoors the people in the street barely animated and had their
+	// 3D rebuilt on worker threads while the portal pass drew it (render passes freed under it).
+	// For actors of a shown space the result is replaced by "visible".
+	struct ActorCullHook
+	{
+		static void Thunk(void* a_culler, RE::Actor* a_actor)
+		{
+			original(a_culler, a_actor);
+			++calls;
+			if (!a_actor || !Portal::Manager::IsShownRemoteCell(a_actor->GetParentCell())) {
+				return;
+			}
+			++hits;
+			Portal::Render::ShowActor(a_actor);
+		}
+
+		// No call site to redirect (the function is reached through a table), so its first
+		// instructions (19 bytes, position independent) are moved to a stub that continues behind
+		// them, and the function starts with a jump to the thunk.
+		static void Install(bool a_checkOnly)
+		{
+			// The function writes the drawn bits at +0x27C (SE and AE before 1.6.629: +0x274);
+			// ShowActor writes them through CommonLib's layout, which must agree.
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			SEAMLESS_ASSERT(reinterpret_cast<std::uintptr_t>(&player->GetActorRuntimeData().unk274) - reinterpret_cast<std::uintptr_t>(player) == Hooks::Offset<std::uintptr_t>(0x274, 0x274, 0x27C, 0x27C));
+			REL::Relocation<std::uintptr_t> target{ REL::RelocationID(39262, 40335) };
+			static constexpr std::uint8_t   expected[19] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x30 };
+			Hooks::Require(std::memcmp(reinterpret_cast<const void*>(target.address()), expected, sizeof(expected)) == 0, "portal: actor cull");
+			if (a_checkOnly) {
+				return;
+			}
+			auto& trampoline = SKSE::GetTrampoline();
+			auto* stub = static_cast<std::uint8_t*>(trampoline.allocate(sizeof(expected) + 14));
+			std::memcpy(stub, expected, sizeof(expected));
+			const std::uint8_t jump[6] = { 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 };  // jmp [rip+0]
+			std::memcpy(stub + sizeof(expected), jump, sizeof(jump));
+			const std::uintptr_t resume = target.address() + sizeof(expected);
+			std::memcpy(stub + sizeof(expected) + sizeof(jump), &resume, sizeof(resume));
+			original = reinterpret_cast<decltype(original)>(stub);
+			trampoline.write_branch<5>(target.address(), Thunk);
+		}
+		static inline void (*original)(void*, RE::Actor*) = nullptr;
+		static inline std::atomic<std::uint64_t> calls = 0, hits = 0;
+	};
+
+	// The engine updates a reference's fade and level of detail every frame (ID 19384, from the cell
+	// updates ID 18894 / 18900 and from ID 19204) by its distance from Main::WorldRootCamera: the
+	// player's camera. For the street drawn behind a doorway seen from indoors that camera stands
+	// in the interior, tens of thousands of units away: the street's buildings were pushed to their
+	// farthest level of detail while the portal pass's own cull (ID 105588, from the portal camera)
+	// pulled them back, and they were faded out (what RemoteCell forces back in). For whatever
+	// hangs under the portal's root this update is left to the portal's cull alone; the reference
+	// counts as faded in.
+	struct RefFadeHook
+	{
+		// Its argument is the reference's 3D (every caller passes TESObjectREFR::Get3D2's result),
+		// not the reference.
+		static bool Thunk(RE::NiAVObject* a_object)
+		{
+			const RE::NiAVObject* top = a_object;
+			while (top->parent) {
+				top = top->parent;
+			}
+			if (Portal::LightScene::IsOurs(top)) {
+				return true;
+			}
+			return func(a_object);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// A fade node's level of detail (ID 105487: level 1..3 by a distance, cross-faded over time
+	// between the old and the new level), as called during culls (ID 105486, ID 105588). For
+	// whatever hangs under the portal's root the distance is taken as 0: always the nearest, full
+	// level, whichever camera the cull measures from. Through a doorway the street is close anyway.
+	struct FadeLevelHook
+	{
+		static void Thunk(RE::BSFadeNode* a_node, float a_distance)
+		{
+			const RE::NiAVObject* top = a_node;
+			while (top && top->parent) {
+				top = top->parent;
+			}
+			func(a_node, Portal::LightScene::IsOurs(top) ? 0.0f : a_distance);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// Main::RenderWorld as called from Main::RenderPlayerView (ID 36559 + 0x85E). Community Shaders
+	// wraps the same call; installed after it, this wraps both, so the portal pass runs outside
+	// CS's deferred "in world" section, like it did when it was drawn at Present.
+	// Main::RenderWorld's draw of the blended shapes, effects and particles (ID 106438), after the
+	// opaque world and the ambient occlusion over it.
+	struct BlendedWorldHook
+	{
+		static void Thunk(RE::NiCamera* a_camera, RE::BSShaderAccumulator* a_accumulator, std::uint32_t a_flags)
+		{
+			if (worldDrawing)
+				streetSnow.Capture();
+			if (worldDrawing && !lightDebug.lateStandIns) {
+				StandInPictures();
+			}
+			func(a_camera, a_accumulator, a_flags);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// The wait dialog leaves the world visible. Keep drawing the panes
+	// already registered for that world, including the closing frame if
+	// the menu flag outlasts the pause. Actor updates remain suspended.
+	bool WaitWindowView()
+	{
+		auto* ui = RE::UI::GetSingleton();
+		if (!ui || FrameHooks::loadingSave.load() ||
+		    (!ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME) && !(Portal::timeSkip.Suspended() && !ui->GameIsPaused())) ||
+		    ui->IsMenuOpen(RE::MapMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) ||
+		    ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
+			return false;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* here = player ? player->GetParentCell() : nullptr;
+		return here && here->IsAttached() && !player->GetPlayerRuntimeData().queuedTargetLoc.isValid;
+	}
+
+	// Open World owns the simulation, streaming and the original world pass.
+	// Its render hook must finish first, before we use the same camera for the panes.
+	struct SharedWindowHook
+	{
+		static void Draw()
+		{
+			try {
+				DrawLiveViews();
+			} catch (const std::exception& e) {
+				static unsigned reports = 0;
+				if (reports++ < 5) logger::warn("Windows NG: shared scene skipped: {}", e.what());
+			}
+		}
+		static void Thunk(bool a_menuOpen)
+		{
+			if (forgetWeather.exchange(false)) {
+				OpenWorldViews::Reset();
+				streetSnow = {};
+				outdoorSnapshot = {};
+			}
+			if (!a_menuOpen && !FrameHooks::loadingSave) CaptureOutdoors();
+			const auto& state = RE::BSGraphics::RendererShadowState::GetSingleton()->GetRuntimeData();
+			mainView = {state.posAdjust, state.previousPosAdjust, state.cameraData};
+			func(a_menuOpen);
+			if (FrameHooks::loadingSave || (a_menuOpen && !WaitWindowView())) return;
+			const auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* here = player ? player->GetParentCell() : nullptr;
+			if (!here || !here->IsAttached() || player->GetPlayerRuntimeData().queuedTargetLoc.isValid) return;
+			OpenWorldViews::PaneCull restore;
+			Draw();
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// Capture before the host clips its doorway. Composite the window in
+	// RenderWorld, while the scene color and depth targets are still valid.
+	struct SharedPlayerHook
+	{
+		static void Thunk(void* main, bool arg2, bool arg3)
+		{
+			OpenWorldViews::DoorCull visibility;
+			visibility.Capture();
+			struct Restore {
+				OpenWorldViews::DoorCull* prior;
+				~Restore() { OpenWorldViews::doorCull=prior; }
+			} restore{ std::exchange(OpenWorldViews::doorCull,&visibility) };
+			func(main,arg2,arg3);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	struct RenderWorldHook
+	{
+		static void Thunk(bool a_menuOpen)
+		{
+			std::optional<FileRequest> file;
+			{
+				std::scoped_lock lock(stateLock);
+				file.swap(pendingFile);
+			}
+			// The world first: Community Shaders takes its per-frame camera constants from the
+			// first pass drawn in a frame. With the portal pass in front, the whole world was
+			// composed with the portal camera's matrices (a ghosted double image).
+			if (forgetWeather.exchange(false)) {
+				streetSnow = {};
+				outdoorSnapshot = {};
+			}
+			if (!Portal::Travel::ArrivalFramePending()) {
+				CaptureOutdoors();
+				CheckSunDirection();
+			}
+			const bool arrival = Portal::Travel::ConsumeArrivalFrame();
+			const bool measure = arrival && Portal::DoorwayExposure::traceLight.load(std::memory_order_relaxed);
+			using Timer = std::chrono::steady_clock;
+			auto stamp = measure ? Timer::now() : Timer::time_point{};
+			auto report = [&](const char* stage) {
+				const auto end = Timer::now();
+				logger::info("travel: arrival {} {:.2f} ms", stage, std::chrono::duration<double, std::milli>(end - stamp).count());
+				stamp = end;
+			};
+			if (arrival) {
+				FrameHooks::MarkArrivalFrame();
+				// The new space's sun and directional ambient are the engine's own in this frame
+				// already: the crossing runs at the end of the frame before and updates the sky
+				// (Travel). Put in again from the cell's records, a room's sun pointed another way than
+				// the engine's (Belethor's: 130 degrees apart).
+				// The picture hardly changes across the doorway, but the coordinates do: the camera and
+				// the player jump by the distance between the two spaces, and the motion vectors of
+				// this frame said so; the upscaler threw its history away. For this frame the camera
+				// and the player count as not having moved.
+				// Frame generation's frame between the last one outside and the first one inside
+				// stayed a smear of the two seen from neither place (its own flow between the two
+				// pictures, which turn with the door pair), with or without those motion vectors: it
+				// starts afresh from this frame instead.
+				::Render::Backend::CameraCut();
+				{
+					auto& shadow = RE::BSGraphics::RendererShadowState::GetSingleton()->GetRuntimeData();
+					*reinterpret_cast<RE::NiPoint3*>(&shadow.previousPosAdjust) = *reinterpret_cast<const RE::NiPoint3*>(&shadow.posAdjust);
+					auto* view = reinterpret_cast<RE::BSGraphics::ViewData*>(&shadow.cameraData);
+					view->previousViewProjMatrixUnjittered = view->viewProjMatrixUnjittered;
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					for (auto* root : { player->Get3D(false), player->Get3D(true) }) {
+						if (root) {
+							RE::BSVisit::TraverseScenegraphObjects(root, [](RE::NiAVObject* a_object) {
+								a_object->previousWorld = a_object->world;
+								return RE::BSVisit::BSVisitControl::kContinue;
+							});
+						}
+					}
+				}
+			}
+			{
+				const auto& state = RE::BSGraphics::RendererShadowState::GetSingleton()->GetRuntimeData();
+				mainView = { state.posAdjust, state.previousPosAdjust, state.cameraData };
+			}
+			{
+				standInsDrawn = false;
+				// Behind a menu the world is drawn on (the journal, the inventory, the wait dialog), with
+				// the other doors' pictures too: left out, their doorways showed the wood behind the door.
+				// Not behind the world map, which is the map's own view.
+				auto* ui = RE::UI::GetSingleton();
+				worldDrawing = !a_menuOpen || !(ui && ui->IsMenuOpen(RE::MapMenu::MENU_NAME));
+				if (measure) report("setup");
+				{
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* cell = worldDrawing && !FrameHooks::loadingSave && player ? player->GetParentCell() : nullptr;
+					bool mergedInterior = false;
+					if (cell && !cell->IsInteriorCell() && doorFeatures.CanIsolateRoom() &&
+					    Portal::Manager::Merged() && !Portal::Manager::StreetMerged()) {
+						const auto rooms = Portal::Manager::MergedCells();
+						mergedInterior = !rooms.empty() && std::ranges::all_of(rooms, [](auto* c) { return c && c->IsInteriorCell(); });
+					}
+					OccupiedRoom room(worldDrawing, cell && cell->IsInteriorCell() &&
+						cell->cellFlags.any(RE::TESObjectCELL::Flag::kUseSkyLighting) && WindowBank().rooms.contains(cell->GetFormID()), mergedInterior);
+					func(a_menuOpen);
+				}
+				worldDrawing = false;
+				if (measure) report("world");
+			}
+
+			// Start reading the distant land as the linked reference loads.
+			// No asynchronous game objects and no full archive scan on opening.
+			if (!a_menuOpen && !Portal::Manager::MergeEnabled() && !Portal::Manager::DoorwayOpen()) {
+				const auto preview = Portal::Manager::ActivePortal();
+				if (preview && preview->cell && preview->cell->IsExteriorCell() && !IsGate(*preview)) {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* cell = player ? player->GetParentCell() : nullptr;
+					auto* link = RE::TESForm::LookupByID<RE::TESObjectREFR>(preview->linkedDoor);
+					if (link && cell && cell->IsInteriorCell())
+						Portal::StreetSky::Profile(preview->cell, link->GetPosition(), true);
+				}
+			}
+			auto portal = PortalToDraw();
+			if (portal && lightDebug.skipPortalPass) {
+				portal.reset();
+			}
+			json result;
+			bool drawn = false;
+			bool composited = false;
+			captureDrawn.reset();
+			if (!file && (!a_menuOpen || WaitWindowView())) {
+				try {
+					DrawLiveViews();
+					if (measure) report("windows");
+				} catch (const std::exception& e) {
+					static int reports = 0;
+					if (reports++ < 6) logger::warn("Living Windows: view unavailable: {}", e.what());
+				}
+			}
+			if (portal) {
+				try {
+					// A diagnostic file request wants the whole picture.
+					constexpr ScreenRect wholeScreen{ 0.0f, 1.0f, 0.0f, 1.0f };
+					// Taken here, so a pass drawn again (below) is the capture camera's too. Not for
+					// a diagnostic file, which wants the player's view; asked for again.
+					auto capture = Portal::Snapshot::TakeCaptureRequest();
+					// Every frame: a room takes dozens of capture frames to measure its lights for (see
+					// DoorwayPictures), and the pass is drawn for nothing else meanwhile (its doorway
+					// shows the stand-in, Manager::MergePending). Every other frame, a hall's lights
+					// were measured in ~5 s, and its room was merged without a picture after 3.
+					// Never substitute an old buffer (possibly a different view) while the
+					// player can see this door. The cache can take its picture offscreen.
+					const bool shown = Portal::Manager::PortalPassShown();
+					const auto visibleDoor = shown && !file ? DoorwayOnScreen(*portal) : std::nullopt;
+					if (const auto door = Portal::Manager::PictureWanted(); !file && !visibleDoor && !capture && door == portal->sourceDoor) {
+						auto* camera = RE::Main::WorldRootCamera();
+						if (!camera) {
+							throw std::runtime_error("no capture camera");
+						}
+						capture = Portal::Snapshot::CameraFor(door, Portal::Doors::Quad(Portal::Doors::Door(door), camera->world.translate, true), camera->world.translate);
+					}
+					if (capture && (file || visibleDoor || capture->door != portal->sourceDoor)) {
+						capture.reset();
+					}
+					// The capture camera doesn't need the doorway on screen. A room waiting to be merged
+					// is drawn for nothing else: its doorway shows its stand-in.
+					const auto doorway = file || capture ? std::optional(wholeScreen) : visibleDoor;
+					if (doorway && !EnsureOwnTargets()) {
+						throw std::runtime_error("no portal render targets");
+					} else if (doorway) {
+						result = RenderPortal(*portal, *doorway, capture, file.has_value());
+						// Render passes found freed in the draw were left out (parts of the view
+						// missing for that frame: a flicker, seen right after walking in). The cull
+						// builds the passes again; drawn once more, the picture is whole.
+						if (freedPassesThisSubmit > 0) {
+							static std::uint32_t redraws = 0;
+							if (redraws++ < 20) {
+								logger::info("portal: {} freed render pass(es) skipped; portal pass drawn again", freedPassesThisSubmit);
+							}
+							result = RenderPortal(*portal, *doorway, capture, file.has_value());
+							if (freedPassesThisSubmit > 0) {
+								throw std::runtime_error(std::format("incomplete portal image after retry ({} skipped render passes)", freedPassesThisSubmit));
+							}
+						}
+						result["doorway"] = *doorway;
+						drawn = !capture;
+					} else {
+						result = { { "offscreen", true } };
+					}
+				} catch (const std::exception& e) {
+					// Doors unloaded mid-frame and similar: drop the portal instead of failing every frame.
+					logger::warn("portal: render failed: {}", e.what());
+					result = { { "error", e.what() } };
+					captureDrawn.reset();
+					Portal::Manager::RenderFailed(std::format("render failed: {}", e.what()));
+				}
+			}
+			if (file) {
+				if (drawn) {
+					{
+						// Saved by table index: the entry must name our image, not the menu background.
+						const OwnTargetsInPlace targets(ShownTargets());
+						RE::BSGraphics::Renderer::GetSingleton()->SaveRenderTargetToFile(kColorTarget, file->path.c_str(), RE::BSGraphics::TextureFileFormat::kJPG);
+					}
+					json reply = result;
+					reply["path"] = file->path;
+					file->done->set_value(reply);
+				} else {
+					file->done->set_exception(std::make_exception_ptr(std::runtime_error(portal ? result.value("error", "render failed") : "no active portal")));
+				}
+			}
+
+			if (drawn && !lightDebug.skipComposite && Portal::Manager::PortalPassShown()) {
+				try {
+					result.update(DrawDoorQuad(*portal));
+					composited = true;
+				} catch (const std::exception& e) {
+					result["error"] = e.what();
+					Portal::Manager::RenderFailed(std::format("door composite failed: {}", e.what()));
+				}
+			}
+			if (portal) {
+				std::scoped_lock lock(stateLock);
+				lastFrame = std::move(result);
+			}
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+
+	// The engine's change of the volumetric lighting quality frees the two 3D targets through
+	// pointers its descriptor only holds once volumetric lighting has rendered with them, then makes
+	// new ones over the old. Community Shaders sets the quality at every change between indoors and
+	// outdoors, and in a room without a sun nothing renders: every way out left the pair made on the
+	// way in (21 MB at 320x192x90), with a loading screen as well.
+	struct VolumetricTargetsHook
+	{
+		static void Thunk(void* a_descriptor)
+		{
+			func(a_descriptor);
+			auto& targets = RE::BSGraphics::Renderer::GetSingleton()->GetRendererData().texture3DRenderTargets;
+			for (const auto index : { RE::RENDER_TARGETS_3D::kVOLUMETRIC_LIGHTING_ACCUMULATION, RE::RENDER_TARGETS_3D::kVOLUMETRIC_LIGHTING_ACCUMULATION_COPY }) {
+				// Texture, unordered access view, shader resource view.
+				for (auto* member : { &targets[index].unk00, &targets[index].unk08, &targets[index].unk10 }) {
+					if (auto* object = reinterpret_cast<IUnknown*>(std::exchange(*member, 0))) {
+						object->Release();
+					}
+				}
+			}
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+	};
+}
+
+namespace Portal::Render
+{
+	void RefreshDrawWeather(ID3D11DeviceContext* a_context)
+	{
+		RefreshSurfaceWeather(a_context);
+	}
+
+	void ForgetExteriorWeather()
+	{
+		forgetWeather.store(true);
+	}
+
+	bool HasStreetWindows(RE::FormID a_cell)
+	{
+		return WindowBank().street.contains(a_cell);
+	}
+
+
+	std::vector<Facade> NearbyWindows(RE::TESObjectCELL* a_here, const RE::NiPoint3& a_eye, float a_radius)
+	{
+		// The pane survey provides both placements. Load-door state, ownership,
+		// activation and player travel are independent of the visible glass.
+		std::vector<Facade> result;
+		const bool inside = a_here->IsInteriorCell();
+		const auto* world = a_here->GetRuntimeData().worldSpace;
+		const auto& bank = WindowBank();
+		const auto& table = inside ? bank.rooms : bank.street;
+		// The east panes are nearer to the city entrance than the city
+		// windows. Choose the grid by doorway, retaining the normal range
+		// and placement tests and falling back if that bank is unavailable.
+		RE::FormID entrance = 0;
+		if (inside && a_here->GetFormID() == Portal::MeaderyGlass::Room) {
+			const auto* city = RE::TESForm::LookupByID<RE::TESObjectREFR>(Portal::MeaderyGlass::CityDoor);
+			const auto* dock = RE::TESForm::LookupByID<RE::TESObjectREFR>(Portal::MeaderyGlass::DockDoor);
+			if (city && dock && city->GetParentCell() == a_here && dock->GetParentCell() == a_here &&
+			    !city->IsDisabled() && !dock->IsDisabled()) {
+				entrance = a_eye.GetDistance(city->GetPosition()) <= a_eye.GetDistance(dock->GetPosition()) ?
+				    Portal::MeaderyGlass::CityDoor : Portal::MeaderyGlass::DockDoor;
+			}
+		}
+		for (const auto& [id, walls] : table) {
+			if (inside && id != a_here->GetFormID()) {
+				continue;
+			}
+			std::optional<Facade> best;
+			for (const auto& wall : walls) {
+				if (!inside && (!world || wall.anchor.world != world->GetFormID())) {
+					continue;
+				}
+				for (const auto& pane : wall.panes) {
+					const float distance = a_eye.GetDistance(pane.center);
+					const bool different = entrance && best && (pane.door == entrance) != (best->inside == entrance);
+					if (distance > a_radius || (best && (different ? pane.door != entrance : distance >= best->distance)) ||
+					    !LiveViews::originalPlaced(pane)) {
+						continue;
+					}
+					if (inside) {
+						// The interior survey includes upper windows with no matching
+						// street surface. Use their measured outdoor camera too.
+						RE::FormID destination = 0;
+						if (const auto exterior = bank.street.find(id); exterior != bank.street.end()) {
+							for (const auto& other : exterior->second) {
+								if (other.anchor.door == pane.linked) {
+									destination = other.anchor.world;
+									break;
+								}
+							}
+						}
+						if (!destination) {
+							auto* link = RE::TESForm::LookupByID<RE::TESObjectREFR>(pane.linked);
+							auto* target = link ? link->GetWorldspace() : nullptr;
+							if (!target) continue;
+							destination = target->GetFormID();
+						}
+						best = Facade{ id, pane.door, pane.linked, destination, pane.outside, wall.mapping, distance };
+					} else {
+						best = Facade{ id, pane.linked, pane.door, pane.world, pane.center, wall.mapping.Invert(), distance };
+					}
+				}
+			}
+			if (best) result.push_back(*best);
+		}
+		std::ranges::sort(result, {}, &Facade::distance);
+		return result;
+	}
+
+	std::optional<Facade> WindowFacade(RE::TESObjectCELL* a_here, const RE::NiPoint3& a_eye, RE::FormID a_preferred)
+	{
+		// The ruins and lodge have special links. At a player home the
+		// manager separately verifies the locked pair before using the view.
+		const bool street = !a_here->IsInteriorCell();
+		const auto ruins = WindowForms::runtime(0x0200285A);
+		const auto lodge = WindowForms::runtime(0x0401DA5D);
+		const auto room = street ? ruins : a_here->GetFormID();
+		auto* world = street ? a_here->GetRuntimeData().worldSpace : nullptr;
+		const bool home = !street && LiveViews::playerHome(room);
+		// A gallery extends past the reach of its entrance. Take the
+		// street transform from the local pane, even on an unpaired bay.
+		const auto fort = WindowForms::runtime(0x040142F8);
+		const bool streetPreview = !street && Portal::StreetPreview::HasPreview(room, fort);
+		if (!street && (Portal::WhiterunGlass::Gallery(room) || room == Portal::MeaderyGlass::Room || streetPreview)) {
+			const auto& rooms = WindowBank().rooms;
+			const auto it = rooms.find(room);
+			if (it == rooms.end()) return std::nullopt;
+			std::optional<Facade> choice;
+			for (const auto& wall : it->second) for (const auto& pane : wall.panes) {
+				const float distance = a_eye.GetDistance(pane.center);
+				const bool preferred = a_preferred && pane.door == a_preferred;
+				if (distance > 3600.f || (!preferred && choice && distance >= choice->distance) ||
+				    !LiveViews::originalPlaced(pane)) continue;
+				auto* link = RE::TESForm::LookupByID<RE::TESObjectREFR>(pane.linked);
+				auto* target = link ? link->GetWorldspace() : nullptr;
+				if (!target) continue;
+				const auto id = target->GetFormID();
+				if (streetPreview) {
+					if (!Portal::StreetPreview::Matches(room, pane.door, pane.linked, id) &&
+					    !Portal::StreetPreview::FortView(room, pane.door, pane.linked, id, fort)) continue;
+				} else if (room == Portal::MeaderyGlass::Room) {
+					if (!id || id != Portal::MeaderyGlass::World(pane.door, pane.linked) ||
+					    !Portal::MeaderyGlass::StockWindow(id, pane.ref)) continue;
+				} else if (id != 0x1A26F) {
+					continue;
+				}
+				choice = Facade{ room, pane.door, pane.linked, target->GetFormID(), pane.outside, wall.mapping, distance };
+				if (preferred) return choice;
+			}
+			return choice;
+		}
+		if (!room || (!home && room != ruins && room != lodge) ||
+		    (street && (!world || world->GetFormID() != 0x3C))) {
+			return std::nullopt;
+		}
+		const auto& table = WindowBank().street;
+		const auto it = table.find(room);
+		if (it == table.end()) {
+			return std::nullopt;
+		}
+		std::optional<Facade> result;
+		for (const auto& wall : it->second) {
+			for (const auto& pane : wall.panes) {
+				if (!pane.inside || (street && pane.world != world->GetFormID())) {
+					continue;
+				}
+				const auto& local = street ? pane : *pane.inside;
+				const auto distance = a_eye.GetDistance(local.center);
+				// Keep the already attached street when walking between bays of
+				// a house with several entrances, such as Proudspire Manor.
+				const bool preferred = home && a_preferred && pane.linked == a_preferred;
+				if ((!preferred && result && result->distance <= distance) || distance > 3600.f || !LiveViews::originalPlaced(local)) {
+					continue;
+				}
+				result = Facade{ room, pane.linked, pane.door, pane.world, pane.center, wall.mapping.Invert(), distance, home };
+				if (preferred) return result;
+			}
+		}
+		return result;
+	}
+
+	void Prewarm()
+	{
+		auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+		auto* context = renderer ? reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context) : nullptr;
+		ID3D11Device* device = nullptr;
+		if (context) {
+			context->GetDevice(&device);
+		}
+		if (!device) {
+			return;
+		}
+		const auto started = std::chrono::steady_clock::now();
+		EnsureSkyPipeline(device);
+		EnsureQuadPipeline(device);
+		if (lightDebug.communityShaders && lightDebug.sunShadows &&
+		    (::Render::Backend::Current() == ::Render::Backend::Kind::kNative || forwardDoorReady)) {
+			::Render::Native::PrewarmPortalShadowMask(device);
+		}
+		device->Release();
+		const auto& engineColor = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+		const auto& engineDepth = renderer->GetDepthStencilData().depthStencils[kDepthTarget];
+		if (engineColor.texture && engineDepth.texture) {
+			EnsureOwnTargets();
+		}
+		logger::info("portal: shaders and render targets made ahead ({:.1f} ms)", std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
+	}
+
+	void PrepareWindows()
+	{
+		// kDataLoaded can run concurrently with the loading screen.
+		(void)WindowBank();
+	}
+
+	bool OpenWorldActive() { return sharingLiveScenes; }
+
+	bool InstallShared()
+	{
+		const REL::Relocation<std::uintptr_t> playerView{ REL::RelocationID(35559,36558), REL::Relocate(0x11D,0x11D) };
+		const REL::Relocation<std::uintptr_t> site{ REL::RelocationID(35560, 36559), Hooks::Offset(0x831, 0x841, 0x841, 0x85E) };
+		const REL::Relocation<std::uintptr_t> drawPass{ REL::RelocationID(100852, 107642), REL::Relocate(0x29E, 0x28F) };
+		const REL::Relocation<std::uintptr_t> refraction{ REL::RelocationID(99938, 106583), REL::Relocate(0x3C5, 0x3B4) };
+		const REL::Relocation<std::uintptr_t> worldDepth{ REL::RelocationID(100741, 107522), REL::Relocate(0x6A, 0x6A) };
+		// Each module tracks its own submission scope. Outside a window pass all
+		// three operations forward unchanged, including during a doorway render.
+		for (const auto address : {site.address(),drawPass.address(),refraction.address(),worldDepth.address(),playerView.address()}) {
+			const auto* code = reinterpret_cast<const std::uint8_t*>(address);
+			if (code[0] != 0xE8 || _stricmp(Hooks::ModuleOf(address + 5 + *reinterpret_cast<const std::int32_t*>(code + 1)).c_str(), "SeamlessSkyrim.dll") != 0) {
+				logger::warn("Windows NG: Open World did not install the expected render hooks first. Leaving the renderer unchanged.");
+				return false;
+			}
+		}
+		OpenWorldViews::ReadStreetPolicy();
+		sharingLiveScenes = true;
+		PrepareWindows();
+		Prewarm();
+		auto& chain = SKSE::GetTrampoline();
+		DrawPassHook::func = chain.write_call<5>(drawPass.address(), DrawPassHook::Thunk);
+		RefractionPassesHook::func = chain.write_call<5>(refraction.address(), RefractionPassesHook::Thunk);
+		WorldDepthTargetHook::func = chain.write_call<5>(worldDepth.address(), WorldDepthTargetHook::Thunk);
+		SharedPlayerHook::func = chain.write_call<5>(playerView.address(), SharedPlayerHook::Thunk);
+		SharedWindowHook::func = chain.write_call<5>(site.address(), SharedWindowHook::Thunk);
+		return true;
+	}
+
+	void Install()
+	{
+		auto& trampoline = SKSE::GetTrampoline();
+		const REL::RelocationID kPlayerView(35560, 36559), kRenderWorld(100424, 107142);
+		auto renderOffset = Hooks::Offset(0x831, 0x841, 0x841, 0x85E);
+		if (REL::Module::IsAE() && !Hooks::DirectCall(kPlayerView.address() + renderOffset, kRenderWorld)) {
+			// Prefer a known vanilla target over a possible second mod at the
+			// expected offset. Only the expected site is eligible for chaining.
+			const auto other = renderOffset == 0x841 ? 0x85E : 0x841;
+			if (Hooks::DirectCall(kPlayerView.address() + other, kRenderWorld)) {
+				renderOffset = other;
+			}
+		}
+		REL::Relocation<std::uintptr_t> renderWorld{ kPlayerView, renderOffset };
+		REL::Relocation<std::uintptr_t> drawPass{ REL::RelocationID(100852, 107642), REL::Relocate(0x29E, 0x28F) };
+		REL::Relocation<std::uintptr_t> refraction{ REL::RelocationID(99938, 106583), REL::Relocate(0x3C5, 0x3B4) };
+		REL::Relocation<std::uintptr_t> worldDepth{ REL::RelocationID(100741, 107522), REL::Relocate(0x6A, 0x6A) };
+		Hooks::RequireCall(renderWorld.address(), kRenderWorld, "portal: Main::RenderWorld");
+		Hooks::RequireCall(drawPass.address(), REL::RelocationID(100854, 107644), "portal: SetupAndDrawPass");
+		Hooks::RequireCall(refraction.address(), REL::RelocationID(100861, 107655), "portal: refraction passes query");
+		Hooks::RequireCall(worldDepth.address(), REL::RelocationID(75650, 77457), "portal: world depth target");
+		REL::Relocation<std::uintptr_t> volumetricFree{ REL::RelocationID(100299, 107016), 0x28 };
+		Hooks::RequireCall(volumetricFree.address(), REL::RelocationID(100315, 107032), "portal: volumetric lighting's targets freed");
+		REL::Relocation<std::uintptr_t> playerView{ REL::RelocationID(35559, 36558), REL::Relocate(0x11D, 0x11D) };
+		Hooks::RequireCall(playerView.address(), REL::RelocationID(35560, 36559), "portal: Main::RenderPlayerView");
+		REL::Relocation<std::uintptr_t> blended{ REL::RelocationID(100424, 107142), REL::Relocate(0x2B4, 0x2DF) };
+		Hooks::RequireCall(blended.address(), REL::RelocationID(99791, 106438), "portal: the world's blended shapes");
+		const std::array fadeLevels{
+			std::pair{ REL::RelocationID(98849, 105486), 0x55 },
+			std::pair{ REL::RelocationID(98937, 105588), 0x87 }
+		};
+		const std::array refFades{
+			std::pair{ REL::RelocationID(18463, 18894), 0x90 },
+			std::pair{ REL::RelocationID(18469, 18900), 0xA2 },
+			std::pair{ REL::RelocationID(18714, 19204), 0x96 }
+		};
+		for (const auto& [caller, offset] : fadeLevels) {
+			Hooks::RequireCall(caller.address() + offset, REL::RelocationID(98850, 105487), std::format("portal: fade node level of detail in ID {}", caller.id()));
+		}
+		for (const auto& [caller, offset] : refFades) {
+			Hooks::RequireCall(caller.address() + offset, REL::RelocationID(18972, 19384), std::format("portal: reference fade update in ID {}", caller.id()));
+		}
+		// Validate the two function entries as well as every call site before
+		// the first rendering hook is installed.
+		ActorCullHook::Install(true);
+		PrecipitationUpdateHook::Install(true);
+		RenderWorldHook::func = trampoline.write_call<5>(renderWorld.address(), RenderWorldHook::Thunk);
+		VolumetricTargetsHook::func = trampoline.write_call<5>(volumetricFree.address(), VolumetricTargetsHook::Thunk);
+		ActorCullHook::Install(false);
+		PrecipitationUpdateHook::Install(false);
+		RenderPlayerViewHook::func = trampoline.write_call<5>(playerView.address(), RenderPlayerViewHook::Thunk);
+		DrawPassHook::func = trampoline.write_call<5>(drawPass.address(), DrawPassHook::Thunk);
+		BlendedWorldHook::func = trampoline.write_call<5>(blended.address(), BlendedWorldHook::Thunk);
+		for (const auto& [caller, offset] : fadeLevels) {
+			FadeLevelHook::func = trampoline.write_call<5>(caller.address() + offset, FadeLevelHook::Thunk);
+		}
+		for (const auto& [caller, offset] : refFades) {
+			RefFadeHook::func = trampoline.write_call<5>(caller.address() + offset, RefFadeHook::Thunk);
+		}
+		RefractionPassesHook::func = trampoline.write_call<5>(refraction.address(), RefractionPassesHook::Thunk);
+		WorldDepthTargetHook::func = trampoline.write_call<5>(worldDepth.address(), WorldDepthTargetHook::Thunk);
+		logger::info("portal: render hooks installed");
+	}
+
+	json RenderToFile(const std::string& a_path)
+	{
+		FileRequest request{ a_path, std::make_shared<std::promise<json>>() };
+		auto        future = request.done->get_future();
+		{
+			std::scoped_lock lock(stateLock);
+			pendingFile = std::move(request);
+		}
+		if (future.wait_for(10s) != std::future_status::ready) {
+			std::scoped_lock lock(stateLock);
+			pendingFile.reset();
+			throw std::runtime_error("no frame rendered in time");
+		}
+		return future.get();
+	}
+
+	void ShowActor(RE::Actor* a_actor)
+	{
+		if (auto* object = a_actor->Get3D()) {
+			object->GetFlags().reset(RE::NiAVObject::Flag::kNotVisible);
+			// The low nibble holds the drawn bits ID 40335 writes (cleared for actors it treats as
+			// off screen); 0x7 is the value this override has used since it was found to work.
+			auto& drawn = a_actor->GetActorRuntimeData().unk274;
+			drawn = (drawn & ~0xFu) | 0x7u;
+		}
+	}
+
+	json ActorCullStats()
+	{
+		return { { "calls", ActorCullHook::calls.load() }, { "merged", ActorCullHook::hits.load() } };
+	}
+
+	json LastFrame()
+	{
+		std::scoped_lock lock(stateLock);
+		return lastFrame;
+	}
+
+	bool Precipitation()
+	{
+		return lightDebug.precipitation;
+	}
+
+
+	void SetPrecipitation(bool a_shown)
+	{
+		lightDebug.precipitation = a_shown;
+	}
+
+	bool TintDoorway()
+	{
+		return lightDebug.tintDoorway;
+	}
+
+	DebugSwitches GetDebugSwitches()
+	{
+		return { lightDebug.skipPortalPass, lightDebug.skipComposite, lightDebug.skipMotion, !lightDebug.communityShaders, lightDebug.lateStandIns };
+	}
+
+	void SetDebugSwitches(const DebugSwitches& a_switches)
+	{
+		lightDebug.skipPortalPass = a_switches.skipPortalPass;
+		lightDebug.skipComposite = a_switches.skipComposite;
+		lightDebug.skipMotion = a_switches.skipMotion;
+		lightDebug.communityShaders = !a_switches.skipCommunityShaders;
+		lightDebug.lateStandIns = a_switches.lateStandIns;
+	}
+
+	void SetTintDoorway(bool a_tint)
+	{
+		lightDebug.tintDoorway = a_tint;
+	}
+
+	json SetLightDebug(const json& a_settings)
+	{
+		lightDebug.ambientScale = a_settings.value("ambientScale", lightDebug.ambientScale);
+		lightDebug.sunScale = a_settings.value("sunScale", lightDebug.sunScale);
+		lightDebug.communityShaders = a_settings.value("communityShaders", lightDebug.communityShaders);
+		lightDebug.shadowLightScale = a_settings.value("shadowLightScale", lightDebug.shadowLightScale);
+		lightDebug.pointLightScale = a_settings.value("pointLightScale", lightDebug.pointLightScale);
+		lightDebug.precipitation = a_settings.value("precipitation", lightDebug.precipitation);
+		lightDebug.sunShadows = a_settings.value("sunShadows", lightDebug.sunShadows);
+		if (a_settings.value("logPasses", false)) {
+			logPassesNext = true;
+		}
+		auto& scene = Portal::LightScene::Get()->GetRuntimeData();
+		json  shadowLights = json::array();
+		for (auto& bsLight : scene.activeShadowLights) {
+			if (auto* ni = bsLight ? bsLight->light.get() : nullptr) {
+				const auto& d = ni->GetLightRuntimeData();
+				shadowLights.push_back(std::format("'{}' pos=({:.0f},{:.0f},{:.0f}) diffuse=({:.2f},{:.2f},{:.2f}) fade={:.2f} radius={:.0f}", ni->name.c_str(), ni->world.translate.x,
+					ni->world.translate.y, ni->world.translate.z, d.diffuse.red, d.diffuse.green, d.diffuse.blue, d.fade, d.radius.x));
+			}
+		}
+		return { { "ambientScale", lightDebug.ambientScale }, { "sunScale", lightDebug.sunScale }, { "communityShaders", lightDebug.communityShaders },
+			{ "shadowLightScale", lightDebug.shadowLightScale }, { "pointLightScale", lightDebug.pointLightScale }, { "pointLights", scene.activeLights.size() },
+			{ "shadowLights", shadowLights }, { "sunShadows", lightDebug.sunShadows } };
+	}
+
+	// The way the sun's light travels on the street of a_cell (exterior) seen from indoors. Sky
+	// Sync's direction moves with the hour; the snapshot stands still from the moment the player came
+	// in, and is half an hour old at most.
+	RE::NiPoint3 StreetSunDirection(RE::TESObjectCELL* a_cell)
+	{
+		bool               synced = false;
+		const RE::NiPoint3 computed = OutdoorSunDirection(&synced);
+		const auto*        recent = synced ? nullptr : RecentOutdoors(a_cell);
+		return recent ? recent->sunDirection : computed;
+	}
+
+	// The sun's colour on the street outdoors, from the weather's: with Community Shaders' Sky Sync as
+	// it changes it (dimmed under the horizon, the moon's night colour), which the weather alone
+	// doesn't tell. Without, the street seen from a room at 19:30 had the weather's sunset orange
+	// (0.91, 0.47, 0.22) while outside the moon's dim blue (0.04, 0.04, 0.07) lit it.
+	// a_sunScale: the street's image space's sunlight scale, which the caller multiplies the result by.
+	RE::NiColor StreetSun(const Outdoors& a_weather, float a_altitude, float a_sunScale)
+	{
+		RE::NiColor sun = a_weather.sun;
+		::Render::Backend::StreetSunlight(a_altitude, a_sunScale, sun);
+		return sun;
+	}
+
+	std::optional<std::array<float, 19>> MergedLighting(RE::TESObjectCELL* a_cell, const RE::NiMatrix3& a_rotation, float a_altitude, float a_sunScale)
+	{
+		if (a_cell && !a_cell->IsInteriorCell()) {
+			// The street merged into an interior: lit as the engine lit it the last time the player
+			// was out (the sky is in interior mode now and computes no sun for it).
+			// The colours from the weather, worked out as the sky does (equal to the engine's own to
+			// 1e-7, compared outdoors), the sun's as Sky Sync changes it (StreetSun): the snapshot alone left the street unlit, as dark as the room
+			// in broad daylight, after loading a game indoors or half an hour of game time inside.
+			const auto weather = WeatherLighting();
+			if (!weather) {
+				return std::nullopt;
+			}
+			const RE::NiTransform outdoorAmbient = AmbientTransform(weather->ambient);
+			const RE::NiColor     sun = StreetSun(*weather, a_altitude, a_sunScale);
+			const RE::NiPoint3    towardSun = a_rotation * (StreetSunDirection(a_cell) * -1.0f);
+			std::array<float, 19> out{};
+			out[18] = 1.0f;
+			out[0] = sun.red;
+			out[1] = sun.green;
+			out[2] = sun.blue;
+			out[3] = towardSun.x;
+			out[4] = towardSun.y;
+			out[5] = towardSun.z;
+			const RE::NiMatrix3 m = outdoorAmbient.rotate * a_rotation.Transpose();
+			for (int row = 0; row < 3; ++row) {
+				out[6 + row * 4] = m.entry[row][0];
+				out[7 + row * 4] = m.entry[row][1];
+				out[8 + row * 4] = m.entry[row][2];
+				out[9 + row * 4] = outdoorAmbient.translate[row];
+			}
+			return out;
+		}
+		auto* own = a_cell && a_cell->IsInteriorCell() ? a_cell->GetLighting() : nullptr;
+		const auto ambient = CellAmbient(a_cell);
+		if (!own || !ambient) {
+			return std::nullopt;
+		}
+		const RE::NiTransform cellAmbient = AmbientTransform(*ambient);
+
+		auto*      lightingTemplate = a_cell->GetRuntimeData().lightingTemplate;
+		const auto pick = [&](RE::INTERIOR_DATA::Inherit a_what) -> const RE::INTERIOR_DATA& {
+			return lightingTemplate && own->lightingTemplateInheritanceFlags.any(a_what) ? lightingTemplate->data : *own;
+		};
+		const auto& color = pick(RE::INTERIOR_DATA::Inherit::kDirectionalColor).directional;
+		const float fade = pick(RE::INTERIOR_DATA::Inherit::kDirectionalFade).directionalFade;
+		// Same direction as ApplyCellDirectional (the way the light travels), turned around.
+		const RE::NiPoint3 towardLight = a_rotation * -CellDirection(a_cell);
+
+		std::array<float, 19> out{};
+		out[18] = 1.0f;
+		out[0] = color.red / 255.0f * fade;
+		out[1] = color.green / 255.0f * fade;
+		out[2] = color.blue / 255.0f * fade;
+		out[3] = towardLight.x;
+		out[4] = towardLight.y;
+		out[5] = towardLight.z;
+		// ambient(n_world) = M * n_cell + t with n_cell = R^T n_world, so M' = M R^T.
+		const RE::NiMatrix3 m = cellAmbient.rotate * a_rotation.Transpose();
+		for (int row = 0; row < 3; ++row) {
+			out[6 + row * 4] = m.entry[row][0];
+			out[7 + row * 4] = m.entry[row][1];
+			out[8 + row * 4] = m.entry[row][2];
+			out[9 + row * 4] = cellAmbient.translate[row];
+		}
+		return out;
+	}
+
+	json OutdoorLightingProbe()
+	{
+		const auto Rgb = [](const RE::NiColor& a_color) { return json::array({ a_color.red, a_color.green, a_color.blue }); };
+		const auto Transform = [](const RE::NiTransform& a_t) {
+			json rows = json::array();
+			for (int row = 0; row < 3; ++row) {
+				rows.push_back({ a_t.rotate.entry[row][0], a_t.rotate.entry[row][1], a_t.rotate.entry[row][2], a_t.translate[row] });
+			}
+			return rows;
+		};
+		json result;
+		if (const auto weather = WeatherLighting()) {
+			result["weather"] = { { "sun", Rgb(weather->sun) }, { "ambient", Transform(AmbientTransform(weather->ambient)) }, { "skyUpper", Rgb(weather->sky.upper) },
+				{ "fog", { weather->fogNear, weather->fogFar, weather->fogPower, weather->fogMax } }, { "fogNearColor", Rgb(weather->fogNearColor) },
+				{ "fogFarColor", Rgb(weather->fogFarColor) } };
+			// Outdoors only, where it must equal the sky's sunlight: checks StreetSun against what the
+			// street really gets. Indoors the altitude it passes would steer Sky Sync's street.
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (auto* cell = player->GetParentCell(); cell && !cell->IsInteriorCell()) {
+				result["streetSun"] = Rgb(StreetSun(*weather, 0.0f, RE::ImageSpaceManager::GetSingleton()->GetRuntimeData().currentBaseData->hdr.sunlightScale));
+			}
+			if (auto* sky = RE::Sky::GetSingleton()) {
+				result["skyFog"] = { sky->fogNear, sky->fogFar, sky->fogPower, sky->fogClamp };
+			}
+		}
+		if (outdoorSnapshot.valid) {
+			RE::NiTransform built;
+			std::memcpy(&built, outdoorSnapshot.ambient.built.data(), sizeof(RE::NiTransform));
+			result["snapshot"] = { { "sun", Rgb(outdoorSnapshot.sun) }, { "fade", outdoorSnapshot.sunFade }, { "ambient", Transform(built) }, { "hour", outdoorSnapshot.gameHour },
+				{ "direction", { outdoorSnapshot.sunDirection.x, outdoorSnapshot.sunDirection.y, outdoorSnapshot.sunDirection.z } } };
+		}
+		const auto computed = OutdoorSunDirection();
+		result["computedDirection"] = { computed.x, computed.y, computed.z };
+		return result;
+	}
+
+	std::optional<RE::NiColor> OutdoorAmbient(const RE::NiPoint3& a_normal)
+	{
+		const auto weather = WeatherLighting();
+		if (!weather) {
+			return std::nullopt;
+		}
+		const RE::NiTransform ambient = AmbientTransform(weather->ambient);
+		const RE::NiPoint3    color = ambient.rotate * a_normal + ambient.translate;
+		return RE::NiColor{ std::max(color.x, 0.0f), std::max(color.y, 0.0f), std::max(color.z, 0.0f) };
+	}
+
+	std::optional<RE::NiColor> StreetGroundLight(RE::TESObjectCELL* a_cell, float a_sunScale, float a_altitude)
+	{
+		const auto weather = WeatherLighting();
+		const auto above = OutdoorAmbient({ 0.0f, 0.0f, 1.0f });
+		if (!weather || !above) {
+			return std::nullopt;
+		}
+		const float height = std::max(-StreetSunDirection(a_cell).z, 0.0f);
+		return *above + StreetSun(*weather, a_altitude, a_sunScale) * (a_sunScale * height);
+	}
+
+	std::optional<std::array<float, 10>> MergedFog()
+	{
+		const auto weather = WeatherLighting();
+		if (!weather || weather->fogFar <= weather->fogNear) {
+			return std::nullopt;
+		}
+		const auto& w = *weather;
+		return std::array<float, 10>{ w.fogNear, w.fogFar, w.fogPower, w.fogMax, w.fogNearColor.red, w.fogNearColor.green, w.fogNearColor.blue, w.fogFarColor.red,
+			w.fogFarColor.green, w.fogFarColor.blue };
+	}
+
+	std::optional<std::array<float, 10>> CellFog(RE::TESObjectCELL* a_cell)
+	{
+		auto* own = a_cell && a_cell->IsInteriorCell() ? a_cell->GetLighting() : nullptr;
+		if (!own) {
+			return std::nullopt;
+		}
+		auto*      lightingTemplate = a_cell->GetRuntimeData().lightingTemplate;
+		const auto pick = [&](RE::INTERIOR_DATA::Inherit a_what) -> const RE::INTERIOR_DATA& {
+			return lightingTemplate && own->lightingTemplateInheritanceFlags.any(a_what) ? lightingTemplate->data : *own;
+		};
+		using Inherit = RE::INTERIOR_DATA::Inherit;
+		const float fogNear = pick(Inherit::kFogNear).fogNear;
+		const float fogFar = pick(Inherit::kFogFar).fogFar;
+		const auto& colors = pick(Inherit::kFogColor);
+		// No fog at all (the engine's own "no fog" when both distances are 0): a most-it-covers of 0.
+		const float most = fogFar > fogNear ? pick(Inherit::kFogMax).fogClamp : 0.0f;
+		return std::array<float, 10>{ fogNear, std::max(fogFar, fogNear + 1.0f), pick(Inherit::kFogPower).fogPower, most, colors.fogColorNear.red / 255.0f,
+			colors.fogColorNear.green / 255.0f, colors.fogColorNear.blue / 255.0f, colors.fogColorFar.red / 255.0f, colors.fogColorFar.green / 255.0f,
+			colors.fogColorFar.blue / 255.0f };
+	}
+}

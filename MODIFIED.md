@@ -108,3 +108,13 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   Logging: `src/Features/PostProcessing/RaceMenuProbe.*` writes one snapshot to HoldShaders.log each time the RaceSex Menu opens
   (focus node and its parents, head bones, focus point and distance, autofocus, Depth of Field's focus, auto exposure values, a
   NaN/Inf count of the HDR frame). Reads only.
+- 2.0.0-hold.26 (22 Dec 2026), Hold Windows: the folder `windows/` is Windows NG 1.1.2 by Ckw25
+  (https://www.nexusmods.com/skyrimspecialedition/mods/203004, its "Windows NG - Source" file, GPL-3.0-or-later; COPYING and
+  `windows/Notices` are its own notices, kept as they were), itself based on Seamless Skyrim by OneManMonkeySquad
+  (https://github.com/OneManMonkeySquad/SeamlessSkyrim, GPL-3.0). `windows/data/LivingWindowsNG` is Windows NG 1.1.2's window
+  tables as shipped in its main file. Changed by SethSaidThat (Modhold), 22 Dec 2026: the DLL is built as `HoldWindows.dll`
+  (log `HoldWindows.log`, settings `HoldWindows.ini`, anchors `HoldWindows_Anchors*.ini`, views `HoldWindows_Views`); the window
+  tables keep Windows NG's folder and format so Windows NG patches still load; it is off unless `[General] bEnabled=1` in
+  HoldWindows.ini, and off it hooks nothing; it stays off when Windows NG's own WindowsNG.dll is installed too; its messages
+  name Hold Windows and Hold Shaders; the push build builds it beside CommunityShaders.dll. It draws through this fork's
+  SeamlessPortal patch (data version 1, the same `Seamless.hlsli`).

@@ -31,6 +31,22 @@ jobs:
                   if ($LASTEXITCODE -ne 0) { exit 1 }
                   cmake --build --preset ALL 2>&1 | Tee-Object out/build.log
                   if ($LASTEXITCODE -ne 0) { exit 1 }
+            - name: Build Hold Windows
+              id: windows
+              continue-on-error: true
+              shell: pwsh
+              run: |
+                  $root = (Resolve-Path windows).Path
+                  $packages = "$root/out/packages"
+                  & "$env:VCPKG_ROOT/vcpkg.exe" install "--x-manifest-root=$root/Live" "--x-install-root=$packages" --triplet=x64-windows-static-md 2>&1 | Tee-Object out/windows_vcpkg.log | Select-Object -Last 20
+                  if ($LASTEXITCODE -ne 0) { "vcpkg exit $LASTEXITCODE" | Out-File -Append out/windows_result.txt; exit 1 }
+                  cmake -S "$root/Live" -B "$root/out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSEAMLESS_LOCAL_RELEASE=ON -DCOMMONLIB_ENABLE_IPO=OFF -DCOMMONLIB_PREBUILT=OFF -DSKYRIM_PLUGINS_DIR= -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL "-DCMAKE_PREFIX_PATH=$packages/x64-windows-static-md" "-DFETCHCONTENT_SOURCE_DIR_HDE64=$root/Live/extern/CommonLibSSE-NG/extern/hde64" 2>&1 | Tee-Object out/windows_configure.log | Select-Object -Last 20
+                  if ($LASTEXITCODE -ne 0) { "configure exit $LASTEXITCODE" | Out-File -Append out/windows_result.txt; exit 1 }
+                  cmake --build "$root/out/build" --target HoldWindows --parallel 4 2>&1 | Tee-Object out/windows_build.log | Select-Object -Last 40
+                  "build exit $LASTEXITCODE" | Out-File -Append out/windows_result.txt
+                  if ($LASTEXITCODE -ne 0) { exit 1 }
+                  Copy-Item "$root/out/build/HoldWindows.dll" out/HoldWindows.dll
+                  (Get-FileHash out/HoldWindows.dll -Algorithm SHA256).Hash | Out-File -Append out/windows_result.txt
             - name: Setup Python
               uses: actions/setup-python@v6
               with:
@@ -56,6 +72,7 @@ jobs:
               run: |
                   mkdir -p out; cd out
                   echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+                  echo "windows: ${{ steps.windows.outcome }}" >> result.txt
                   find ../build/ALL ../dist -name "CommunityShaders.dll" -size +1M -print -quit 2>/dev/null | while read -r f; do cp "$f" CommunityShaders.dll; sha256sum CommunityShaders.dll >> result.txt; done
                   ls ../dist >> result.txt 2>/dev/null || true
                   git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
