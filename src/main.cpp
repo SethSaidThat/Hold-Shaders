@@ -26,10 +26,16 @@ void MessageHandler(SKSE::MessagingInterface::Message* a_msg)
 		APIs::RequestAPIs();
 		break;
 	case SKSE::MessagingInterface::kPreLoadGame:
+		Settings::RefreshForms();  // Modhold hold.1: before OnPreLoadGame calls RemoveSpell with the target lock spell
+		DirectionalMovementHandler::GetSingleton()->RefreshForms();
 		DirectionalMovementHandler::GetSingleton()->OnPreLoadGame();
 		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
+		if (a_msg->type == SKSE::MessagingInterface::kNewGame) {  // Modhold hold.1: a new game has no kPreLoadGame
+			Settings::RefreshForms();
+			DirectionalMovementHandler::GetSingleton()->RefreshForms();
+		}
 		APIs::RequestAPIs();
 		Settings::OnPostLoadGame();
 		DirectionalMovementHandler::Register();

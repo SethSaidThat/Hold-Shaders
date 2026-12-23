@@ -533,7 +533,7 @@ namespace Hooks
 			{
 				auto ui = RE::UI::GetSingleton();
 				auto controlMap = RE::ControlMap::GetSingleton();
-				if (!ui->GameIsPaused() && controlMap->IsMovementControlsEnabled()) {
+				if (!ui->GameIsPaused() && controlMap->IsMovementControlsEnabled()) {  // version-checked: alandtse CommonLibSSE-NG fd60ebd reads ControlMap through RUNTIME_MEMBER_ACCESSOR_VERSIONED (1.6.1130+: 0x108), so enabledControls is 0x120 on 1.7.104
 					auto directionalMovementHandler = DirectionalMovementHandler::GetSingleton();
 					if (directionalMovementHandler->HasTargetLocked()) {
 						if (a_event->IsDown()) {

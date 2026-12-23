@@ -217,6 +217,7 @@ public:
 	void OnSettingsUpdated();	
 
 	void InitCameraModsCompatibility();
+	void RefreshForms();  // Modhold hold.1: see Settings::RefreshForms
 
 	static bool IsBehaviorPatchInstalled(RE::TESObjectREFR* a_ref);
 	static bool IsMountedArcheryPatchInstalled(RE::TESObjectREFR* a_ref);

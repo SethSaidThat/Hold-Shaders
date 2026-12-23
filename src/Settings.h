@@ -60,6 +60,7 @@ struct Settings
 	static void Initialize();
 	static void ReadSettings();
 	static void OnPostLoadGame();
+	static void RefreshForms();  // Modhold hold.1: look the forms up again (1.7.104 full data reset frees them)
 	static void UpdateGlobals();
 
 	static void ReadBoolSetting(CSimpleIniA& a_ini, const char* a_sectionName, const char* a_settingName, bool& a_setting);
@@ -174,6 +175,13 @@ struct Settings
 
 	// Non-MCM
 	static inline std::unordered_map<RE::BGSBodyPartData*, std::vector<std::string>> targetPoints;
+	struct TargetPointSource
+	{
+		uint32_t formID;
+		std::string plugin;
+		std::vector<std::string> bones;
+	};
+	static inline std::vector<TargetPointSource> targetPointSources;  // Modhold hold.1: what targetPoints was read from, in read order
 
 	static inline RE::BGSKeyword* kywd_magicWard = nullptr;
 	static inline RE::BGSKeyword* kywd_furnitureForces1stPerson = nullptr;

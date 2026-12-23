@@ -1,0 +1,67 @@
+# Modhold: builds True Directional Movement 2.3.1-hold.1 when a branch ending in -ci is pushed, and puts the DLLs, logs and the
+# result on the branch "<branch>-out". Same runner image, vcpkg commit and CMake preset as ersh1's own workflow (main.yml at 57b913a).
+name: Build on push
+on:
+  push:
+    branches: ["*-ci"]
+permissions:
+  contents: read
+concurrency:
+  group: push-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: '${{ runner.workspace }}/b/vcpkg'
+          vcpkgGitCommitId: 'cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3'
+          vcpkgJsonGlob: './vcpkg.json'
+      - name: Build 2.3.1-hold.1
+        id: fixed
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          cmake --preset github-actions 2>&1 | Tee-Object out/configure.log
+          if ($LASTEXITCODE -ne 0) { "configure exit $LASTEXITCODE" | Out-File -Append out/fixed_result.txt; exit 1 }
+          cmake --build build --config Release 2>&1 | Tee-Object out/build.log
+          if ($LASTEXITCODE -ne 0) { "build exit $LASTEXITCODE" | Out-File -Append out/fixed_result.txt; exit 1 }
+          Copy-Item build/src/Release/TrueDirectionalMovement.dll out/TrueDirectionalMovement.dll
+          Copy-Item build/src/Release/TrueDirectionalMovement.pdb out/TrueDirectionalMovement.pdb
+      - name: Build ersh1's 2.3.1 unchanged on the same runner (to compare)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path out).Path
+          New-Item -ItemType Directory -Force "$out/base" | Out-Null
+          git worktree add ../base 57b913ae 2>&1 | Out-File "$out/base_configure.log"
+          Push-Location ../base
+          git submodule update --init --recursive 2>&1 | Out-File -Append "$out/base_configure.log"
+          cmake --preset github-actions 2>&1 | Out-File -Append "$out/base_configure.log"
+          cmake --build build --config Release 2>&1 | Out-File "$out/base_build.log"
+          Copy-Item build/src/Release/TrueDirectionalMovement.dll "$out/base/TrueDirectionalMovement.dll"
+          Copy-Item build/src/Release/TrueDirectionalMovement.pdb "$out/base/TrueDirectionalMovement.pdb"
+          Pop-Location
+      - name: Hand back the result
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          mkdir -p out; cd out
+          echo "$RESULT $GITHUB_SHA run $GITHUB_RUN_ID" > result.txt
+          echo "fixed: ${{ steps.fixed.outcome }}" >> result.txt
+          find . -name "*.dll" -exec sha256sum {} \; >> result.txt
+          git init -q -b out; git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A; git commit -q -m "Build result for $GITHUB_SHA"
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -q -f "https://github.com/$GITHUB_REPOSITORY.git" "out:${GITHUB_REF_NAME}-out"

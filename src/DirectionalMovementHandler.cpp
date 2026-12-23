@@ -2982,6 +2982,14 @@ namespace ICSignatures
 	constexpr const DWORD FileVersion[4] = { 1, 0, 0, 4 };
 };
 
+void DirectionalMovementHandler::RefreshForms()
+{
+	auto dataHandler = RE::TESDataHandler::GetSingleton();
+	if (dataHandler) {
+		_IFPV_IsFirstPerson = dataHandler->LookupForm<RE::TESGlobal>(0x801, "IFPVDetector.esl");
+	}
+}
+
 void DirectionalMovementHandler::InitCameraModsCompatibility()
 {
 	auto dataHandler = RE::TESDataHandler::GetSingleton();

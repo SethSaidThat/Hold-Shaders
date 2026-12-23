@@ -54,6 +54,7 @@ void Settings::ReadSettings()
 						}
 
 						targetPoints.insert_or_assign(bodyPartData, bones);
+						targetPointSources.push_back({ *formID, std::string(*pluginName), bones });
 					}	
 				}							
 			}
@@ -71,6 +72,7 @@ void Settings::ReadSettings()
 	logger::info("Reading .toml files...");
 
 	auto baseToml = std::filesystem::path(basecfg);
+	targetPointSources.clear();  // Modhold hold.1: the MCM's close reads the files again
 	readToml(baseToml);
 	if (std::filesystem::is_directory(path)) {
 		for (const auto& file : std::filesystem::directory_iterator(path)) { // read all toml files in Data/SKSE/Plugins/TrueDirectionalMovement folder
@@ -207,6 +209,30 @@ void Settings::ReadSettings()
 void Settings::OnPostLoadGame()
 {
 	UpdateGlobals();
+}
+
+// Modhold hold.1 (Modhold Core report 980): Skyrim 1.7.104 can delete and reload every form while a save is being loaded from the
+// main menu (the "different load order" / "inactive content" answers). SKSE sends no second kDataLoaded after that, so the form
+// pointers read at kDataLoaded point at freed memory, and the next RemoveSpell, AddSpell or global write goes through it.
+// Look them up again before each load and new game. On a normal load the lookups return the same forms.
+void Settings::RefreshForms()
+{
+	auto oldSpell = spel_targetLockSpell;
+	Initialize();
+
+	auto dataHandler = RE::TESDataHandler::GetSingleton();
+	if (dataHandler) {
+		targetPoints.clear();
+		for (auto& source : targetPointSources) {
+			if (auto bodyPartData = dataHandler->LookupForm<RE::BGSBodyPartData>(source.formID, source.plugin)) {
+				targetPoints.insert_or_assign(bodyPartData, source.bones);
+			}
+		}
+	}
+
+	if (oldSpell != spel_targetLockSpell) {
+		logger::info("Forms looked up again: the game reloaded its data (target lock spell {:X} -> {:X})", reinterpret_cast<std::uintptr_t>(oldSpell), reinterpret_cast<std::uintptr_t>(spel_targetLockSpell));
+	}
 }
 
 void Settings::UpdateGlobals()

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(NAME "TrueDirectionalMovement" CACHE STRING "")
-set(VERSION 2.3.1 CACHE STRING "")
+set(VERSION 2.3.1.1 CACHE STRING "")  # Modhold 2.3.1-hold.1: forms looked up again after a 1.7.104 data reload
 
 project(
 	${NAME}
