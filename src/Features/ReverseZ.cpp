@@ -700,6 +700,43 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// Hold Shaders change (report 967, 23 Dec 2026): BuildCameraStateData is hooked at the game's own calls to it, not at its
+	// first bytes. A detour on its first bytes (E9 ...) made Portal Spheres refuse its own hook there ("unexpected first bytes")
+	// and switch its see-through portals off. Each rel32 call or jump in the game's code that targets the function is pointed
+	// at the thunk instead, and the thunk calls the function's entry, so a mod hooking that entry runs inside our call.
+	// 1.7.104: two calls (BSGraphics::State::SetCameraData +0x8B, id 77503; id 77506 +0x12E), found offline in the exe.
+	// No call found (another mod moved them all): the old detour on the entry, so Reverse Z keeps working.
+	void HookBuildCameraStateData(std::uintptr_t a_target)
+	{
+		const auto text = REL::Module::get().segment(REL::Segment::textx);
+		const auto begin = text.address();
+		const auto end = begin + text.size();
+		std::vector<std::pair<std::uintptr_t, bool>> sites;
+		for (auto address = begin; address + 5 <= end; ++address) {
+			const auto opcode = *reinterpret_cast<const std::uint8_t*>(address);
+			if (opcode != 0xE8 && opcode != 0xE9)
+				continue;
+			std::int32_t displacement = 0;
+			std::memcpy(&displacement, reinterpret_cast<const void*>(address + 1), sizeof(displacement));
+			if (address + 5 + displacement == a_target)
+				sites.emplace_back(address, opcode == 0xE8);
+		}
+		if (sites.empty()) {
+			logger::warn("ReverseZ: no call to BSGraphics::State::BuildCameraStateData found in the game's code; hooking its entry instead");
+			stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(a_target);
+			return;
+		}
+		BSGraphics_State_BuildCameraStateData::func = a_target;
+		auto& trampoline = SKSE::GetTrampoline();
+		for (const auto& [site, isCall] : sites) {
+			if (isCall)
+				trampoline.write_call<5>(site, BSGraphics_State_BuildCameraStateData::thunk);
+			else
+				trampoline.write_branch<5>(site, BSGraphics_State_BuildCameraStateData::thunk);
+			logger::info("ReverseZ: BuildCameraStateData hooked at its {} at SkyrimSE.exe+0x{:X}", isCall ? "call" : "jump", site - REL::Module::get().base());
+		}
+	}
+
 	struct ID3D11DeviceContext_OMSetDepthStencilState
 	{
 		static void thunk(ID3D11DeviceContext* This, ID3D11DepthStencilState* pDepthStencilState, UINT StencilRef)
@@ -947,7 +984,7 @@ void ReverseZ::PostPostLoad()
 	LatchBootState();
 	if (!activeThisBoot)
 		return;
-	stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(REL::RelocationID(75711, 77520));
+	HookBuildCameraStateData(REL::RelocationID(75711, 77520).address());
 	stl::detour_thunk<BSGraphics_State_SetCameraData>(REL::RelocationID(75694, 77503));
 	logger::info("ReverseZ: installed camera state build and publish hooks");
 }

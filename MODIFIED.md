@@ -121,3 +121,8 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   Source of Hold Windows 1.1.2-hold.1 (HoldWindows.dll sha256 ca3115a6857e9250e8dc93b486c50ade29a48c54ba3111831d3876bfbdcf019d,
   built from commit 6d190bb13, whose `windows/` is the same as this tag's): tag `hold-windows-1.1.2-hold.1`,
   https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.1/windows
+- 2.0.0-hold.26 (23 Dec 2026), report 967: Reverse Z hooks `BSGraphics::State::BuildCameraStateData` (Address Library 75711 /
+  77520) at the game's own rel32 calls and jumps to it (`HookBuildCameraStateData` in src/Features/ReverseZ.cpp; on 1.7.104 the
+  calls in SetCameraData, id 77503 +0x8B, and id 77506 +0x12E), no longer with a detour on the function's first bytes. The
+  function's entry keeps the game's own bytes (1.7.104: `48 8B C4 48 89 58 08 48 89 68 10`), so Portal Spheres can hook it again;
+  our thunk calls the entry, so its hook runs inside ours. With no such call found, the old entry detour is used.
