@@ -1,0 +1,3550 @@
+================================================================================
+NEW SHADER COMPILATION ISSUES DETECTED
+================================================================================
+Report generated: 2026-12-23 06:06:37
+New warnings: 505 types, 505 instances, 505 shader combinations
+Compilation errors: 0 total errors
+================================================================================
+
+NEW WARNINGS
+============================================================
+
+WARNING #1: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #2: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #3: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #4: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #5: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #6: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #7: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #8: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #9: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #10: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #11: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #12: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #13: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #14: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #15: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #16: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #17: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #18: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #19: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #20: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #21: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #22: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #23: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #24: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #25: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #26: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #27: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #28: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #29: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #30: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #31: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #32: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #33: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #34: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #35: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #36: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #37: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #38: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #39: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #40: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #41: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #42: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #43: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #44: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #45: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #46: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #47: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #48: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #49: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #50: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #51: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #52: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #53: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #54: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #55: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #56: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #57: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #58: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #59: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #60: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #61: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #62: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #63: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #64: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #65: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #66: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #67: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #68: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #69: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #70: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #71: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #72: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #73: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #74: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #75: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #76: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #77: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #78: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #79: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #80: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #81: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #82: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #83: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #84: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #85: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #86: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #87: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #88: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #89: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #90: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #91: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #92: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #93: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #94: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #95: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #96: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #97: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #98: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #99: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #100: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #101: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #102: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #103: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #104: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #105: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #106: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #107: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #108: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #109: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #110: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #111: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #112: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #113: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #114: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #115: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #116: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #117: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #118: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #119: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #120: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #121: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #122: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #123: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #124: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #125: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #126: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #127: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #128: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #129: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #130: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #131: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #132: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #133: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #134: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #135: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #136: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #137: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #138: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #139: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #140: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #141: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #142: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #143: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #144: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #145: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #146: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #147: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #148: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #149: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #150: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #151: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #152: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #153: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #154: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #155: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #156: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #157: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #158: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #159: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #160: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #161: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #162: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #163: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #164: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #165: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #166: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #167: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #168: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #169: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #170: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #171: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #172: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #173: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #174: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #175: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #176: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #177: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #178: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #179: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #180: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #181: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #182: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #183: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #184: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #185: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #186: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #187: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #188: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #189: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #190: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #191: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #192: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #193: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #194: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #195: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #196: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #197: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #198: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #199: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #200: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #201: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #202: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #203: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #204: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #205: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #206: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #207: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #208: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #209: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #210: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #211: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #212: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #213: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #214: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #215: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #216: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #217: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #218: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #219: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #220: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #221: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #222: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #223: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #224: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #225: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #226: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #227: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #228: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #229: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #230: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #231: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #232: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #233: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #234: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #235: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #236: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #237: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #238: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #239: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #240: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #241: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #242: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #243: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #244: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #245: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #246: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #247: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #248: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #249: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #250: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #251: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #252: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #253: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #254: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #255: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #256: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #257: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #258: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #259: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #260: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #261: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #262: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #263: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #264: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #265: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #266: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #267: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #268: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #269: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #270: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #271: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #272: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #273: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #274: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #275: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #276: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #277: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #278: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #279: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #280: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #281: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #282: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #283: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #284: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #285: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #286: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #287: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #288: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #289: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #290: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #291: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #292: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #293: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #294: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #295: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #296: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #297: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #298: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #299: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #300: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #301: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #302: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #303: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #304: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #305: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #306: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #307: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #308: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #309: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #310: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #311: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #312: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #313: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #314: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #315: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #316: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #317: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #318: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #319: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #320: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #321: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #322: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #323: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #324: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #325: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #326: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #327: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #328: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #329: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #330: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #331: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #332: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #333: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #334: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #335: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #336: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #337: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #338: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #339: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #340: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #341: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #342: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #343: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #344: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #345: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #346: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #347: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #348: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #349: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #350: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #351: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #352: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #353: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #354: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #355: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #356: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #357: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #358: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #359: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #360: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #361: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #362: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #363: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #364: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #365: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #366: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #367: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #368: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #369: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #370: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #371: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #372: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #373: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #374: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #375: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #376: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #377: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #378: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #379: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #380: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #381: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #382: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #383: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #384: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #385: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #386: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #387: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #388: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #389: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #390: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #391: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #392: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #393: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #394: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #395: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #396: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #397: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #398: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #399: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #400: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #401: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #402: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #403: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #404: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #405: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #406: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #407: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #408: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #409: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #410: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #411: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #412: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #413: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #414: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #415: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #416: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #417: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #418: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #419: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #420: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #421: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #422: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #423: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #424: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #425: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #426: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #427: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #428: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #429: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #430: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #431: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #432: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #433: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #434: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #435: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #436: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #437: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #438: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #439: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #440: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #441: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #442: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #443: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #444: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #445: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #446: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #447: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #448: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #449: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #450: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #451: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #452: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #453: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #454: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #455: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #456: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #457: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #458: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #459: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #460: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #461: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #462: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #463: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #464: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #465: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #466: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #467: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #468: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #469: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #470: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #471: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #472: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #473: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #474: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #475: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #476: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #477: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #478: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #479: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #480: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #481: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #482: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #483: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #484: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #485: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #486: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #487: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #488: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #489: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #490: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #491: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #492: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #493: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #494: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #495: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #496: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #497: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #498: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #499: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #500: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #501: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #502: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #503: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #504: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+WARNING #505: X4000 - use of potentially uninitialized variable (SharedData::SeamlessDoorwayLight)
+Affected shader combinations: 1
+------------------------------------------------------------
+Location: Common/Seamless.hlsli:339,107 (1 combinations)
+
+============================================================
+
+SUMMARY
+============================================================
+RECOMMENDED: Address 505 new warnings across 505 shader combinations.
+================================================================================
