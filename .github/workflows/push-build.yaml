@@ -47,7 +47,7 @@ jobs:
                   if ($LASTEXITCODE -ne 0) { exit 1 }
                   Copy-Item "$root/out/build/HoldWindows.dll" out/HoldWindows.dll
                   # 24 Dec 2026 (Core, F2738): the matching PDB too, to name the frames of crash logs
-                  if (Test-Path "$root/out/build/HoldWindows.pdb") { Copy-Item "$root/out/build/HoldWindows.pdb" out/HoldWindows.pdb }
+                  Get-ChildItem -Recurse "$root/out" -Filter *.pdb -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 1MB } | ForEach-Object { "pdb: $($_.FullName) $($_.Length)" | Out-File -Append out/windows_result.txt }; $pdb = Get-ChildItem -Recurse "$root/out/build" -Filter HoldWindows*.pdb -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1; if ($pdb) { & 7z a -mx9 -v90m out/HoldWindows.pdb.7z $pdb.FullName | Out-Null }
                   (Get-FileHash out/HoldWindows.dll -Algorithm SHA256).Hash | Out-File -Append out/windows_result.txt
             - name: Setup Python
               uses: actions/setup-python@v6
