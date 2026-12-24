@@ -4711,22 +4711,47 @@ namespace Portal::Render
 
 	bool OpenWorldActive() { return sharingLiveScenes; }
 
-	bool InstallShared()
+	namespace
 	{
-		const REL::Relocation<std::uintptr_t> playerView{ REL::RelocationID(35559,36558), REL::Relocate(0x11D,0x11D) };
-		const REL::Relocation<std::uintptr_t> site{ REL::RelocationID(35560, 36559), Hooks::Offset(0x831, 0x841, 0x841, 0x85E) };
-		const REL::Relocation<std::uintptr_t> drawPass{ REL::RelocationID(100852, 107642), REL::Relocate(0x29E, 0x28F) };
-		const REL::Relocation<std::uintptr_t> refraction{ REL::RelocationID(99938, 106583), REL::Relocate(0x3C5, 0x3B4) };
-		const REL::Relocation<std::uintptr_t> worldDepth{ REL::RelocationID(100741, 107522), REL::Relocate(0x6A, 0x6A) };
+		struct SharedSites
+		{
+			REL::Relocation<std::uintptr_t> playerView{ REL::RelocationID(35559,36558), REL::Relocate(0x11D,0x11D) };
+			REL::Relocation<std::uintptr_t> site{ REL::RelocationID(35560, 36559), Hooks::Offset(0x831, 0x841, 0x841, 0x85E) };
+			REL::Relocation<std::uintptr_t> drawPass{ REL::RelocationID(100852, 107642), REL::Relocate(0x29E, 0x28F) };
+			REL::Relocation<std::uintptr_t> refraction{ REL::RelocationID(99938, 106583), REL::Relocate(0x3C5, 0x3B4) };
+			REL::Relocation<std::uintptr_t> worldDepth{ REL::RelocationID(100741, 107522), REL::Relocate(0x6A, 0x6A) };
+		};
+	}
+
+	// Open World 0.15.0 redirects all five calls at its own kDataLoaded (PortalRender.cpp Install:
+	// RenderWorld, RenderPlayerView, SetupAndDrawPass, refraction passes, world depth target).
+	// Only reads the code: safe to ask before Open World has run.
+	bool OpenWorldHooksIn()
+	{
+		const SharedSites sites;
 		// Each module tracks its own submission scope. Outside a window pass all
 		// three operations forward unchanged, including during a doorway render.
-		for (const auto address : {site.address(),drawPass.address(),refraction.address(),worldDepth.address(),playerView.address()}) {
+		for (const auto address : {sites.site.address(),sites.drawPass.address(),sites.refraction.address(),sites.worldDepth.address(),sites.playerView.address()}) {
 			const auto* code = reinterpret_cast<const std::uint8_t*>(address);
 			if (code[0] != 0xE8 || _stricmp(Hooks::ModuleOf(address + 5 + *reinterpret_cast<const std::int32_t*>(code + 1)).c_str(), "SeamlessSkyrim.dll") != 0) {
-				logger::warn("Windows NG: Open World did not install the expected render hooks first. Leaving the renderer unchanged.");
 				return false;
 			}
 		}
+		return true;
+	}
+
+	bool InstallShared()
+	{
+		if (!OpenWorldHooksIn()) {
+			logger::warn("Windows NG: Open World did not install the expected render hooks first. Leaving the renderer unchanged.");
+			return false;
+		}
+		const SharedSites sites;
+		const auto& playerView = sites.playerView;
+		const auto& site = sites.site;
+		const auto& drawPass = sites.drawPass;
+		const auto& refraction = sites.refraction;
+		const auto& worldDepth = sites.worldDepth;
 		OpenWorldViews::ReadStreetPolicy();
 		sharingLiveScenes = true;
 		PrepareWindows();

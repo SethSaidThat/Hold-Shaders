@@ -132,3 +132,10 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   crash in BSEffectShader::SetupGeometry (ID 107527 + 0x4EA) drawing a room seen through a window. The same change as Seamless
   Skyrim commit 0724cc61 (19 Dec 2026, GPL-3.0). Source: tag `hold-windows-1.1.2-hold.2`,
   https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.2/windows
+- Hold Windows 1.1.2-hold.3 (23 Dec 2026), cards F2631/F2632: with Open World 0.15.0 the windows no longer give up at
+  kDataLoaded. SKSE calls kDataLoaded listeners in the order the DLLs loaded, HoldWindows before SeamlessSkyrim, so Open World's
+  render hooks were not in yet ("Open World did not install the expected render hooks first"). windows/Live/src/main.cpp now
+  shares at once when the hooks are already in (`Portal::Render::OpenWorldHooksIn`, a read-only check split out of
+  `InstallShared` in windows/Live/src/Portal/PortalRender.cpp), else at the first kPreLoadGame, kNewGame or kPostLoadGame.
+  Without Open World nothing changed. Source: tag `hold-windows-1.1.2-hold.3`,
+  https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.3/windows

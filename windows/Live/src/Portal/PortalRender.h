@@ -31,6 +31,8 @@ namespace Portal::Render
 	void PrepareWindows();
 	// Use Open World's already attached rooms without attaching cells ourselves.
 	[[nodiscard]] bool OpenWorldActive();
+	// True when Open World has already redirected the five calls InstallShared chains on. Reads only.
+	[[nodiscard]] bool OpenWorldHooksIn();
 	[[nodiscard]] bool InstallShared();
 
 	// Once, at kDataLoaded (after Community Shaders installed its hooks at the same call sites).

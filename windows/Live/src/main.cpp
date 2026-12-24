@@ -51,11 +51,30 @@ namespace
 		logger::info("save: {} cell={:08X}", phase, cell ? cell->GetFormID() : 0);
 	}
 
-	// SKSE sends DataLoaded after all plugins have registered, independent of
-	// their filename order. Only one renderer may own cell streaming and Havok.
-	
-	enum class ViewMode { Starting, Independent, Shared, Disabled };
+	// SKSE sends DataLoaded after all plugins have registered, but it calls the
+	// listeners in the order they registered, which is the DLL load order: HoldWindows
+	// (H) before SeamlessSkyrim (S) (Seth's skse64.log, 23 Dec: handles 92 and 168;
+	// skse64 PluginManager::Dispatch_Message walks the list front to back). So at our
+	// kDataLoaded Open World has not yet installed its render hooks (its own kDataLoaded,
+	// Portal::Manager::Install). Only one renderer may own cell streaming and Havok.
+	//
+	// Hold Windows 1.1.2-hold.3 (cards F2631/F2632): with Open World 0.15.0 the windows join
+	// it at once if its hooks are already in, else at the first kPreLoadGame or kNewGame,
+	// which SKSE sends on the main thread from the save manager (LoadGame) and the new-game
+	// quest start, long after every kDataLoaded and before a game world is drawn. 1.1.2-hold.2
+	// gave up at kDataLoaded ("did not install the expected render hooks first").
+	enum class ViewMode { Starting, Independent, WaitingForOpenWorld, Shared, Disabled };
 	ViewMode mode{ ViewMode::Starting };
+
+	void ShareWithOpenWorld()
+	{
+		if (Portal::Render::InstallShared()) {
+			mode = ViewMode::Shared;
+			logger::info("Windows NG: sharing live scenes with Open World");
+		} else {
+			mode = ViewMode::Disabled;
+		}
+	}
 
 	void OnSKSEMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -76,13 +95,19 @@ namespace
 				if (!plugin || plugin->version != REL::Version{0,15,0,0}.pack()) {
 					logger::warn("Hold Windows: Open World's SeamlessSkyrim.dll is version {}, not 0.15.0; windows stay off with it (update Open World to 0.15.0)",
 						plugin ? REL::Version::unpack(plugin->version).string(".") : std::string("unknown"));
-				} else if (Portal::Render::InstallShared()) {
-					mode = ViewMode::Shared;
-					logger::info("Windows NG: sharing live scenes with Open World");
+				} else if (Portal::Render::OpenWorldHooksIn()) {
+					ShareWithOpenWorld();
+				} else {
+					mode = ViewMode::WaitingForOpenWorld;
+					logger::info("Hold Windows: Open World puts its render hooks in after this point; the windows join it when a game is loaded or started");
 				}
 				return;
 			}
 			mode = ViewMode::Independent;
+		}
+		if (mode == ViewMode::WaitingForOpenWorld &&
+		    (a_msg->type == Message::kPreLoadGame || a_msg->type == Message::kNewGame || a_msg->type == Message::kPostLoadGame)) {
+			ShareWithOpenWorld();
 		}
 		if (mode != ViewMode::Independent) {
 			if (mode == ViewMode::Shared) {
