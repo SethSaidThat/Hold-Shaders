@@ -46,6 +46,8 @@ jobs:
                   "build exit $LASTEXITCODE" | Out-File -Append out/windows_result.txt
                   if ($LASTEXITCODE -ne 0) { exit 1 }
                   Copy-Item "$root/out/build/HoldWindows.dll" out/HoldWindows.dll
+                  # 24 Dec 2026 (Core, F2738): the matching PDB too, to name the frames of crash logs
+                  if (Test-Path "$root/out/build/HoldWindows.pdb") { Copy-Item "$root/out/build/HoldWindows.pdb" out/HoldWindows.pdb }
                   (Get-FileHash out/HoldWindows.dll -Algorithm SHA256).Hash | Out-File -Append out/windows_result.txt
             - name: Setup Python
               uses: actions/setup-python@v6
