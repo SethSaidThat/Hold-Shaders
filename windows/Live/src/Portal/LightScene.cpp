@@ -190,7 +190,7 @@ namespace Portal::LightScene
 		RE::BSSpinLockGuard locker(data.objectListLock);
 		for (auto& object : data.litGeometry) {
 			auto* geometry = object ? object->AsGeometry() : nullptr;
-			auto* property = geometry ? netimmerse_cast<RE::BSShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
+			RE::BSShaderProperty* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
 			auto* lights = property ? property->lightData : nullptr;
 			if (!lights) {
 				continue;
