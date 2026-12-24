@@ -136,6 +136,8 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   kDataLoaded. SKSE calls kDataLoaded listeners in the order the DLLs loaded, HoldWindows before SeamlessSkyrim, so Open World's
   render hooks were not in yet ("Open World did not install the expected render hooks first"). windows/Live/src/main.cpp now
   shares at once when the hooks are already in (`Portal::Render::OpenWorldHooksIn`, a read-only check split out of
-  `InstallShared` in windows/Live/src/Portal/PortalRender.cpp), else at the first kPreLoadGame, kNewGame or kPostLoadGame.
+  `InstallShared` in windows/Live/src/Portal/PortalRender.cpp), else at the first kPreLoadGame, kNewGame or kPostLoadGame,
+  or (a game started by coc from the main menu) the first Loading Menu close with Open World's hooks in (a MenuOpenCloseEvent
+  sink that queues one SKSE task). A once-flag lets only the first of these install.
   Without Open World nothing changed. Source: tag `hold-windows-1.1.2-hold.3`,
   https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.3/windows

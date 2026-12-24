@@ -7,6 +7,8 @@
 #include "Probe.h"
 #include "Paths.h"
 
+#include <atomic>
+
 // Match the executable before CommonLib opens the user's address database.
 // SKSE's GOG build tag is not part of the on-disk file version.
 namespace {
@@ -59,22 +61,50 @@ namespace
 	// Portal::Manager::Install). Only one renderer may own cell streaming and Havok.
 	//
 	// Hold Windows 1.1.2-hold.3 (cards F2631/F2632): with Open World 0.15.0 the windows join
-	// it at once if its hooks are already in, else at the first kPreLoadGame or kNewGame,
-	// which SKSE sends on the main thread from the save manager (LoadGame) and the new-game
-	// quest start, long after every kDataLoaded and before a game world is drawn. 1.1.2-hold.2
-	// gave up at kDataLoaded ("did not install the expected render hooks first").
+	// it at once if its hooks are already in, else at the first kPreLoadGame, kNewGame or
+	// kPostLoadGame (SKSE sends them from the save manager's LoadGame and the new-game quest
+	// start, long after every kDataLoaded and before a game world is drawn), or, for a game
+	// started without either (coc from the main menu), the first time the Loading Menu closes
+	// with Open World's hooks in. 1.1.2-hold.2 gave up at kDataLoaded ("did not install the
+	// expected render hooks first"). No timer and no frame polling: only these events.
 	enum class ViewMode { Starting, Independent, WaitingForOpenWorld, Shared, Disabled };
-	ViewMode mode{ ViewMode::Starting };
+	std::atomic<ViewMode> mode{ ViewMode::Starting };
+	std::atomic_bool      shareStarted{ false };  // once: InstallShared runs at most one time, whichever path comes first
+	std::atomic_bool      menuTaskQueued{ false };
 
-	void ShareWithOpenWorld()
+	// a_fromMenu: the Loading Menu path. It can close while kDataLoaded is still running on the
+	// loader thread (Open World's hooks not in yet); then it keeps waiting instead of giving up.
+	void ShareWithOpenWorld(bool a_fromMenu)
 	{
+		if (mode.load() != ViewMode::WaitingForOpenWorld) return;
+		if (a_fromMenu && !Portal::Render::OpenWorldHooksIn()) return;
+		if (shareStarted.exchange(true)) return;
 		if (Portal::Render::InstallShared()) {
 			mode = ViewMode::Shared;
-			logger::info("Windows NG: sharing live scenes with Open World");
+			logger::info("Windows NG: sharing live scenes with Open World{}", a_fromMenu ? " (after the first loading screen)" : "");
 		} else {
 			mode = ViewMode::Disabled;
 		}
 	}
+
+	// The Loading Menu event can come on the loading thread while it holds the menu event lock
+	// (see Portal/Travel.cpp LoadingScreenSink), so the sink only queues one task: SKSE runs it
+	// before the frame goes on (one task per close at most, never queued again by itself).
+	struct LoadingMenuCloseSink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+		{
+			if (a_event && !a_event->opening && a_event->menuName == RE::LoadingMenu::MENU_NAME &&
+			    mode.load() == ViewMode::WaitingForOpenWorld && !shareStarted.load() && !menuTaskQueued.exchange(true)) {
+				SKSE::GetTaskInterface()->AddTask([] {
+					ShareWithOpenWorld(true);
+					menuTaskQueued = false;
+				});
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	};
+	LoadingMenuCloseSink loadingMenuClose;
 
 	void OnSKSEMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -96,9 +126,11 @@ namespace
 					logger::warn("Hold Windows: Open World's SeamlessSkyrim.dll is version {}, not 0.15.0; windows stay off with it (update Open World to 0.15.0)",
 						plugin ? REL::Version::unpack(plugin->version).string(".") : std::string("unknown"));
 				} else if (Portal::Render::OpenWorldHooksIn()) {
-					ShareWithOpenWorld();
+					mode = ViewMode::WaitingForOpenWorld;
+					ShareWithOpenWorld(false);
 				} else {
 					mode = ViewMode::WaitingForOpenWorld;
+					if (auto* ui = RE::UI::GetSingleton()) ui->AddEventSink<RE::MenuOpenCloseEvent>(&loadingMenuClose);
 					logger::info("Hold Windows: Open World puts its render hooks in after this point; the windows join it when a game is loaded or started");
 				}
 				return;
@@ -107,7 +139,7 @@ namespace
 		}
 		if (mode == ViewMode::WaitingForOpenWorld &&
 		    (a_msg->type == Message::kPreLoadGame || a_msg->type == Message::kNewGame || a_msg->type == Message::kPostLoadGame)) {
-			ShareWithOpenWorld();
+			ShareWithOpenWorld(false);
 		}
 		if (mode != ViewMode::Independent) {
 			if (mode == ViewMode::Shared) {
