@@ -141,6 +141,76 @@ namespace Portal::LightScene
 		return a_scene && a_scene == registered && a_scene != Pool().idle.get();
 	}
 
+	namespace
+	{
+		// A light the scene let go may already be freed: its count read through SEH, so a read of
+		// an unmapped page is reported, not a crash.
+		std::uint32_t RefCountOf(const void* a_object)
+		{
+			__try {
+				return *reinterpret_cast<const volatile std::uint32_t*>(reinterpret_cast<const std::uint8_t*>(a_object) + 8);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return 0xFFFFFFFFu;
+			}
+		}
+	}
+
+	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where)
+	{
+		static int written = 0;  // at most 40 lines a game session
+		if (!a_scene || written >= 40) {
+			return 0;
+		}
+		auto& data = a_scene->GetRuntimeData();
+		// A street's shapes are shared with the world scene (see Take/Give), so a light of any scene,
+		// the engine's or ours, is a rightful one; only a light no scene has is written.
+		std::unordered_set<const RE::BSLight*> own;
+		const auto addScene = [&](RE::ShadowSceneNode* a_other) {
+			if (!a_other) {
+				return;
+			}
+			ForEachLight(a_other, [&](RE::BSLight* a_light) { own.insert(a_light); });
+			own.insert(a_other->GetRuntimeData().sunLight);
+			own.insert(a_other->GetRuntimeData().cloudLight);
+		};
+		addScene(a_scene);
+		for (auto* engineScene : RE::BSShaderManager::State::GetSingleton().shadowSceneNode) {
+			addScene(engineScene);
+		}
+		auto& pool = Pool();
+		addScene(pool.idle.get());
+		addScene(pool.disposal.get());
+		for (auto& other : pool.retired) {
+			addScene(other.get());
+		}
+		for (auto& other : pool.holding) {
+			addScene(other.get());
+		}
+		int found = 0;
+		RE::BSSpinLockGuard locker(data.objectListLock);
+		for (auto& object : data.litGeometry) {
+			auto* geometry = object ? object->AsGeometry() : nullptr;
+			auto* property = geometry ? netimmerse_cast<RE::BSShaderProperty*>(geometry->GetGeometryRuntimeData().shaderProperty.get()) : nullptr;
+			auto* lights = property ? property->lightData : nullptr;
+			if (!lights) {
+				continue;
+			}
+			for (auto* light : lights->lights) {
+				if (!light || own.contains(light)) {
+					continue;
+				}
+				++found;
+				if (written < 40) {
+					++written;
+					logger::warn("portal: {} light check: shape '{}' lists light {:X} that no light scene has (refcount {:X}){}", a_where,
+						geometry->name.c_str() ? geometry->name.c_str() : "", reinterpret_cast<std::uintptr_t>(light), RefCountOf(light),
+						written == 40 ? "; no more of these lines this session" : "");
+				}
+			}
+		}
+		return found;
+	}
+
 	void Clear(RE::ShadowSceneNode* a_scene)
 	{
 		if (!a_scene) {

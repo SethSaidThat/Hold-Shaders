@@ -1008,6 +1008,10 @@ namespace Portal
 			}
 			std::erase_if(keptGrid, [&](RE::TESObjectCELL* a_kept) { return std::ranges::find(outer, a_kept) != outer.end(); });
 			if (outer.empty()) LightScene::Dispose(handedLights);
+			if (!outerLights.empty()) {
+				// hold.4 logger (F2738): these lights are let go here without the scene's removal.
+				logger::warn("portal: {} outer light(s) of an earlier crossing replaced without disposal", outerLights.size());
+			}
 			outerLights = std::move(handedLights);
 			handedLights.clear();
 		}

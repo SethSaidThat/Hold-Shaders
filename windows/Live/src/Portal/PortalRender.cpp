@@ -2864,6 +2864,7 @@ namespace
 			}
 		};
 		Portal::LightScene::PrepareForView();
+		Portal::LightScene::CheckPassLights(root, windowWall ? "window view" : "doorway view");  // hold.4 logger, F2738
 		ResetAccumulator(portalAccumulator.get());
 		RE::BSCullingProcess::CullingContext context;
 		context.accumulator.reset(portalAccumulator.get());
