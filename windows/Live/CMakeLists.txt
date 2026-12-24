@@ -68,8 +68,8 @@ target_include_directories(${PLUGIN_TARGET} PRIVATE src)
 target_precompile_headers(${PLUGIN_TARGET} PRIVATE <unordered_set> src/PCH.h)
 
 if(MSVC AND SEAMLESS_LOCAL_RELEASE)
-    target_compile_options(${PLUGIN_TARGET} PRIVATE "/d1trimfile:${CMAKE_SOURCE_DIR}/" /W2 /permissive- /utf-8 /bigobj /Zm250)
-    target_link_options(${PLUGIN_TARGET} PRIVATE /INCREMENTAL:NO /OPT:REF /OPT:ICF)
+    target_compile_options(${PLUGIN_TARGET} PRIVATE "/d1trimfile:${CMAKE_SOURCE_DIR}/" /W2 /permissive- /utf-8 /bigobj /Zm250 /Zi)
+    target_link_options(${PLUGIN_TARGET} PRIVATE /INCREMENTAL:NO /OPT:REF /OPT:ICF /DEBUG:FULL /PDBALTPATH:${PLUGIN_TARGET}.pdb)
 elseif(MSVC)
 	# The DLL that ships names no folder of the machine it was built on: source files (asserts,
 	# log lines) relative to the repository, the PDB by its file name.
