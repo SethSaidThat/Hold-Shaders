@@ -1,0 +1,4 @@
+build exit 0
+pdb: D:\a\Hold-Shaders\Hold-Shaders\windows\out\build\HoldWindows.pdb 39424000
+pdb: D:\a\Hold-Shaders\Hold-Shaders\windows\out\build\CMakeFiles\HoldWindows.dir\vc140.pdb 34975744
+809B0A7C9E5F5A066689E581FE6C9CDF26A1CAB48DF4024842AFBF16711B87C8
