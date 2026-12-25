@@ -143,6 +143,7 @@ namespace Hooks {
 
 			const auto merchantRef = merchantHandle.get();
 			if (merchantRef) {
+				// NO SOUND: the buyer already hears the game's own gold sound (ITMGoldUp, 0x3E952) in attempt_purchase; this is the merchant's side.
 				merchantRef->AddObjectToContainer(goldForm, nullptr,
 					static_cast<std::int32_t>(a_cost), nullptr);
 				logger::debug("Gave {} gold to merchant '{}'", a_cost,
