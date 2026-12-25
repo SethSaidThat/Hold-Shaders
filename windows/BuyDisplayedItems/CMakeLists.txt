@@ -16,5 +16,7 @@ target_include_directories(zBuyDisplayedItems PRIVATE src ${SIMPLEINI_INCLUDE_DI
 target_precompile_headers(zBuyDisplayedItems PRIVATE src/PCH.h)
 target_link_libraries(zBuyDisplayedItems PRIVATE CommonLibSSE::CommonLibSSE)
 target_compile_definitions(zBuyDisplayedItems PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(zBuyDisplayedItems PRIVATE "/d1trimfile:${CMAKE_SOURCE_DIR}/" /W3 /permissive- /utf-8 /bigobj)
+cmake_path(GET CMAKE_SOURCE_DIR PARENT_PATH TREE)
+file(TO_NATIVE_PATH "${TREE}/" TREE)
+target_compile_options(zBuyDisplayedItems PRIVATE "/d1trimfile:${TREE}" /W3 /permissive- /utf-8 /bigobj)
 target_link_options(zBuyDisplayedItems PRIVATE /INCREMENTAL:NO /OPT:REF /OPT:ICF)

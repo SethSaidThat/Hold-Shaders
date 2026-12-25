@@ -46,6 +46,15 @@ void InitializeLog()
 	logger::info("Modhold Core build 3.2.1: books are read where they lie; hold the key to buy one");
 }
 
+// What SKSE reads before it loads the DLL. The author's own build tool writes this by itself (the same name and flags as
+// in the released 3.2 DLL); a CMake build has to say it.
+SKSEPluginInfo(
+	.Version = REL::Version{ 3, 2, 1, 0 },
+	.Name = "zBuyDisplayedItems",
+	.Author = "Buy Displayed Items NG 3.2; Modhold Core build",
+	.StructCompatibility = SKSE::StructCompatibility::Independent,
+	.RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary)
+
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	InitializeLog();
