@@ -176,9 +176,8 @@ void __stdcall UI::RenderMenu()
 		changed = true;
 	}
 	ImGui::SameLine();
-	if (ImGui::Button("Save")) {
+	if (ImGui::Button("Save##buylabel")) {
 		settings.buyLabel = _buyLabelBuf;
-		Strings::Set("BuyLabelInput", settings.buyLabel);
 		SaveSettings();
 		_buyLabelBuf[0] = '\0';
 	}
@@ -202,9 +201,8 @@ void __stdcall UI::RenderMenu()
 		changed = true;
 	}
 	ImGui::SameLine();
-	if (ImGui::Button("Save")) {
+	if (ImGui::Button("Save##insuffgold")) {
 		settings.insufficientGoldMessage = _insuffGoldBuf;
-		Strings::Set("InsuffGoldMessage", settings.insufficientGoldMessage);
 		SaveSettings();
 		_insuffGoldBuf[0] = '\0';
 	}

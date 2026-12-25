@@ -68,6 +68,7 @@ void Settings::Save()
 	ini.SetLongValue("General", "uKeyboardHotkey", keyboardHotkey);
 	ini.SetLongValue("General", "uGamepadHotkey", gamepadHotkey);
 	ini.SetBoolValue("General", "bDebug", debug);
+	spdlog::set_level(debug ? spdlog::level::debug : spdlog::level::info);  // Load() ends here too
 
 	std::string blacklistStr;
 	for (std::size_t i = 0; i < blacklistedNPCs.size(); ++i) {
