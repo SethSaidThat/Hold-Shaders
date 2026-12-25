@@ -1,0 +1,5 @@
+{
+  "name": "buy-displayed-items",
+  "version-string": "3.2.1",
+  "dependencies": [ "directxmath", "directxtk", "fmt", "nlohmann-json", "rapidcsv", "simpleini", "spdlog", "xbyak" ]
+}
