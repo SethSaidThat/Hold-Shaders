@@ -148,7 +148,7 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   `TESWaterForm*` per far water tile from data load and read through it when far terrain attached (src/Features/UnifiedWater.cpp,
   UnifiedWater/WaterCache.h/.cpp): it holds the FormID now and the record is looked up for each tile. Same for Terrain Helper's default
   land set, Effects 11's and the CS editor's last weather, and the worldspaces other plugins hand to Terrain Shadows and Physical Sky.
-  Subsurface Scattering's beast race keyword, Night Eye's lists, Snow Deformation's road and ground textures, Snow Cover's Survival Mode
+  Landscape Seams reads only loaded land next to a quad. Subsurface Scattering's beast race keyword, Night Eye's lists, Snow Deformation's road and ground textures, Snow Cover's Survival Mode
   conditions, the CS editor's weather list and Interior Fog are set up again at kNewGame, kPreLoadGame and kPostLoadGame.
   HDR composes before other plugins' menus with Upscaling loaded too (F2918, src/Features/Upscaling.cpp). Snow Deformation measures the
   height limit again beside the Greybeards' words (F2952). The game's own pointer is hidden by UIHOLD's ModholdCursor.dll while the

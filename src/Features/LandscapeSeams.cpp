@@ -292,6 +292,10 @@ void LandscapeSeams::Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_ou
 						if (neighbourIt == quads.end())
 							continue;
 						const auto& neighbour = neighbourIt->second;
+						// hold.28 (F2919 review): only land that is loaded now. An unloaded quad keeps its landscape texture records by
+						// address, and Skyrim 1.7.104 may have freed them since; it is not drawn and heals again when it loads.
+						if (neighbour.geometry == nullptr || neighbour.geometry->GetRefCount() <= 1)
+							continue;
 
 						const int neighbourX = dx < 0 ? GridMax : (dx > 0 ? 0 : x);
 						const int neighbourY = dy < 0 ? GridMax : (dy > 0 ? 0 : y);

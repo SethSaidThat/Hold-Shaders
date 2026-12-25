@@ -1307,15 +1307,14 @@ void SnowCover::AttachSurvivalConditions()
 		logger::info("[Snow Cover] Survival Mode region spell not found, cold integration inactive");
 		return;
 	}
-	if (!survivalGlobal) {
-		survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
-		if (!survivalGlobal)
-			return;
-		survivalGlobal->type = RE::TESGlobal::Type::kFloat;
-	}
 	// hold.28: a spell the game has read again after a data reset has lost our conditions; one that still has them keeps them once.
-	if (const auto* first = spell->effects[0]->conditions.head; first && first->data.functionData.params[0] == survivalGlobal)
+	if (const auto* first = spell->effects[0]->conditions.head; survivalGlobal && first && first->data.functionData.params[0] == survivalGlobal)
 		return;
+	// A new global with new conditions: the reset may have freed the old one as well.
+	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
+	if (!survivalGlobal)
+		return;
+	survivalGlobal->type = RE::TESGlobal::Type::kFloat;
 
 	const auto prepend = [this](RE::Effect* effect, RE::CONDITION_ITEM_DATA::OpCode op, bool isOR) {
 		auto* item = new RE::TESConditionItem();
