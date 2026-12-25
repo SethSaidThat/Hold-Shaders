@@ -25,6 +25,11 @@ void Flowmap::Reset()
 	offsetY = 0;
 }
 
+namespace
+{
+	constexpr uint32_t kPresentsToLog = 120;
+}
+
 bool Flowmap::LoadOrGenerateFlowmap(bool useMips)
 {
 	Reset();
@@ -66,7 +71,13 @@ bool Flowmap::RegenerateAndLoadFlowmap(bool useMips)
 			logger::warn("[Unified Water] [Flowmap] Failed to remove '{}': {}", path.string(), rec.message());
 	}
 
-	if (!GenerateFlowmap(useMips)) {
+	// hold.29 (F2701): logging only, which thread makes the flowmap and which presents meanwhile (DX12SwapChain::Present)
+	presentsToLog.store(kPresentsToLog, std::memory_order_relaxed);
+	logger::info("[Unified Water] [Flowmap] Making the flowmap on thread {}", GetCurrentThreadId());
+	const bool generated = GenerateFlowmap(useMips);
+	presentsToLog.store(kPresentsToLog, std::memory_order_relaxed);
+	logger::info("[Unified Water] [Flowmap] Flowmap {} on thread {}", generated ? "made" : "failed", GetCurrentThreadId());
+	if (!generated) {
 		logger::error("[Unified Water] [Flowmap] Failed to generate flowmap");
 		return false;
 	}

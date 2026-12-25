@@ -4,6 +4,9 @@
 class Flowmap
 {
 public:
+	/** @brief hold.29 (F2701, a graphics driver crash within 3 s of a new flowmap): presents still to write to the log; 0 = none. */
+	static inline std::atomic<uint32_t> presentsToLog{ 0 };
+
 	/**
 	 * @brief Retrieves the loaded flowmap texture if available.
 	 * @param outFlowmapTex Output parameter set to the flowmap texture on success.

@@ -155,3 +155,10 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   menu's pointer is drawn (F2772, src/Menu/OverlayRenderer.cpp).
   TerrainHelper.esp names Skyrim.esm as its master (it named none, and SSEEdit's own error check crashed on it). Its texture set keeps
   its EditorID and its number, 0x800.
+
+## 25 Dec 2026, SethSaidThat (Modhold), hold.29
+
+- Snow Deformation: raised snow stays out of tents and from under porches and roofs. The ground there is found with a ray from
+  above (`UnderRoof`); before, only things within the snow's own height were seen.
+- Unified Water and Upscaling: when the water flowmap is made again, the log says on which thread, and lists the next 120
+  frames shown through the DirectX 12 swap chain. Logging only.

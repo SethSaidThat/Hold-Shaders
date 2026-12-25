@@ -5,6 +5,7 @@
 
 #include "../HDRDisplay.h"
 #include "../ScreenshotFeature.h"
+#include "../UnifiedWater/Flowmap.h"
 #include "../Upscaling.h"
 #include "FidelityFX.h"
 #include "Streamline.h"
@@ -223,6 +224,13 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 {
 	auto& upscaling = globals::features::upscaling;
 
+	// hold.29 (F2701): the presents around a new flowmap, one line before and one after each, so a crash names the step
+	const uint32_t logLeft = Flowmap::presentsToLog.load(std::memory_order_relaxed);
+	if (logLeft > 0) {
+		Flowmap::presentsToLog.store(logLeft - 1, std::memory_order_relaxed);
+		logger::info("[Upscaling] Present on thread {}, frame generation {}, {} left to log", GetCurrentThreadId(), upscaling.frameGenerationPrepared, logLeft - 1);
+	}
+
 	// Scale UI brightness BEFORE fence sync so the D3D11 UIBrightnessCS dispatch
 	// is covered by the D3D11→D3D12 fence. Without this, FidelityFX may read
 	// uiBufferWrapped on D3D12 before the PQ encoding completes on D3D11.
@@ -287,6 +295,9 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 
 	// Update the frame index
 	frameIndex = swapChain->GetCurrentBackBufferIndex();
+
+	if (logLeft > 0)
+		logger::info("[Upscaling] Present done");
 
 	float clearColor[4]{ 0, 0, 0, 0 };
 	d3d11Context->ClearRenderTargetView(uiBufferWrapped->rtv, clearColor);

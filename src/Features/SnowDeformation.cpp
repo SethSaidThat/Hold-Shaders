@@ -53,6 +53,7 @@ namespace
 	constexpr float kMinNormalZ = 0.8f;
 	constexpr float kCapFloor = 8.0f;
 	constexpr float kCapClearance = 4.0f;
+	constexpr float kRoofReach = 768.0f;  // how far above the ground a tent, porch or roof still keeps snow off it
 	constexpr uint32_t kCapRaysPerFrame = 32;
 	constexpr uint64_t kCapRefreshFrames = 1024;
 	constexpr uint32_t kWordScanFrames = 30;
@@ -476,6 +477,22 @@ namespace
 			return 1.0f;
 		const float above = a_height + kCapFloor - a_height * std::clamp(pick.rayOutput.hitFraction, 0.0f, 1.0f);
 		return std::clamp((above - kCapFloor - kCapClearance) / a_height, 0.0f, 1.0f);
+	}
+
+	// hold.29 (F3042): MeshCap only looks a blanket's height up, so ground under a tent or a porch roof was raised like open ground
+	// and the snow filled the tent. From above, so a one-sided roof is met on its outer face; only things that stay put count.
+	bool UnderRoof(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float a_height)
+	{
+		const float scale = RE::bhkWorld::GetWorldScale();
+		RE::bhkPickData pick{};
+		pick.rayInput.from = RE::hkVector4(a_x * scale, a_y * scale, (a_landZ + kRoofReach) * scale, 0.0f);
+		pick.rayInput.to = RE::hkVector4(a_x * scale, a_y * scale, (a_landZ + a_height + kCapFloor) * scale, 0.0f);
+		pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+		a_tes->Pick(pick);
+		if (!pick.rayOutput.HasHit())
+			return false;
+		const auto layer = pick.rayOutput.rootCollidable->GetCollisionLayer();
+		return layer == RE::COL_LAYER::kStatic || layer == RE::COL_LAYER::kAnimStatic || layer == RE::COL_LAYER::kTransparent || layer == RE::COL_LAYER::kTrees;
 	}
 
 	bool ClassifyElement(RE::MagicItem* a_spell, uint8_t& a_element)
@@ -1490,6 +1507,8 @@ void SnowDeformation::MeasureBlanket()
 		if (request.wantCap && landValid) {
 			result.hasCap = true;
 			result.cap = NearWord(point.x, point.y) ? 0.0f : (height > 0.0f ? MeshCap(tes, point.x, point.y, landZ, height) : 1.0f);
+			if (height > 0.0f && result.cap > 0.0f && UnderRoof(tes, point.x, point.y, landZ, height))
+				result.cap = 0.0f;
 		}
 		results.push_back(result);
 	}
