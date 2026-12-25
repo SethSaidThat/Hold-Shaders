@@ -153,3 +153,5 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   HDR composes before other plugins' menus with Upscaling loaded too (F2918, src/Features/Upscaling.cpp). Snow Deformation measures the
   height limit again beside the Greybeards' words (F2952). The game's own pointer is hidden by UIHOLD's ModholdCursor.dll while the
   menu's pointer is drawn (F2772, src/Menu/OverlayRenderer.cpp).
+  TerrainHelper.esp names Skyrim.esm as its master (it named none, and SSEEdit's own error check crashed on it). Its texture set keeps
+  its EditorID and its number, 0x800.
