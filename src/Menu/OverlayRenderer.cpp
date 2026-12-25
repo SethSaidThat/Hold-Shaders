@@ -40,10 +40,10 @@ namespace
 	// One game cursor (Modhold F2772): UIHOLD's ModholdCursor.dll hides the game's own pointer while ours is drawn. No DLL: nothing.
 	void TellModholdCursor(bool a_open)
 	{
-		static bool last = false;
-		if (a_open == last)
+		static bool wasOpen = false;
+		if (a_open == wasOpen)
 			return;
-		last = a_open;
+		wasOpen = a_open;
 		if (const auto module = GetModuleHandleW(L"ModholdCursor.dll"))
 			if (const auto tell = reinterpret_cast<void (*)(const char*, bool)>(GetProcAddress(module, "ModholdCursor_MyPointer")))
 				tell("Hold Shaders", a_open);
