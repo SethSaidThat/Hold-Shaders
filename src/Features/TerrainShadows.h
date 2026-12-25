@@ -91,7 +91,8 @@ public:
 	 * Its heightmap is loaded and kept up to date when the player's worldspace has none (a city's),
 	 * and the portal pass's feature data describes it.
 	 */
-	RE::TESWorldSpace* portalWorldspace = nullptr;
+	RE::FormID portalWorldspaceID = 0;  // hold.28: the ID, not the record (freed when 1.7.104 reads its data again)
+	RE::TESWorldSpace* PortalWorldspace() const { return portalWorldspaceID ? RE::TESForm::LookupByID<RE::TESWorldSpace>(portalWorldspaceID) : nullptr; }
 
 	/** @brief Scans for heightmap DDS files and creates constant buffers and compute shaders. */
 	virtual void SetupResources() override;

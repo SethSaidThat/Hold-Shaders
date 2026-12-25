@@ -3,6 +3,7 @@
 #include <BS_thread_pool.hpp>
 #include <cmath>
 
+#include "Globals.h"
 #include "Utils/WinApi.h"
 
 namespace
@@ -30,6 +31,11 @@ namespace
 
 		return form;
 	}
+}
+
+RE::TESWaterForm* WaterCache::ResolveWaterForm(const RE::FormID formID)
+{
+	return globals::game::IsResetting() ? nullptr : LookupWaterForm(formID);
 }
 
 bool WaterCache::SetCurrentWorldSpace(const RE::TESWorldSpace* worldSpace)
@@ -713,8 +719,8 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 				continue;
 			}
 
-			instruction.form.ptr = LookupWaterForm(instruction.form.id);
-			if (!instruction.form.ptr) {
+			auto* waterForm = LookupWaterForm(instruction.form.id);
+			if (!waterForm) {
 				if (!skippedUnresolvedFormCount) {
 					logger::warn("[Unified Water] [Cache] Failed to load WaterForm {:08X} at LOD{} cell {},{} - skipping instruction",
 						instruction.form.id, lodLevel, instruction.x, instruction.y);
@@ -724,9 +730,9 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 				continue;
 			}
 
-			if (!instruction.form.ptr->IsInitialized()) {
+			if (!waterForm->IsInitialized()) {
 				logger::warn("[Unified Water] [Cache] WaterForm {:08X} is not initialized", instruction.form.id);
-				instruction.form.ptr->InitItemImpl();
+				waterForm->InitItemImpl();
 			}
 
 			lodInstructions[lodY * lodWidth + lodX].push_back(instruction);

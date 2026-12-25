@@ -40,7 +40,7 @@ public:
 	std::unordered_map<uint32_t, std::vector<RE::BSGeometry*>> extendedSlotUsers;
 	std::unordered_map<RE::BSGeometry*, uint32_t> extendedSlotGeometries;
 	std::vector<ExtendedSlots> retiredSlots;
-	RE::BGSTextureSet* defaultLandTexture = nullptr;
+	RE::FormID defaultLandTextureID = 0;  // hold.28 (F2919): the ID, not the record (freed when 1.7.104 reads its data again)
 	bool enabled = false;
 
 	/** @brief Installs the TESObjectLAND material setup hook early for compatibility with TruePBR. */

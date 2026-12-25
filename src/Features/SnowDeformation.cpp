@@ -1445,8 +1445,12 @@ void SnowDeformation::ScanWords()
 				BlanketResult result{};
 				result.x = cx;
 				result.y = cy;
-				result.hasCap = true;
-				result.cap = NearWord(static_cast<float>(cx) * kBlanketCell, static_cast<float>(cy) * kBlanketCell) ? 0.0f : 1.0f;
+				// Only the cells under a word are known (0). hold.28 (F2952): the others got full height here, unmeasured, and the
+				// snow covered low steps and rocks beside a word until their turn came (~1024 frames). They ask for a new ray.
+				const bool underWord = NearWord(static_cast<float>(cx) * kBlanketCell, static_cast<float>(cy) * kBlanketCell);
+				result.hasCap = underWord;
+				result.cap = 0.0f;
+				result.recheck = !underWord;
 				blanketResults.push_back(result);
 			}
 		}
@@ -2319,6 +2323,8 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 					land[2] = result.cap;
 					blanketCapFrame[index] = frameIndex;
 				}
+				if (result.recheck)
+					blanketCapFrame[index] = 0;
 				dirtyRows[index / kBlanketTexels] = true;
 			}
 			blanketResults.clear();
@@ -3040,8 +3046,17 @@ void SnowDeformation::Prepass()
 	snapshotEye = Util::GetEyePosition();
 }
 
+void SnowDeformation::RefreshForms()
+{
+	if (REL::Module::IsVR())
+		return;
+	groundKinds.clear();
+	LoadRoadTextures();
+}
+
 void SnowDeformation::GameLoaded()
 {
+	RefreshForms();
 	loadClearField.store(true, std::memory_order_relaxed);
 	loadClearMotion.store(true, std::memory_order_relaxed);
 }

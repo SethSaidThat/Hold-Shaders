@@ -45,6 +45,15 @@ void CSEditor::DataLoaded()
 	EditorWindow::MenuOpenCloseEventHandler::Register();
 }
 
+void CSEditor::GameReset()
+{
+	s_weathersLoaded = false;
+	s_allWeathers.clear();
+	s_filteredWeathers.clear();
+	s_selectedWeatherIdx = -1;
+	s_cachedLastWeatherID = 0;
+}
+
 bool CSEditor::HasWidgetJsonFiles()
 {
 	if (s_checkedWidgetJsonFiles)
@@ -634,7 +643,7 @@ void CSEditor::DrawWeatherTransitionBar(RE::Sky* sky, float width, bool verboseO
 		return;
 
 	if (sky->lastWeather)
-		s_cachedLastWeather = sky->lastWeather;
+		s_cachedLastWeatherID = sky->lastWeather->GetFormID();
 
 	auto* lastWeather = sky->lastWeather;
 	const float lerpFactor = sky->currentWeatherPct;
@@ -764,11 +773,11 @@ void CSEditor::RenderWeatherInformationDisplay(RE::Sky* sky, bool showInteractiv
 
 	// Update cache: store current lastWeather if it exists, otherwise keep the cached one
 	if (sky->lastWeather) {
-		s_cachedLastWeather = sky->lastWeather;
+		s_cachedLastWeatherID = sky->lastWeather->GetFormID();
 	}
 
 	// Use cached last weather for display if sky->lastWeather is null
-	RE::TESWeather* displayLastWeather = sky->lastWeather ? sky->lastWeather : s_cachedLastWeather;
+	RE::TESWeather* displayLastWeather = sky->lastWeather ? sky->lastWeather : RE::TESForm::LookupByID<RE::TESWeather>(s_cachedLastWeatherID);
 
 	ImGui::TextUnformatted(T(TKEY("current_weather_column"), "Current Weather"));
 	DisplayWeatherInfo(sky->currentWeather, sky->currentWeatherPct, showInteractiveElements);

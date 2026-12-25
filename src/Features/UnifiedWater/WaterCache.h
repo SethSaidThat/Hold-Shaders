@@ -13,10 +13,13 @@ public:
 	/** @brief Describes a single water tile placement with position, size, and water form data. */
 	struct Instruction
 	{
-		union Form
+		// Hold Shaders hold.28 (F2919): the FormID only, never a pointer. Skyrim 1.7.104 can free every record and read them
+		// again after data load, so a kept TESWaterForm* points at freed memory. The record is looked up when a tile is built
+		// (ResolveWaterForm). Eight bytes, eight aligned: the cache files on disk hold this struct as it is.
+		struct alignas(8) Form
 		{
-			uint32_t id;
-			RE::TESWaterForm* ptr = nullptr;
+			uint32_t id = 0;
+			uint32_t unused = 0;
 		};
 
 		uint32_t lodLevel{};
@@ -26,6 +29,10 @@ public:
 		uint32_t size{};
 		float waterHeight{};
 	};
+	static_assert(sizeof(Instruction) == 32 && offsetof(Instruction, form) == 8 && offsetof(Instruction, x) == 16, "the water cache files on disk hold Instruction as it is");
+
+	/** @brief The live water record for a FormID; nullptr when there is none, or while the game throws its records away and reads them again. */
+	static RE::TESWaterForm* ResolveWaterForm(RE::FormID formID);
 
 	/** @brief Instruction list for a LOD chunk, plus the runtime cache instance backing it so the caller can keep it alive. */
 	struct InstructionResult

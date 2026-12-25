@@ -15,11 +15,11 @@ void TerrainHelper::DataLoaded()
 void TerrainHelper::RefreshForms()
 {
 	// Get the default landscape texture set for terrain helper
-	defaultLandTexture = nullptr;
+	defaultLandTextureID = 0;
 	const auto defaultLandTextureSet = RE::TESForm::LookupByEditorID<RE::BGSTextureSet>("LandscapeDefault");
 	if (defaultLandTextureSet != nullptr) {
 		logger::info("[Terrain Helper] LandscapeDefault EDID texture set found");
-		defaultLandTexture = defaultLandTextureSet;
+		defaultLandTextureID = defaultLandTextureSet->GetFormID();
 		// only enable if TerrainHelper.esp is loaded
 		enabled = true;
 	} else {
@@ -41,9 +41,12 @@ bool TerrainHelper::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* land)
 	}
 
 	if (globals::game::IsResetting()) {
-		// hold.27: the game is throwing its forms away; defaultLandTexture may be freed until RefreshForms runs. Skip this land's swap.
+		// hold.27: the game is throwing its forms away. Skip this land's swap.
 		return false;
 	}
+	// hold.28 (F2919): looked up for each land. A save's land loads after the reset and before kPostLoadGame, so a kept pointer was
+	// still the freed one then. Missing: those tiles keep what they have (GetSeasonalSwap passes nullptr through).
+	auto* defaultLandTexture = RE::TESForm::LookupByID<RE::BGSTextureSet>(defaultLandTextureID);
 
 	for (uint32_t quadI = 0; quadI < 4; ++quadI) {
 		// Get hash key of vanilla material

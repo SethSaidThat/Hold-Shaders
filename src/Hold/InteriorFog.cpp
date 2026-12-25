@@ -201,4 +201,23 @@ namespace HoldInteriorFog
 		if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !changedCells.empty())
 			player->AsBGSActorCellEventSource()->AddEventSink(CellCheck::Get());
 	}
+
+	void Refresh()
+	{
+		// Skyrim 1.7.104 can throw its records away and read them again after data load; the cells then have their own fog again.
+		// Every cell is read again or none is, so the first changed cell still there answers for all.
+		for (const auto id : changedCells) {
+			const auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(id);
+			if (!cell || !cell->IsInteriorCell())
+				continue;
+			const auto* light = const_cast<RE::TESObjectCELL*>(cell)->GetLighting();
+			if (!light)
+				continue;
+			if (light->fogNear == 100000.0f && light->fogClamp == 0.0f)
+				return;
+			logger::info("Interior fog: the game has read its cells again (data reset), set again");
+			Apply();
+			return;
+		}
+	}
 }

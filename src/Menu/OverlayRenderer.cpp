@@ -37,6 +37,18 @@ namespace
 {
 	std::unordered_map<ImGuiID, float> s_windowOverlapAlpha;
 
+	// One game cursor (Modhold F2772): UIHOLD's ModholdCursor.dll hides the game's own pointer while ours is drawn. No DLL: nothing.
+	void TellModholdCursor(bool a_open)
+	{
+		static bool last = false;
+		if (a_open == last)
+			return;
+		last = a_open;
+		if (const auto module = GetModuleHandleW(L"ModholdCursor.dll"))
+			if (const auto tell = reinterpret_cast<void (*)(const char*, bool)>(GetProcAddress(module, "ModholdCursor_MyPointer")))
+				tell("Hold Shaders", a_open);
+	}
+
 	constexpr ImGuiWindowFlags SKIP_WINDOW_FLAGS = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove;
 	// The main window's title starts with the product name; its stable ImGui ID suffix is separate.
 	bool IsMainWindow(ImGuiWindow* win) { return win->Name && strncmp(win->Name, Plugin::DISPLAY_NAME.data(), Plugin::DISPLAY_NAME.size()) == 0; }
@@ -277,6 +289,7 @@ void OverlayRenderer::RenderOverlay(
 		io.ClearEventsQueue();
 		s_windowOverlapAlpha.clear();
 		EditorWindow::GetSingleton()->UpdateOpenState();
+		TellModholdCursor(false);
 		return;
 	}
 
@@ -315,6 +328,7 @@ void OverlayRenderer::RenderOverlay(
 	} else {
 		ImGui::GetIO().MouseDrawCursor = false;
 	}
+	TellModholdCursor(ImGui::GetIO().MouseDrawCursor);
 
 	// Enabling a Baseline pack can happen from either the menu or the CS editor, and the answer outlives the page.
 	if (editorWindow->open || menu.IsOpen())

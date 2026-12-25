@@ -1901,6 +1901,7 @@ void Upscaling::MenuManagerDrawInterfaceStartHook::thunk(int64_t a1)
 	// When HDR Display is not loaded, skip entirely so vanilla UI renders to kFRAMEBUFFER
 	auto& upscaling = globals::features::upscaling;
 	if (!upscaling.d3d12SwapChainActive && globals::features::hdrDisplay.loaded) {
+		globals::features::hdrDisplay.EnsureComposeBeforeOverlays();  // hold.28 (F2918): hold.13's fix only ran without Upscaling
 		globals::features::hdrDisplay.SetUIBuffer();
 	}
 

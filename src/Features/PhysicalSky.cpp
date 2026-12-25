@@ -2000,9 +2000,10 @@ void PhysicalSky::Reset()
 	// stand outdoors, turned into the interior as the street is. Loaded indoors, the sky may have no
 	// climate yet to tell where the sun stands.
 	RE::NiPoint3 streetDirs[3]{};
-	seamlessStreetActive = inInterior && seamlessStreet.worldspace && skySync.SeamlessStreetDirections(seamlessStreet.toInterior, streetDirs);
+	auto* streetWorldspace = inInterior && seamlessStreet.worldspaceID ? RE::TESForm::LookupByID<RE::TESWorldSpace>(seamlessStreet.worldspaceID) : nullptr;
+	seamlessStreetActive = streetWorldspace && skySync.SeamlessStreetDirections(seamlessStreet.toInterior, streetDirs);
 	if (tes) {
-		auto* worldspace = seamlessStreetActive ? seamlessStreet.worldspace : tes->GetRuntimeData2().worldSpace;
+		auto* worldspace = seamlessStreetActive ? streetWorldspace : tes->GetRuntimeData2().worldSpace;
 		if (!worldspace && cell)
 			worldspace = cell->GetRuntimeData().worldSpace;
 

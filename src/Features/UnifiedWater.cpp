@@ -692,7 +692,14 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
 	const auto& singleton = globals::features::unifiedWater;
 
-	std::vector<std::pair<RE::BSTriShape*, const WaterCache::Instruction*>> built;
+	// Hold Shaders hold.28 (F2919): the tile's water record is looked up here, by FormID, and used only in this call.
+	struct BuiltTile
+	{
+		RE::BSTriShape* shape;
+		const WaterCache::Instruction* instruction;
+		RE::TESWaterForm* form;
+	};
+	std::vector<BuiltTile> built;
 	bool attaching = false;
 	RE::NiPointer<RE::BSMultiBoundNode> water;
 	// Keeps the backing RuntimeCache alive for as long as `built` holds pointers into it.
@@ -724,7 +731,7 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 
 		bool hasInstruction = false;
 		for (const auto& instruction : *instructions) {
-			if (instruction.form.ptr) {
+			if (WaterCache::ResolveWaterForm(instruction.form.id)) {
 				hasInstruction = true;
 				break;
 			}
@@ -749,7 +756,8 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 		}
 
 		for (auto& instruction : *instructions) {
-			if (!instruction.form.ptr)
+			auto* waterForm = WaterCache::ResolveWaterForm(instruction.form.id);
+			if (!waterForm)
 				continue;
 
 			RE::NiCloningProcess cloningProcess;
@@ -762,7 +770,7 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 			shape->local.translate = { posX, posY, instruction.waterHeight };
 
 			water->AttachChild(shape, true);
-			built.emplace_back(shape, &instruction);
+			built.push_back({ shape, &instruction, waterForm });
 
 			block->waterAttached = true;
 		}
@@ -788,7 +796,7 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 		waterSystem->waterObjects.reserve(waterSystem->waterObjects.size() + static_cast<std::uint32_t>(built.size()));
 	}
 
-	for (auto& [shape, instruction] : built) {
+	for (auto& [shape, instruction, waterForm] : built) {
 		{
 			// Held across AddWater so no other thread can reuse this tile's reflection or normals, which keep raw pointers to its material
 			RE::BSSpinLockGuard guard(waterSystem->lock);
@@ -797,7 +805,7 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 			RepairSharedMaterials(waterSystem, waterSystem->waterNormals, &RE::TESWaterObject::normals);
 			const auto firstNewReflection = waterSystem->waterReflections.size();
 			const auto firstNewNormals = waterSystem->waterNormals.size();
-			waterSystem->AddWater(shape, instruction->form.ptr, instruction->waterHeight, nullptr, true, false);
+			waterSystem->AddWater(shape, waterForm, instruction->waterHeight, nullptr, true, false);
 
 			// Remove from WaterSystem, will manage it ourselves
 			if (!waterSystem->waterObjects.empty() && waterSystem->waterObjects.back()->shape.get() == shape) {
@@ -814,9 +822,9 @@ void UnifiedWater::BGSTerrainBlock_Attach::thunk(RE::BGSTerrainBlock* block)
 			REX::EnumSet waterFlags = static_cast<RE::BSWaterShaderProperty::WaterFlag>(0b10000100);
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseCubemapReflections;
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseReflections;
-			if (instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
+			if (waterForm->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kEnableFlowmap;
-			if (instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
+			if (waterForm->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kBlendNormals;
 			waterShaderProp->waterFlags = waterFlags;
 		}

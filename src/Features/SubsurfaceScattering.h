@@ -164,6 +164,10 @@ public:
 
 	/** @brief Looks up the beast race keyword after game data is loaded. */
 	virtual void DataLoaded() override;
+	/** @brief hold.28: looks the keyword up again; the game may have read its records again since data load. */
+	virtual void GameReset() override { DataLoaded(); }
+	/** @copydoc GameReset */
+	virtual void GameLoaded() override { DataLoaded(); }
 	/** @brief Installs the BSLightingShader geometry setup hook after plugin load. */
 	virtual void PostPostLoad() override;
 

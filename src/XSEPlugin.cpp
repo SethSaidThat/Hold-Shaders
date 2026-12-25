@@ -114,7 +114,7 @@ extern "C" DLLEXPORT void SeamlessPortal_SetPortalCamera(float a_near, float a_f
 // worldspace has none, and describes it in the portal pass.
 extern "C" DLLEXPORT void SeamlessPortal_SetPortalWorldspace(RE::TESWorldSpace* a_worldspace)
 {
-	globals::features::terrainShadows.portalWorldspace = a_worldspace;
+	globals::features::terrainShadows.portalWorldspaceID = a_worldspace ? a_worldspace->GetFormID() : 0;
 }
 
 // SeamlessSkyrim: the sun's shadows for the next portal passes of an outdoor space, rendered with
@@ -149,7 +149,7 @@ extern "C" DLLEXPORT bool SeamlessPortal_OutdoorSunDirection(float a_hour, const
 extern "C" DLLEXPORT void SeamlessPortal_SetStreetSky(RE::TESWorldSpace* a_worldspace, const float* a_placement)
 {
 	auto& street = globals::features::physicalSky.seamlessStreet;
-	street.worldspace = a_worldspace;
+	street.worldspaceID = a_worldspace ? a_worldspace->GetFormID() : 0;
 	if (a_worldspace) {
 		for (int row = 0; row < 3; ++row) {
 			for (int column = 0; column < 3; ++column)
@@ -325,6 +325,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					globals::features::terrainHelper.RefreshForms();
 				if (globals::features::truePBR.loaded)
 					globals::features::truePBR.RefreshForms();
+				HoldInteriorFog::Refresh();  // hold.28 (F2952): the fog came back when the game had read its cells again
 			}
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
@@ -407,6 +408,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					globals::features::terrainHelper.RefreshForms();
 				if (globals::features::truePBR.loaded)
 					globals::features::truePBR.RefreshForms();
+				HoldInteriorFog::Refresh();  // hold.28 (F2952): the fog came back when the game had read its cells again
 			}
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())

@@ -52,7 +52,7 @@ struct PhysicalSky final : public Feature
 	/** @brief SeamlessSkyrim (SeamlessPortal_SetStreetSky): the street merged into the interior the player is in. */
 	struct SeamlessStreet
 	{
-		RE::TESWorldSpace* worldspace = nullptr;  // nullptr: none
+		RE::FormID worldspaceID = 0;              // 0: none; hold.28: the ID, not the record (see TerrainShadows)
 		RE::NiMatrix3 toInterior;                 // turns the street's directions into the interior's
 		float zScale = 1.0f;                      // interior z = street z * zScale + zOffset
 		float zOffset = 0.0f;

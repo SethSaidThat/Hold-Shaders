@@ -67,7 +67,11 @@ struct SnowDeformation : Feature
 	virtual void DataLoaded() override;
 	virtual void EarlyPrepass() override;
 	virtual void Prepass() override;
+	/** @brief hold.28: the road and ground textures are kept by address; looked up again, the game may have read its records again. */
+	virtual void GameReset() override { RefreshForms(); }
 	virtual void GameLoaded() override;
+	/** @copydoc GameReset */
+	void RefreshForms();
 	virtual void Reset() override;
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -311,6 +315,7 @@ private:
 		float road = 0.0f;
 		bool hasLand = false;
 		bool hasCap = false;
+		bool recheck = false;  // hold.28 (F2952): no value, the cell's height limit is measured again at once
 	};
 
 	static constexpr uint32_t kProbeLatency = 3;

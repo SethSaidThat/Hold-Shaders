@@ -144,3 +144,12 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   own swap chain is made instead; Streamline is only handed a device that exists; frame generation's D3D12 proxy is only used
   when the card has D3D12 feature level 12_0. On 11_0: Effects11's state backup saves and restores 8 compute UAV slots, not 64,
   and Grass Optimizations keeps the game's grass draws when the card can't bind constant buffer offsets.
+  Same release, 25 Dec 2026 (F2919): no record is kept by address across a 1.7.104 data reset any more. Unified Water's cache held a
+  `TESWaterForm*` per far water tile from data load and read through it when far terrain attached (src/Features/UnifiedWater.cpp,
+  UnifiedWater/WaterCache.h/.cpp): it holds the FormID now and the record is looked up for each tile. Same for Terrain Helper's default
+  land set, Effects 11's and the CS editor's last weather, and the worldspaces other plugins hand to Terrain Shadows and Physical Sky.
+  Subsurface Scattering's beast race keyword, Night Eye's lists, Snow Deformation's road and ground textures, Snow Cover's Survival Mode
+  conditions, the CS editor's weather list and Interior Fog are set up again at kNewGame, kPreLoadGame and kPostLoadGame.
+  HDR composes before other plugins' menus with Upscaling loaded too (F2918, src/Features/Upscaling.cpp). Snow Deformation measures the
+  height limit again beside the Greybeards' words (F2952). The game's own pointer is hidden by UIHOLD's ModholdCursor.dll while the
+  menu's pointer is drawn (F2772, src/Menu/OverlayRenderer.cpp).

@@ -516,6 +516,7 @@ void SnowCover::SetupResources()
 
 void SnowCover::GameReset()
 {
+	AttachSurvivalConditions();
 	// Accumulated snowfall belongs to the session being left; the next frame restarts the clock.
 	lastHoursPassed = -1.0f;
 	timeSnowing = 0.0f;
@@ -1295,16 +1296,26 @@ bool SnowCover::IsHarvestableFlora(RE::TESObjectREFR* a_ref)
 
 void SnowCover::DataLoaded()
 {
+	AttachSurvivalConditions();
+}
+
+void SnowCover::AttachSurvivalConditions()
+{
 	auto* dataHandler = RE::TESDataHandler::GetSingleton();
 	auto* spell = dataHandler ? dataHandler->LookupForm<RE::SpellItem>(0x87F, "ccqdrsse001-survivalmode.esl") : nullptr;
 	if (!spell || spell->effects.size() < 3) {
 		logger::info("[Snow Cover] Survival Mode region spell not found, cold integration inactive");
 		return;
 	}
-	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
-	if (!survivalGlobal)
+	if (!survivalGlobal) {
+		survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
+		if (!survivalGlobal)
+			return;
+		survivalGlobal->type = RE::TESGlobal::Type::kFloat;
+	}
+	// hold.28: a spell the game has read again after a data reset has lost our conditions; one that still has them keeps them once.
+	if (const auto* first = spell->effects[0]->conditions.head; first && first->data.functionData.params[0] == survivalGlobal)
 		return;
-	survivalGlobal->type = RE::TESGlobal::Type::kFloat;
 
 	const auto prepend = [this](RE::Effect* effect, RE::CONDITION_ITEM_DATA::OpCode op, bool isOR) {
 		auto* item = new RE::TESConditionItem();

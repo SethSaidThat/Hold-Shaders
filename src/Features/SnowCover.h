@@ -286,6 +286,8 @@ public:
 	virtual void DataLoaded() override;
 	/** @brief Drops the accumulated snowfall and restarts its clock: both belong to the session being left. */
 	virtual void GameReset() override;
+	/** @brief Makes Survival Mode's region spell read the ground snow; does nothing when it already does (hold.28: again after a data reset). */
+	void AttachSurvivalConditions();
 	/** @brief Restarts the snowfall clock from the loaded save's game time. */
 	virtual void GameLoaded() override { GameReset(); }
 
