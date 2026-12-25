@@ -159,6 +159,36 @@ namespace Portal::LightScene
 				return { 0, 0, false };
 			}
 		}
+		// One render pass, read through SEH as well: a freed pass must not take the logger down with it.
+		struct PassRead
+		{
+			static constexpr std::uint32_t kLights = 16;
+			const RE::BSRenderPass*        next;
+			const RE::BSLight*             lights[kLights];
+			std::uint32_t                  count;
+			std::uint32_t                  technique;
+			bool                           read;
+		};
+		void ReadPass(const RE::BSRenderPass* a_pass, PassRead& a_out)
+		{
+			a_out.next = nullptr;
+			a_out.count = 0;
+			a_out.technique = 0;
+			a_out.read = false;
+			__try {
+				a_out.next = a_pass->next;
+				a_out.technique = a_pass->passEnum;
+				const auto        lights = a_pass->sceneLights;
+				const std::uint32_t count = lights ? a_pass->numLights : 0;
+				for (std::uint32_t i = 0; i < count && i < PassRead::kLights; ++i) {
+					a_out.lights[i] = lights[i];
+					a_out.count = i + 1;
+				}
+				a_out.read = true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				a_out.next = nullptr;
+			}
+		}
 		// Freed: nobody owns it, or its memory already holds something that is no counted object (report 1036: count 0,
 		// first eight bytes the heap's link). A live light, whichever scene or list holds it, is never this.
 		bool Freed(const LightRead& a_light)
@@ -169,58 +199,91 @@ namespace Portal::LightScene
 
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where)
 	{
-		// Render thread only. Each freed light is written once; after 40 the check is over for this session.
+		// Render thread only. Each freed light is written once per place (light list, render pass); after 40 lines the check is
+		// over for this session.
 		static std::unordered_set<std::uintptr_t> written;
 		static std::size_t                        mostShapes = 0;
-		static bool                               effectsSeen = false;
-		if (!a_scene || written.size() >= 40) {
+		static bool                               first = true, effectsSeen = false;
+		static std::uint32_t                      call = 0, every = 1, timed = 0;
+		static double                             spent = 0.0;
+		if (!a_scene || written.size() >= 40 || ++call % every != 0) {
 			return 0;
 		}
+		const auto  started = std::chrono::steady_clock::now();
 		auto&       data = a_scene->GetRuntimeData();
 		int         found = 0;
 		std::size_t shapes = 0, effects = 0, passes = 0;
-		const auto  check = [&](const RE::BSLight* a_light, const RE::BSGeometry* a_geometry, const char* a_list) {
-			if (!a_light || written.size() >= 40) {
+		// The same few lights sit in nearly every shape's list: one seen alive in this call is not read again.
+		std::array<const RE::BSLight*, 64> alive{};
+		const auto check = [&](const RE::BSLight* a_light, const RE::BSGeometry* a_geometry, const void* a_pass, std::uint32_t a_technique, std::uint32_t a_index) {
+			auto& known = alive[(reinterpret_cast<std::uintptr_t>(a_light) >> 4) % alive.size()];
+			if (!a_light || known == a_light || written.size() >= 40) {
 				return;
 			}
 			const auto light = ReadLight(a_light);
-			if (!Freed(light) || !written.insert(reinterpret_cast<std::uintptr_t>(a_light)).second) {
+			if (!Freed(light)) {
+				known = a_light;
+				return;
+			}
+			if (!written.insert(reinterpret_cast<std::uintptr_t>(a_light) ^ (a_pass ? 1u : 0u)).second) {
 				return;
 			}
 			++found;
-			logger::warn("portal: light check before a {}: shape '{}' has freed light {:X} in its {} (count {:X}, first {:X}{}){}", a_where,
-				a_geometry->name.c_str() ? a_geometry->name.c_str() : "", reinterpret_cast<std::uintptr_t>(a_light), a_list, light.refCount, light.first,
+			logger::warn("portal: light check before a {}: shape '{}' {:X} has freed light {:X} in its {} (light {}, pass {:X}, technique {:X}, count {:X}, first {:X}{}){}", a_where,
+				a_geometry->name.c_str() ? a_geometry->name.c_str() : "", reinterpret_cast<std::uintptr_t>(a_geometry), reinterpret_cast<std::uintptr_t>(a_light),
+				a_pass ? "render pass" : "light list", a_index, reinterpret_cast<std::uintptr_t>(a_pass), a_technique, light.refCount, light.first,
 				light.read ? "" : ", memory gone", written.size() == 40 ? "; the check ends here for this session" : "");
 		};
-		RE::BSSpinLockGuard locker(data.objectListLock);
-		for (auto& object : data.litGeometry) {
-			auto* geometry = object ? object->AsGeometry() : nullptr;
-			auto* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
-			if (!property) {
-				continue;
-			}
-			++shapes;
-			if (netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
-				++effects;
-			}
-			if (auto* lights = property->lightData) {
-				for (const auto* light : lights->lights) {
-					check(light, geometry, "light list");
+		{
+			RE::BSSpinLockGuard locker(data.objectListLock);
+			for (auto& object : data.litGeometry) {
+				auto* geometry = object ? object->AsGeometry() : nullptr;
+				auto* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
+				if (!property) {
+					continue;
 				}
-			}
-			for (const auto* pass = property->renderPassList.head; pass; pass = pass->next) {
-				++passes;
-				for (std::uint8_t i = 0; pass->sceneLights && i < pass->numLights; ++i) {
-					check(pass->sceneLights[i], geometry, "render pass");
+				++shapes;
+				if (!effectsSeen && netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
+					++effects;
+				}
+				if (auto* lights = property->lightData) {
+					std::uint32_t index = 0;
+					for (const auto* light : lights->lights) {
+						check(light, geometry, nullptr, 0, index++);
+					}
+				}
+				// A shape has a handful of passes; 64 is where a damaged list ends.
+				int      steps = 0;
+				PassRead read;
+				for (const auto* pass = property->renderPassList.head; pass && steps < 64; pass = read.next, ++steps) {
+					ReadPass(pass, read);
+					++passes;
+					for (std::uint32_t i = 0; i < read.count; ++i) {
+						check(read.lights[i], geometry, pass, read.technique, i);
+					}
 				}
 			}
 		}
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 		// What the check really looks at, so a log without a line above can be read: at the first view, when it doubles, and
 		// at the first effect shape (the mist of report 1036 is one).
-		if (shapes > 2 * mostShapes || (effects && !effectsSeen)) {
+		if (first || shapes > 2 * mostShapes || effects) {
+			first = false;
 			mostShapes = std::max(mostShapes, shapes);
 			effectsSeen = effectsSeen || effects;
-			logger::info("portal: light check before a {}: {} lit shape(s), {} of them effects, {} pass(es)", a_where, shapes, effects, passes);
+			logger::info("portal: light check before a {}: {} lit shape(s), {} effect(s), {} pass(es), {:.3f} ms", a_where, shapes, effects, passes, ms);
+		}
+		// A logger must not cost frames: over 0.3 ms on average, it looks at every fourth view instead of every one.
+		if (every == 1) {
+			spent += ms;
+			if (++timed == 128) {
+				if (spent / timed > 0.3) {
+					every = 4;
+					logger::info("portal: light check takes {:.3f} ms a view, from now on every fourth view", spent / timed);
+				}
+				spent = 0.0;
+				timed = 0;
+			}
 		}
 		return found;
 	}

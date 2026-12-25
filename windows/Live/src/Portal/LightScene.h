@@ -31,7 +31,7 @@ namespace Portal::LightScene
 	void Clear(RE::ShadowSceneNode* a_scene);
 
 	// Logger (Hold Windows 1.1.2-hold.4, card F2738, report 1036): right before a view of a_scene is drawn, every freed
-	// light that a lit shape of it still has, in its light list or in a pass about to be drawn, is written to the log once,
+	// light that a lit shape of it still has, in its light list or in a pass about to be drawn, is written to the log once per place,
 	// with its pointer and the shape. Draws, frees and keeps nothing. Returns how many new ones it found.
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where);
 
