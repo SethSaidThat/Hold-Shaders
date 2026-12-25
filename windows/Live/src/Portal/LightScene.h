@@ -30,10 +30,9 @@ namespace Portal::LightScene
 	// a_scene's lights and object lists emptied.
 	void Clear(RE::ShadowSceneNode* a_scene);
 
-	// Logger (Hold Windows 1.1.2-hold.4, card F2738, report 1036): before a view of a_scene is culled,
-	// every light its lit shapes still list that isn't one of the scene's own (active, shadow, sun,
-	// cloud) is written to the log with its pointer, reference count and the shape. Draws nothing,
-	// changes nothing. Returns how many such pairs it found.
+	// Logger (Hold Windows 1.1.2-hold.4, card F2738, report 1036): right before a view of a_scene is drawn, every freed
+	// light that a lit shape of it still has, in its light list or in a pass about to be drawn, is written to the log once,
+	// with its pointer and the shape. Draws, frees and keeps nothing. Returns how many new ones it found.
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where);
 
 	// Any thread: a_top (the top of a scene graph) is one of ours, shown or not.

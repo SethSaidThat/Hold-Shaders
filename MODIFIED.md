@@ -142,8 +142,8 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   Without Open World nothing changed. Source: tag `hold-windows-1.1.2-hold.3`,
   https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.3/windows
 - Hold Windows 1.1.2-hold.4 (24 Dec 2026), Modhold report 1036 (card F2738): a logger only, no change to what is drawn.
-  `LightScene::CheckPassLights` (windows/Live/src/Portal/LightScene.cpp), called before a window or doorway view is culled
-  (PortalRender.cpp, RenderPortal), writes each light that a lit shape of the portal scene still lists but no light scene
-  (the engine's or ours) has, with its pointer, reference count and the shape; at most 40 lines a session. RemoteCell.cpp
+  `LightScene::CheckPassLights` (windows/Live/src/Portal/LightScene.cpp), called right before a window or doorway view is
+  drawn (PortalRender.cpp, RenderPortal), writes each freed light that a lit shape of the portal scene still has, in its light
+  list or in a render pass, once, with its pointer, reference count and the shape; at most 40 a session. RemoteCell.cpp
   logs when a crossing's outer lights replace earlier ones without their disposal. Source: tag `hold-windows-1.1.2-hold.4`,
   https://github.com/SethSaidThat/Hold-Shaders/tree/hold-windows-1.1.2-hold.4/windows

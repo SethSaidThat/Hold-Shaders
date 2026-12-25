@@ -143,70 +143,84 @@ namespace Portal::LightScene
 
 	namespace
 	{
-		// A light the scene let go may already be freed: its count read through SEH, so a read of
-		// an unmapped page is reported, not a crash.
-		std::uint32_t RefCountOf(const void* a_object)
+		struct LightRead
+		{
+			std::uint64_t first;     // a live light: its vtable; a freed one: the heap's link to the next free block
+			std::uint32_t refCount;  // a live light always has an owner
+			bool          read;
+		};
+		// The light may already be freed, so it is read through SEH: a page that is gone is reported, not a crash.
+		LightRead ReadLight(const void* a_light)
 		{
 			__try {
-				return *reinterpret_cast<const volatile std::uint32_t*>(reinterpret_cast<const std::uint8_t*>(a_object) + 8);
+				const auto* at = reinterpret_cast<const volatile std::uint8_t*>(a_light);
+				return { *reinterpret_cast<const volatile std::uint64_t*>(at), *reinterpret_cast<const volatile std::uint32_t*>(at + 8), true };
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return 0xFFFFFFFFu;
+				return { 0, 0, false };
 			}
+		}
+		// Freed: nobody owns it, or its memory already holds something that is no counted object (report 1036: count 0,
+		// first eight bytes the heap's link). A live light, whichever scene or list holds it, is never this.
+		bool Freed(const LightRead& a_light)
+		{
+			return !a_light.read || a_light.refCount == 0 || a_light.first == 0 || a_light.refCount > 0x10000;
 		}
 	}
 
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where)
 	{
-		static int written = 0;  // at most 40 lines a game session
-		if (!a_scene || written >= 40) {
+		// Render thread only. Each freed light is written once; after 40 the check is over for this session.
+		static std::unordered_set<std::uintptr_t> written;
+		static std::size_t                        mostShapes = 0;
+		static bool                               effectsSeen = false;
+		if (!a_scene || written.size() >= 40) {
 			return 0;
 		}
-		auto& data = a_scene->GetRuntimeData();
-		// A street's shapes are shared with the world scene (see Take/Give), so a light of any scene,
-		// the engine's or ours, is a rightful one; only a light no scene has is written.
-		std::unordered_set<const RE::BSLight*> own;
-		const auto addScene = [&](RE::ShadowSceneNode* a_other) {
-			if (!a_other) {
+		auto&       data = a_scene->GetRuntimeData();
+		int         found = 0;
+		std::size_t shapes = 0, effects = 0, passes = 0;
+		const auto  check = [&](const RE::BSLight* a_light, const RE::BSGeometry* a_geometry, const char* a_list) {
+			if (!a_light || written.size() >= 40) {
 				return;
 			}
-			ForEachLight(a_other, [&](RE::BSLight* a_light) { own.insert(a_light); });
-			own.insert(a_other->GetRuntimeData().sunLight);
-			own.insert(a_other->GetRuntimeData().cloudLight);
+			const auto light = ReadLight(a_light);
+			if (!Freed(light) || !written.insert(reinterpret_cast<std::uintptr_t>(a_light)).second) {
+				return;
+			}
+			++found;
+			logger::warn("portal: light check before a {}: shape '{}' has freed light {:X} in its {} (count {:X}, first {:X}{}){}", a_where,
+				a_geometry->name.c_str() ? a_geometry->name.c_str() : "", reinterpret_cast<std::uintptr_t>(a_light), a_list, light.refCount, light.first,
+				light.read ? "" : ", memory gone", written.size() == 40 ? "; the check ends here for this session" : "");
 		};
-		addScene(a_scene);
-		for (auto* engineScene : RE::BSShaderManager::State::GetSingleton().shadowSceneNode) {
-			addScene(engineScene);
-		}
-		auto& pool = Pool();
-		addScene(pool.idle.get());
-		addScene(pool.disposal.get());
-		for (auto& other : pool.retired) {
-			addScene(other.get());
-		}
-		for (auto& other : pool.holding) {
-			addScene(other.get());
-		}
-		int found = 0;
 		RE::BSSpinLockGuard locker(data.objectListLock);
 		for (auto& object : data.litGeometry) {
 			auto* geometry = object ? object->AsGeometry() : nullptr;
-			RE::BSShaderProperty* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
-			auto* lights = property ? property->lightData : nullptr;
-			if (!lights) {
+			auto* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
+			if (!property) {
 				continue;
 			}
-			for (auto* light : lights->lights) {
-				if (!light || own.contains(light)) {
-					continue;
-				}
-				++found;
-				if (written < 40) {
-					++written;
-					logger::warn("portal: {} light check: shape '{}' lists light {:X} that no light scene has (refcount {:X}){}", a_where,
-						geometry->name.c_str() ? geometry->name.c_str() : "", reinterpret_cast<std::uintptr_t>(light), RefCountOf(light),
-						written == 40 ? "; no more of these lines this session" : "");
+			++shapes;
+			if (netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
+				++effects;
+			}
+			if (auto* lights = property->lightData) {
+				for (const auto* light : lights->lights) {
+					check(light, geometry, "light list");
 				}
 			}
+			for (const auto* pass = property->renderPassList.head; pass; pass = pass->next) {
+				++passes;
+				for (std::uint8_t i = 0; pass->sceneLights && i < pass->numLights; ++i) {
+					check(pass->sceneLights[i], geometry, "render pass");
+				}
+			}
+		}
+		// What the check really looks at, so a log without a line above can be read: at the first view, when it doubles, and
+		// at the first effect shape (the mist of report 1036 is one).
+		if (shapes > 2 * mostShapes || (effects && !effectsSeen)) {
+			mostShapes = std::max(mostShapes, shapes);
+			effectsSeen = effectsSeen || effects;
+			logger::info("portal: light check before a {}: {} lit shape(s), {} of them effects, {} pass(es)", a_where, shapes, effects, passes);
 		}
 		return found;
 	}

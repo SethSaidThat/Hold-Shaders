@@ -2864,7 +2864,6 @@ namespace
 			}
 		};
 		Portal::LightScene::PrepareForView();
-		Portal::LightScene::CheckPassLights(root, windowWall ? "window view" : "doorway view");  // hold.4 logger, F2738
 		ResetAccumulator(portalAccumulator.get());
 		RE::BSCullingProcess::CullingContext context;
 		context.accumulator.reset(portalAccumulator.get());
@@ -3168,6 +3167,7 @@ namespace
 			DoorFeatureScope roomLighting(d3dContext, batch.forwardDoor, a_portal.cell->IsInteriorCell());
 			if (roomLighting.enabled)
 				batch.preview = &roomLighting;
+			Portal::LightScene::CheckPassLights(root, windowWall ? "window view" : "doorway view");  // hold.4 logger, F2738
 			RE::BSGraphics::Renderer::SubmitAccumulator(portalCamera.get(), portalAccumulator.get(), submitFlags);
 		}
 		::Render::Native::EndPortalShadowMask();
