@@ -203,10 +203,14 @@ namespace Portal::LightScene
 		// over for this session.
 		static std::unordered_set<std::uintptr_t> written;
 		static std::size_t                        mostShapes = 0;
-		static bool                               first = true, effectsSeen = false;
-		static std::uint32_t                      call = 0, every = 1, timed = 0;
+		static bool                               first = true, effectsSeen = false, spaced = false;
+		static std::uint32_t                      skip = 0, step = 1, timed = 0;
 		static double                             spent = 0.0;
-		if (!a_scene || written.size() >= 40 || ++call % every != 0) {
+		if (!a_scene || written.size() >= 40) {
+			return 0;
+		}
+		if (skip > 0) {
+			--skip;
 			return 0;
 		}
 		const auto  started = std::chrono::steady_clock::now();
@@ -243,7 +247,7 @@ namespace Portal::LightScene
 					continue;
 				}
 				++shapes;
-				if (!effectsSeen && netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
+				if (netimmerse_cast<RE::BSEffectShaderProperty*>(property)) {
 					++effects;
 				}
 				if (auto* lights = property->lightData) {
@@ -267,19 +271,23 @@ namespace Portal::LightScene
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 		// What the check really looks at, so a log without a line above can be read: at the first view, when it doubles, and
 		// at the first effect shape (the mist of report 1036 is one).
-		if (first || shapes > 2 * mostShapes || effects) {
+		if (first || shapes > 2 * mostShapes || (effects && !effectsSeen)) {
 			first = false;
 			mostShapes = std::max(mostShapes, shapes);
 			effectsSeen = effectsSeen || effects;
 			logger::info("portal: light check before a {}: {} lit shape(s), {} effect(s), {} pass(es), {:.3f} ms", a_where, shapes, effects, passes, ms);
 		}
-		// A logger must not cost frames: over 0.3 ms on average, it looks at every fourth view instead of every one.
-		if (every == 1) {
+		// A logger must not cost frames: over 0.3 ms on average, it looks at one view in four instead of every one.
+		// The step is uneven (0 to 6 views skipped): an even one would skip the same view of a fixed set for ever.
+		if (spaced) {
+			step = step * 1664525u + 1013904223u;
+			skip = (step >> 16) % 7;
+		} else {
 			spent += ms;
 			if (++timed == 128) {
 				if (spent / timed > 0.3) {
-					every = 4;
-					logger::info("portal: light check takes {:.3f} ms a view, from now on every fourth view", spent / timed);
+					spaced = true;
+					logger::info("portal: light check takes {:.3f} ms a view, from now on about one view in four", spent / timed);
 				}
 				spent = 0.0;
 				timed = 0;
