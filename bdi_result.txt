@@ -1,0 +1,2 @@
+header aa8effa0fea681d89633541991072c7d4bbe6b93 D:\a\Hold-Shaders\Hold-Shaders\smf\include\SKSEMenuFramework.h
+build exit 0

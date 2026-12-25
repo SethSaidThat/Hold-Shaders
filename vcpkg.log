@@ -1,0 +1,242 @@
+Detecting compiler hash for triplet x64-windows...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+Detecting compiler hash for triplet x64-windows-static-md...
+Compiler found: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe
+The following packages will be built and installed:
+    directxmath:x64-windows-static-md@2026-03-12
+    directxtk:x64-windows-static-md@2025-10-27
+    fmt:x64-windows-static-md@12.1.0
+    nlohmann-json:x64-windows-static-md@3.12.0#2
+    rapidcsv:x64-windows-static-md@8.90
+    simpleini:x64-windows-static-md@4.25
+    spdlog[core,fmt,tz-offset]:x64-windows-static-md@1.17.0
+  * vcpkg-cmake:x64-windows@2024-04-23
+  * vcpkg-cmake-config:x64-windows@2024-05-23
+    xbyak:x64-windows-static-md@7.28
+Additional packages (*) will be modified to complete this operation.
+%VCPKG_BINARY_SOURCES%: warning: The 'x-gha' binary caching backend has been removed. Consider using a NuGet-based binary caching provider instead, see extended documentation at https://learn.microsoft.com/vcpkg/users/binarycaching?WT.mc_id=vcpkg_inproduct_cli.
+  on expression: clear;x-gha,readwrite
+                                      ^
+Installing 1/10 vcpkg-cmake-config:x64-windows@2024-05-23...
+vcpkg-cmake-config:x64-windows@2024-05-23 package ABI: 50bfe1e9e5a366372dc2657903d24772a2b17238b32596ca7a896db712f312e5
+Building vcpkg-cmake-config:x64-windows@2024-05-23...
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg_cmake_config_fixup.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake-config_x64-windows/share/vcpkg-cmake-config/copyright
+-- Skipping post-build validation due to VCPKG_POLICY_EMPTY_PACKAGE
+Elapsed time to handle vcpkg-cmake-config:x64-windows: 76.3 ms
+Installing 2/10 vcpkg-cmake:x64-windows@2024-04-23...
+vcpkg-cmake:x64-windows@2024-04-23 package ABI: e4ac6789f48a005be552eb841b05a9e349640e62b12f5088f490b338d4b820ad
+Building vcpkg-cmake:x64-windows@2024-04-23...
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_configure.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_build.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg_cmake_install.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/vcpkg-port-config.cmake
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/vcpkg-cmake_x64-windows/share/vcpkg-cmake/copyright
+-- Performing post-build validation
+Elapsed time to handle vcpkg-cmake:x64-windows: 79.6 ms
+Installing 3/10 directxmath:x64-windows-static-md@2026-03-12...
+directxmath:x64-windows-static-md@2026-03-12 package ABI: 53378de3237fa6a9ab554a7636359723abd46f768a7da0100ccf5a7c9ef35897
+Building directxmath:x64-windows-static-md@2026-03-12...
+Downloading https://github.com/Microsoft/DirectXMath/archive/apr2025.tar.gz -> Microsoft-DirectXMath-apr2025.tar.gz
+Successfully downloaded Microsoft-DirectXMath-apr2025.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectXMath-apr2025.tar.gz
+-- Applying patch MinGW-fix.patch
+-- Applying patch Linux-SHMath-SAL.patch
+-- Applying patch powerpc64le.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directxmath/src/apr2025-f91e08103a.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/share/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/lib/pkgconfig/DirectXMath.pc
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/share/pkgconfig/DirectXMath.pc
+Downloading msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst, trying https://mirror.msys2.org/mingw/mingw64/mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+Successfully downloaded msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+Downloading msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst, trying https://mirror.msys2.org/msys/x86_64/msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+Successfully downloaded msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/debug/lib/pkgconfig/DirectXMath.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/share/directxmath/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxmath_x64-windows-static-md/share/directxmath/copyright
+-- Performing post-build validation
+Elapsed time to handle directxmath:x64-windows-static-md: 4.2 s
+Installing 4/10 directxtk:x64-windows-static-md@2025-10-27...
+directxtk:x64-windows-static-md@2025-10-27 package ABI: 58f6c2fe16890570fe0682bf6d3e6b2ea3f1a861bcc2d507a74a9ae1c035fe23
+Building directxtk:x64-windows-static-md@2025-10-27...
+Downloading https://github.com/Microsoft/DirectXTK/archive/oct2025.tar.gz -> Microsoft-DirectXTK-oct2025.tar.gz
+Successfully downloaded Microsoft-DirectXTK-oct2025.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/Microsoft-DirectXTK-oct2025.tar.gz
+-- Applying patch CMake-build-options-improvements.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/directxtk/src/oct2025-d895e80ef0.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md/lib/pkgconfig/DirectXTK.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md/debug/lib/pkgconfig/DirectXTK.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md/share/directxtk/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/directxtk_x64-windows-static-md/share/directxtk/copyright
+-- Performing post-build validation
+Elapsed time to handle directxtk:x64-windows-static-md: 42 s
+Installing 5/10 fmt:x64-windows-static-md@12.1.0...
+fmt:x64-windows-static-md@12.1.0 package ABI: def438e08aa20a82da6a5dad7b6f75235c20df56e8bf7e28cff7a83d6d43eae1
+Building fmt:x64-windows-static-md@12.1.0...
+Downloading https://github.com/fmtlib/fmt/archive/12.1.0.tar.gz -> fmtlib-fmt-12.1.0.tar.gz
+Successfully downloaded fmtlib-fmt-12.1.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/fmtlib-fmt-12.1.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/fmt/src/12.1.0-54f1f91231.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md/lib/pkgconfig/fmt.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md/debug/lib/pkgconfig/fmt.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md/share/fmt/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/fmt_x64-windows-static-md/share/fmt/copyright
+-- Performing post-build validation
+Elapsed time to handle fmt:x64-windows-static-md: 6.1 s
+Installing 6/10 nlohmann-json:x64-windows-static-md@3.12.0#2...
+nlohmann-json:x64-windows-static-md@3.12.0#2 package ABI: eea87db62c6c867abb6cae0ed0c7b233ff2e1b3f5d31424106e67198a3c5a163
+Building nlohmann-json:x64-windows-static-md@3.12.0#2...
+Downloading https://github.com/nlohmann/json/archive/v3.12.0.tar.gz -> nlohmann-json-v3.12.0.tar.gz
+Successfully downloaded nlohmann-json-v3.12.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/nlohmann-json-v3.12.0.tar.gz
+-- Applying patch fix-4736_char8_t.patch
+-- Applying patch fix-4742_std_optional.patch
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/nlohmann-json/src/v3.12.0-89fed620e6.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/nlohmann-json_x64-windows-static-md/share/pkgconfig/nlohmann_json.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/nlohmann-json_x64-windows-static-md/debug/share/pkgconfig/nlohmann_json.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/nlohmann-json_x64-windows-static-md/share/nlohmann-json/copyright
+-- Performing post-build validation
+Elapsed time to handle nlohmann-json:x64-windows-static-md: 3 s
+Installing 7/10 rapidcsv:x64-windows-static-md@8.90...
+rapidcsv:x64-windows-static-md@8.90 package ABI: 74794ce36f52bfed0c37a088e50a8ea50a35277f84899fc2621596f17212058f
+Building rapidcsv:x64-windows-static-md@8.90...
+Downloading https://github.com/d99kris/rapidcsv/archive/v8.90.tar.gz -> d99kris-rapidcsv-v8.90.tar.gz
+Successfully downloaded d99kris-rapidcsv-v8.90.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/d99kris-rapidcsv-v8.90.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/rapidcsv/src/v8.90-936565c436.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/rapidcsv_x64-windows-static-md/share/rapidcsv/copyright
+-- Performing post-build validation
+Elapsed time to handle rapidcsv:x64-windows-static-md: 2.4 s
+Installing 8/10 simpleini:x64-windows-static-md@4.25...
+simpleini:x64-windows-static-md@4.25 package ABI: 739f1a5e54fc77410a22499224bad85192d09d414ceb68d566805cf040c4933f
+Building simpleini:x64-windows-static-md@4.25...
+Downloading https://github.com/brofield/simpleini/archive/v4.25.tar.gz -> brofield-simpleini-v4.25.tar.gz
+Successfully downloaded brofield-simpleini-v4.25.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/brofield-simpleini-v4.25.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/simpleini/src/v4.25-ce9cf217ce.clean
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/simpleini_x64-windows-static-md/include/SimpleIni.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/simpleini_x64-windows-static-md/include/ConvertUTF.h
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/simpleini_x64-windows-static-md/include/ConvertUTF.c
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/simpleini_x64-windows-static-md/share/simpleini/copyright
+-- Performing post-build validation
+Elapsed time to handle simpleini:x64-windows-static-md: 691 ms
+Installing 9/10 spdlog[core,fmt,tz-offset]:x64-windows-static-md@1.17.0...
+spdlog[core,fmt,tz-offset]:x64-windows-static-md@1.17.0 package ABI: f167b5c2be6a3ee990c5748187271a76c7098206c4fc483b333a12f9cf177718
+Building spdlog[core,fmt,tz-offset]:x64-windows-static-md@1.17.0...
+Downloading https://github.com/gabime/spdlog/archive/v1.17.0.tar.gz -> gabime-spdlog-v1.17.0.tar.gz
+Successfully downloaded gabime-spdlog-v1.17.0.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/gabime-spdlog-v1.17.0.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/spdlog/src/v1.17.0-2617b3696e.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md/lib/pkgconfig/spdlog.pc
+-- Using cached msys2-mingw-w64-x86_64-pkgconf-1~2.5.1-1-any.pkg.tar.zst
+-- Using cached msys2-msys2-runtime-3.6.5-1-x86_64.pkg.tar.zst
+-- Using msys root at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/tools/msys2/3e71d1f8e22ab23f
+-- Fixing pkgconfig file: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md/debug/lib/pkgconfig/spdlog.pc
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md/share/spdlog/usage
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/spdlog_x64-windows-static-md/share/spdlog/copyright
+-- Performing post-build validation
+Elapsed time to handle spdlog:x64-windows-static-md: 17 s
+Installing 10/10 xbyak:x64-windows-static-md@7.28...
+xbyak:x64-windows-static-md@7.28 package ABI: b41b73cf69ea1f18749a75fdf171b1b8bb9f30ca8f0d8f6449f84328c034d851
+Building xbyak:x64-windows-static-md@7.28...
+Downloading https://github.com/herumi/xbyak/archive/v7.28.tar.gz -> herumi-xbyak-v7.28.tar.gz
+Successfully downloaded herumi-xbyak-v7.28.tar.gz
+-- Extracting source D:/a/Hold-Shaders/Hold-Shaders/vcpkg/downloads/herumi-xbyak-v7.28.tar.gz
+-- Using source at D:/a/Hold-Shaders/Hold-Shaders/vcpkg/buildtrees/xbyak/src/v7.28-a06d7369c4.clean
+-- Configuring x64-windows-static-md
+-- Building x64-windows-static-md-dbg
+-- Building x64-windows-static-md-rel
+-- Installing: D:/a/Hold-Shaders/Hold-Shaders/vcpkg/packages/xbyak_x64-windows-static-md/share/xbyak/copyright
+-- Performing post-build validation
+Elapsed time to handle xbyak:x64-windows-static-md: 2.1 s
+Installed contents are licensed to you by owners. Microsoft is not responsible for, nor does it grant any licenses to, third-party packages.
+Packages installed in this vcpkg installation declare the following licenses:
+BSD-3-Clause
+MIT
+The DirectXMath package provides CMake targets:
+
+    find_package(directxmath CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXMath)
+
+The DirectX Tool Kit for DX11 package provides CMake targets:
+
+    find_package(directxtk CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXTK)
+
+The package fmt provides CMake targets:
+
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt)
+
+    # Or use the header-only version
+    find_package(fmt CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE fmt::fmt-header-only)
+
+The package nlohmann-json provides CMake targets:
+
+    find_package(nlohmann_json CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE nlohmann_json::nlohmann_json)
+
+The package nlohmann-json can be configured to not provide implicit conversions via a custom triplet file:
+
+    set(nlohmann-json_IMPLICIT_CONVERSIONS OFF)
+
+For more information, see the docs here:
+    
+    https://json.nlohmann.me/api/macros/json_use_implicit_conversions/
+
+rapidcsv is header-only and can be used from CMake via:
+
+  find_path(RAPIDCSV_INCLUDE_DIRS "rapidcsv.h")
+  target_include_directories(main PRIVATE ${RAPIDCSV_INCLUDE_DIRS})
+
+simpleini is header-only and can be used from CMake via:
+
+  find_path(SIMPLEINI_INCLUDE_DIRS "ConvertUTF.c")
+  target_include_directories(main PRIVATE ${SIMPLEINI_INCLUDE_DIRS})
+
+The package spdlog provides CMake targets:
+
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog)
+
+    # Or use the header-only version
+    find_package(spdlog CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE spdlog::spdlog_header_only)
+
+xbyak provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(xbyak CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE xbyak::xbyak)
+
+All requested installations completed successfully in: 1.3 min
