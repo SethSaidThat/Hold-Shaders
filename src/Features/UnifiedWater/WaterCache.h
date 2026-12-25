@@ -15,14 +15,15 @@ public:
 	{
 		// Hold Shaders hold.28 (F2919): the FormID only, never a pointer. Skyrim 1.7.104 can free every record and read them
 		// again after data load, so a kept TESWaterForm* points at freed memory. The record is looked up when a tile is built
-		// (ResolveWaterForm). Eight bytes, eight aligned: the cache files on disk hold this struct as it is.
-		struct alignas(8) Form
+		// (ResolveWaterForm). The cache files on disk hold this struct as it is, the four unused bytes before the form too.
+		struct Form
 		{
 			uint32_t id = 0;
 			uint32_t unused = 0;
 		};
 
 		uint32_t lodLevel{};
+		uint32_t unused{};
 		Form form{};
 		int32_t x{};
 		int32_t y{};
