@@ -918,7 +918,7 @@ bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
 	std::swap(baselinePackIds[index], baselinePackIds[target]);
 	// An order that is not saved would revert at the next start, so keep showing the one on disk.
 	if (!SaveActiveState()) {
-		std::swap(baselinePackIds[index], baselinePackIds[target]);
+		std::swap(baselinePackIds[index], baselinePackIds[target]);  // NOT A PATCH: swaps back, so the screen shows the order that is on disk
 		return false;
 	}
 

@@ -948,7 +948,7 @@ void LightEditor::DrawFlags()
 		ImGui::TableNextColumn();
 		ImGui::CheckboxFlags(T(TKEY("tes_flag_negative"), "Negative"), flags, static_cast<uint32_t>(RE::TES_LIGHT_FLAGS::kNegative));
 		if (!lpInfo.isLPLight) {
-			ImGui::TableNextColumn();
+			ImGui::TableNextColumn();  // NOT A PATCH: the next table column, for the extra Flicker box
 			ImGui::CheckboxFlags(T(TKEY("tes_flag_flicker"), "Flicker"), flags, static_cast<uint32_t>(RE::TES_LIGHT_FLAGS::kFlicker));
 		}
 		ImGui::TableNextColumn();
@@ -960,7 +960,7 @@ void LightEditor::DrawFlags()
 		ImGui::TableNextColumn();
 		ImGui::CheckboxFlags(T(TKEY("tes_flag_hemi_shadow"), "Hemi Shadow"), flags, static_cast<uint32_t>(RE::TES_LIGHT_FLAGS::kHemiShadow));
 		if (!lpInfo.isLPLight) {
-			ImGui::TableNextColumn();
+			ImGui::TableNextColumn();  // NOT A PATCH: the next table column, for the extra Omni Shadow box
 			ImGui::CheckboxFlags(T(TKEY("tes_flag_omni_shadow"), "Omni Shadow"), flags, static_cast<uint32_t>(RE::TES_LIGHT_FLAGS::kOmniShadow));
 			ImGui::TableNextColumn();
 			ImGui::CheckboxFlags(T(TKEY("tes_flag_portal_strict"), "Portal Strict"), flags, static_cast<uint32_t>(RE::TES_LIGHT_FLAGS::kPortalStrict));

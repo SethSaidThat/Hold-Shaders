@@ -58,7 +58,7 @@ void TreeWind::DrawSettings()
 	ImGui::SameLine();
 	if (ImGui::Button(T(TKEY("preset_default"), "Default")))
 		ApplyPreset(Preset::Default);
-	ImGui::SameLine();
+	ImGui::SameLine();  // NOT A PATCH: puts the next button on the same row
 	if (ImGui::Button(T(TKEY("preset_windy"), "Windy")))
 		ApplyPreset(Preset::Windy);
 	if (auto _tt = Util::HoverTooltipWrapper()) {

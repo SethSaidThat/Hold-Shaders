@@ -428,7 +428,7 @@ void Upscaling::DrawSettings()
 		Util::Text::Warning("Warning: Requires restart");
 
 	if (!settings.frameGenerationMode && frameGenerationDx12PathActive)
-		Util::Text::Warning("Warning: Requires restart");
+		Util::Text::Warning("Warning: Requires restart");  // NOT A PATCH: the opposite case: turned off, but still running until a restart
 
 	bool fgEnabled = settings.frameGenerationMode != 0;
 	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
@@ -528,7 +528,7 @@ void Upscaling::DrawSettings()
 			ImGui::EndDisabled();
 
 		if (!reflexControlsAvailable)
-			ImGui::EndDisabled();
+			ImGui::EndDisabled();  // NOT A PATCH: closes the outer BeginDisabled, the one above closes the inner
 	}
 }
 

@@ -453,7 +453,7 @@ namespace
 			ImGui::SameLine();
 		} else {
 			Util::Text::WrappedDisabled("%s",
-				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));
+				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));  // NOT A PATCH: says what is needed; nothing applies before a game is loaded
 		}
 		PresetsPageRenderer::DrawOpenButton("##SceneManagerOpenPresets",
 			T("feature.scene_manager.open_presets_tooltip", "Apply scene presets on the Presets page."));

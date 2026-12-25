@@ -402,7 +402,7 @@ void VoxelCloudManager::DrawSettings(SceneBlend& selection, const std::string& w
 	if (!scanned)
 		LoadInstances();
 	if (ImGui::Button(T(TKEY("voxel_scan"), "Reload voxel cloud assets")))
-		LoadInstances();
+		LoadInstances();  // NOT A PATCH: the person pressed Reload; the call above is the first look
 	ImGui::TextUnformatted(kRoot);
 	ImGui::TextWrapped("%s", T(TKEY("voxel_scene_hint"), "Each scene has its own voxel cloud placements. When switching scenes, the two cloud configurations fade in and out."));
 	const auto* armed = SceneWidgetInterceptor::GetArmedContext();

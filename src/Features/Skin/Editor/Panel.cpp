@@ -280,7 +280,7 @@ void Skin::DrawLayerToolbar()
 	if (Util::IconButton("##copy", SceneActionIcons::kCopy, Action(T("feature.skin.copy_layer", "Copy and share"), T("feature.skin.copy_layer_tooltip", "Copy values from another file, or share this character's file.")).c_str()))
 		ImGui::OpenPopup("##skin_copy");
 
-	Util::ToolbarDivider();
+	Util::ToolbarDivider();  // NOT A PATCH: a divider after the copy button
 	const auto* changes = LayerChanges(editor.layer);
 	const bool empty = !changes || changes->Empty();
 	{

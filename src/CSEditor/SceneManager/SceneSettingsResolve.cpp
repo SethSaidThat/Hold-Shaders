@@ -903,7 +903,7 @@ void SceneSettingsManager::ResolveWeatherSettings(
 		blendAddress(address);
 	for (const auto& [address, _] : previousValues)
 		if (!currentValues.contains(address))
-			blendAddress(address);
+			blendAddress(address);  // NOT A PATCH: other addresses: those only the previous scene has
 }
 
 void SceneSettingsManager::ResolveLocationSettings(ResolvedSettingMap& resolved, PeriodSettingMap& periodValues,

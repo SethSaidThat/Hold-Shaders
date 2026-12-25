@@ -855,7 +855,7 @@ namespace
 					if (Util::IconButton("##edit", Icons::TI(ICON_TI_PENCIL), T(TKEY("location_edit_tooltip"), "Edit its settings"), opened))
 						OpenLocationWindow(target);
 					ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x);
-					ImGui::SetNextItemAllowOverlap();
+					ImGui::SetNextItemAllowOverlap();  // NOT A PATCH: belongs to the next button (remove)
 					if (Util::IconButton("##remove", SceneActionIcons::kDelete,
 							T(TKEY("location_remove_tooltip"), "Drops the location from the list along with the settings authored for it."),
 							false, Util::DestructiveIconColor()))
@@ -1169,7 +1169,7 @@ bool SceneSettingsUI::OpenCurrentLocationForSetting(const std::string& featureSh
 	const auto& targets = manager->GetCurrentLocationTargets();
 	if (targets.empty()) {
 		warn(T(TKEY("scene_override_location_unknown"),
-			"Can't tell where you are yet. Step into the world, then try again."));
+			"Can't tell where you are yet. Step into the world, then try again."));  // NOT A PATCH: an override needs a place, and there is none before a game is loaded
 		return false;
 	}
 

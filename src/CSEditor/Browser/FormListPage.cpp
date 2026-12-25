@@ -506,19 +506,19 @@ namespace
 		if (BrowserUI::ToggleChip("##OnlyFavorites", BrowserUI::StarIcon(true), state.favoriteCount, state.onlyFavorites, FavoriteColor(),
 				T(TKEY("favorites"), "Favorites")))
 			state.onlyFavorites = !state.onlyFavorites;
-		ImGui::SameLine();
+		ImGui::SameLine();  // NOT A PATCH: puts the next chip on the same row
 		if (BrowserUI::ToggleChip("##OnlyFlagged", BrowserUI::FlagIcon(true), state.flaggedCount, state.onlyFlagged, Util::Colors::GetWarning(),
 				T(TKEY("flagged"), "Flagged")))
 			state.onlyFlagged = !state.onlyFlagged;
-		ImGui::SameLine();
+		ImGui::SameLine();  // NOT A PATCH: puts the next chip on the same row
 		if (BrowserUI::ToggleChip("##OnlySaved", BrowserUI::GlyphIcon(Icons::TI(MenuIcons::kSave)), state.savedCount, state.onlySaved,
 				Util::Colors::GetInfo(), T(TKEY("filter_saved_tooltip"), "Saved: has a JSON override on disk")))
 			state.onlySaved = !state.onlySaved;
-		ImGui::SameLine();
+		ImGui::SameLine();  // NOT A PATCH: puts the next chip on the same row
 		if (BrowserUI::ToggleChip("##OnlyUnsaved", BrowserUI::DotIcon(), state.unsavedCount, state.onlyUnsaved, Util::Colors::GetWarning(),
 				T(TKEY("filter_unsaved_tooltip"), "Unsaved: edited since it was last saved")))
 			state.onlyUnsaved = !state.onlyUnsaved;
-		ImGui::SameLine();
+		ImGui::SameLine();  // NOT A PATCH: puts the next chip on the same row
 		if (BrowserUI::ToggleChip("##OnlyPreset", BrowserUI::GlyphIcon(Icons::TI(MenuIcons::kPresets)), state.presetCount, state.onlyPreset,
 				Util::Colors::GetInfo(), T(TKEY("filter_preset_tooltip"), "Preset: the active preset ships a file for it")))
 			state.onlyPreset = !state.onlyPreset;

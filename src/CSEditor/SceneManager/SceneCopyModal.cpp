@@ -912,7 +912,7 @@ namespace
 				ImGui::TableNextColumn();
 				if (line.kind != ListLine::Kind::Scene) {
 					if (to)
-						ImGui::TableNextColumn();
+						ImGui::TableNextColumn();  // NOT A PATCH: the second table column, only when there is one
 					ImGui::AlignTextToFramePadding();
 				}
 				switch (line.kind) {

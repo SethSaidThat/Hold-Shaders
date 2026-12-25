@@ -986,7 +986,7 @@ void PresetsPageRenderer::RenderThemeDetail()
 	ImGui::Spacing();
 	if (!info->description.empty())
 		ImGui::TextWrapped("%s", info->description.c_str());
-	ImGui::Spacing();
+	ImGui::Spacing();  // NOT A PATCH: space under the description
 
 	const bool active = globals::menu->GetSettings().SelectedThemePreset == info->name;
 	if (ApplyButton(T("menu.presets.apply_theme", "Apply Theme"), !active))
