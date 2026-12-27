@@ -1,4 +1,5 @@
 // Windows NG gameplay hooks, adapted from Seamless Skyrim (GPL-3.0-or-later).
+#include "Hooks.h"
 #include "FrameHooks.h"
 #include "Portal/CameraLimit.h"
 #include "Portal/StreetReload.h"
@@ -81,7 +82,7 @@ namespace FrameHooks
 			return;
 		}
 		REL::Relocation<std::uintptr_t> vtable{ RE::VTABLE_PlayerCharacter[0] };
-		PlayerUpdateHook::func = vtable.write_vfunc(0xAD, PlayerUpdateHook::Thunk);
+		Hooks::VFunc(vtable, 0xAD, PlayerUpdateHook::Thunk, PlayerUpdateHook::func);
 		// kDataLoaded can run on the loader thread.
 		SKSE::GetTaskInterface()->AddTask(WatchGameWindow);
 		logger::info("Windows NG: player update installed");

@@ -1353,11 +1353,11 @@ namespace Portal::NpcTravel
 	void Install()
 	{
 		REL::Relocation<std::uintptr_t> speedChannel{ RE::VTABLE_BSTAnimationGraphDataChannel_Actor_float_ActorSpeedChannel_[0] };
-		SpeedChannelHook::func = speedChannel.write_vfunc(0x1, SpeedChannelHook::Thunk);
+		Hooks::VFunc(speedChannel, 0x1, SpeedChannelHook::Thunk, SpeedChannelHook::func);
 		// MovementMessageActivateDoor's handler, its call that starts the activate idle at the door.
 		REL::Relocation<std::uintptr_t> site{ REL::RelocationID(36854, 37878), REL::Relocate(0x1A3, 0x1AA) };
 		Hooks::RequireCall(site.address(), REL::RelocationID(38289, 39255), "npc travel: door idle");
-		DoorIdleHook::func = SKSE::GetTrampoline().write_call<5>(site.address(), DoorIdleHook::Thunk);
+		Hooks::Call(SKSE::GetTrampoline(), site.address(), DoorIdleHook::Thunk, DoorIdleHook::func);
 	}
 
 	void BeginExit(RE::FormID source, RE::FormID destination)

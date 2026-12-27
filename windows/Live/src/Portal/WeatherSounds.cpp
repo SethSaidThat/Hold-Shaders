@@ -75,7 +75,7 @@ namespace Portal::WeatherSounds
 			{
 				REL::Relocation<std::uintptr_t> site{ REL::RelocationID(25688, 26235), REL::Relocate(a_se, a_ae) };
 				Hooks::RequireCall(site.address(), REL::RelocationID(25674, 26217), "weather sounds: sky sound volume");
-				func = SKSE::GetTrampoline().write_call<5>(site.address(), Thunk);
+				Hooks::Call(SKSE::GetTrampoline(), site.address(), Thunk, func);
 			}
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};

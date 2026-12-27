@@ -3845,6 +3845,6 @@ namespace Portal
 		// Protect only the cells held for glass and the player's scene graph.
 		// No grid reuse, deferred loading or suppression of cell events.
 		InstallUnloadHook();
-		AttachGraphHook::func = SKSE::GetTrampoline().write_call<5>(graphSite.address(), AttachGraphHook::Thunk);
+		Hooks::Call(SKSE::GetTrampoline(), graphSite.address(), AttachGraphHook::Thunk, AttachGraphHook::func);
 	}
 }

@@ -143,4 +143,25 @@ namespace Hooks
 	{
 		RequireTarget(reinterpret_cast<const std::uintptr_t*>(a_vtable)[a_index], a_function, a_what);
 	}
+
+	// Redirects a call or a vtable slot to a_thunk. a_original gets the function found there first:
+	// these go in at the main menu, where the loading screen's thread can run the hook before
+	// write_call or write_vfunc has returned what the hook has to call (D03d, F3272).
+	template <class Trampoline, class Thunk, class Original>
+	void Call(Trampoline& a_trampoline, std::uintptr_t a_site, Thunk a_thunk, Original& a_original)
+	{
+		std::int32_t displacement{};
+		std::memcpy(&displacement, reinterpret_cast<const void*>(a_site + 1), sizeof(displacement));
+		a_original = a_site + 5 + displacement;
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		a_trampoline.template write_call<5>(a_site, a_thunk);
+	}
+
+	template <class Thunk, class Original>
+	void VFunc(REL::Relocation<std::uintptr_t>& a_vtable, std::size_t a_index, Thunk a_thunk, Original& a_original)
+	{
+		a_original = reinterpret_cast<const std::uintptr_t*>(a_vtable.address())[a_index];
+		std::atomic_thread_fence(std::memory_order_seq_cst);
+		a_vtable.write_vfunc(a_index, a_thunk);
+	}
 }
