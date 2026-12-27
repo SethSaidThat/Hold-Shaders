@@ -27,9 +27,9 @@ int main()
 	using Portal::MemoryRoom, Portal::MemoryReading;
 	{
 		MemoryRoom room;
-		Check(room.Street() && room.AnotherRoom() && room.Rooms(4) == 4 && !room.LetOneGo(4, 4) && !room.Tidy(), "nothing readable: everything as before");
+		Check(room.Street(9) && room.AnotherRoom() && room.Rooms(4) == 4 && !room.LetOneGo(4, 4) && !room.Tidy(), "nothing readable: everything as before");
 		room.Read({ 40.f, 5.f, 10.f });
-		Check(room.Street() && room.AnotherRoom() && !room.LetOneGo(4, 4), "plenty left: street and four rooms, none let go");
+		Check(room.Street(9) && room.AnotherRoom() && !room.LetOneGo(4, 4), "plenty left: street and four rooms, none let go");
 	}
 	{
 		// 25 Dec 18:11-18:18 (F2883): 2.5 GB left, four rooms at most. The old rule only counted rooms.
@@ -43,13 +43,20 @@ int main()
 		std::printf("      25 Dec: old rule keeps 4 rooms at 2.5 GB; new: %d rooms, %.1f GB left\n", held, left);
 		Check(held < 4 && left >= MemoryRoom::kLow && !again, "25 Dec: rooms go until 4 GB are left, none comes back at once");
 		room.Read({ 2.5f, 7.5f, 9.9f });
-		Check(!room.Street() && !room.AnotherRoom() && room.Tidy(), "25 Dec: no street, no other room, released rooms are unloaded");
+		Check(!room.Street(9) && !room.AnotherRoom() && room.Tidy(), "25 Dec: no street, no other room, released rooms are unloaded");
 	}
 	{
 		// 27 Dec (F3272), from HOLDLOG: 13.7 GB before the street, 8.1 outside, then four rooms of 0.7.
 		MemoryRoom room;
 		room.Read({ 13.7f, 7.8f, 9.9f });
-		Check(room.Street(), "27 Dec in the inn: enough for the street, the windows stay live");
+		Check(room.Street(9), "27 Dec in the inn: enough for the street, the windows stay live");
+		room.Read({ 8.1f, 7.8f, 9.9f });
+		Check(room.Street(0) && room.Street(3), "27 Dec back into the inn: the street is still loaded, the windows are live again");
+		Check(!room.Street(9), "27 Dec into another town's inn: that street doesn't fit");
+		room.Read({ 3.9f, 7.8f, 9.9f });
+		Check(!room.Street(0), "almost nothing left: not even a loaded street");
+		room.Read({ 5.5f, 7.8f, 9.9f });
+		Check(!room.AnotherRoom() && room.OtherRoom() && !room.LetOneGo(2, 4), "between 5 and 7 GB: no extra room, a nearer one may take a farther one's place");
 		float left = 8.1f; int held = 0, turns = 0;
 		for (int i = 0; i < 40; ++i) {
 			room.Read({ left, 7.4f, 11.2f });

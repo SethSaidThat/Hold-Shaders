@@ -27,6 +27,8 @@ namespace Portal
 	public:
 		static constexpr float kStreet = 10.f;
 		static constexpr float kRoom = 7.f;
+		static constexpr float kSwap = 5.f;
+		static constexpr int   kStreetCells = 9;
 		static constexpr float kLow = 4.f;
 		static constexpr int   kRoomsOnFullCard = 2;
 
@@ -44,10 +46,18 @@ namespace Portal
 
 		const MemoryReading& Now() const { return now; }
 		bool CardFull() const { return cardFull; }
-		bool Street() const { return now.left >= kStreet; }
+		// Going back to a street, or in from it, most of its cells are often still
+		// loaded and cost nothing more. Only the ones to load have to fit.
+		bool Street(int a_toLoad) const
+		{
+			const int cells = std::clamp(a_toLoad, 0, kStreetCells);
+			return now.left >= kLow + (kStreet - kLow) * static_cast<float>(cells) / static_cast<float>(kStreetCells);
+		}
 		// How many rooms may be loaded at once. A full card keeps the nearest.
 		int Rooms(int a_setting) const { return cardFull ? std::min(a_setting, kRoomsOnFullCard) : a_setting; }
 		bool AnotherRoom() const { return now.left >= kRoom; }
+		// A nearer room in place of a farther one: a little over the line where rooms go.
+		bool OtherRoom() const { return now.left >= kSwap; }
 		bool LetOneGo(int a_held, int a_setting) const { return a_held > 0 && (now.left < kLow || a_held > Rooms(a_setting)); }
 		// Skyrim keeps the last few rooms loaded after they were let go. Short
 		// of memory, they are unloaded without waiting for others to push them out.
