@@ -429,6 +429,9 @@ namespace Portal
 		// Main thread, after releasing our spaces on a save load or direct quit.
 		// ResetGame owns the teardown order when returning to the main menu.
 		static void UnloadDetachedExteriors();
+		// Main thread: a room let go of a while ago, unloaded the way the engine unloads the one that
+		// falls off the end of its buffer of recent interiors. False: not (or no longer) its turn.
+		static bool UnloadReleasedRoom(RE::FormID a_cell);
 		static void ForgetExteriorHistory();
 		// Persistent references' 3D hung under our exterior cells (see AttachOne).
 		std::vector<RE::NiPointer<RE::NiAVObject>> borrowedPersistent;

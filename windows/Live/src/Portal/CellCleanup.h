@@ -44,6 +44,18 @@ namespace Portal::CellCleanup
 		std::unordered_set<std::uint32_t> worlds;
 	};
 
+	// One room out of the buffer of recent interiors, the older ones after it
+	// moved up, as the engine keeps them. False: it isn't in there.
+	template <class Cell>
+	bool TakeOut(std::span<Cell*> a_buffer, const Cell* a_cell)
+	{
+		const auto entry = a_cell ? std::ranges::find(a_buffer, a_cell) : a_buffer.end();
+		if (entry == a_buffer.end()) return false;
+		std::move(entry + 1, a_buffer.end(), entry);
+		a_buffer.back() = nullptr;
+		return true;
+	}
+
 	// Only remove buffer entries for cells we will unload. The engine stops at
 	// the first empty buffer slot, but its grid can have gaps anywhere.
 	template <class Cell>

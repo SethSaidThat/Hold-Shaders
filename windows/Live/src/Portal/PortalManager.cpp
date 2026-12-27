@@ -22,6 +22,7 @@
 #include "Portal/ItemTravel.h"
 #include "Portal/LightOcclusion.h"
 #include "Portal/LightScene.h"
+#include "Portal/MemoryRead.h"
 #include "Portal/MergedCull.h"
 #include "Portal/NpcTravel.h"
 #include "Portal/ActorScope.h"
@@ -186,6 +187,22 @@ namespace
 	// Whiterun's market, more for a room whose 3D has to be loaded).
 	constexpr float                 kWarmAttachSeconds = 0.5f;
 	float                           warmAttachTimer = 0.0f;
+	// What the PC has left, read once a second (MemoryRoom): whether a street or another room may be
+	// loaded, and whether one goes. One at a time, with time between for its memory to come back.
+	Portal::MemoryRoom              memory;
+	constexpr float                 kMemoryReadSeconds = 1.0f;
+	constexpr float                 kMemoryLetGoSeconds = 4.0f;
+	float                           memoryReadTimer = 0.0f;
+	float                           memoryLetGoTimer = 0.0f;
+	const char*                     memorySaid = "";
+	// Rooms let go of, by form ID, and how long until they may be unloaded (UnloadLeft).
+	struct LeftRoom
+	{
+		RE::FormID cell = 0;
+		float      wait = 0.0f;
+	};
+	std::vector<LeftRoom>           leftRooms;
+	constexpr float                 kLeftRoomSeconds = 3.0f;
 	// [Portals] iShownRooms: how many rooms behind doors are active at once, the shown one
 	// (the nearest door's) included: kept loaded (warm), and those whose door is open drawn in their
 	// doorway beside it, as many as the render backend can mask (Render::Backend::MergedRooms).
@@ -3701,6 +3718,46 @@ namespace Portal::Manager
 			}
 		}
 
+		// Said when it changes, not every second.
+		void SayMemory(const char* a_what)
+		{
+			if (std::string_view(memorySaid) == a_what) return;
+			memorySaid = a_what;
+			const auto& now = memory.Now();
+			logger::info("memory: {} ({:.1f} GB left, card {:.1f} of {:.1f} GB, {} room(s) loaded)", a_what, now.left, now.cardUsed, now.cardBudget, warm.size());
+		}
+
+		void ReadMemoryNow(float a_delta)
+		{
+			memoryLetGoTimer = std::max(0.f, memoryLetGoTimer - a_delta);
+			memoryReadTimer -= a_delta;
+			if (memoryReadTimer > 0.f) return;
+			memoryReadTimer = kMemoryReadSeconds;
+			memory.Read(Portal::ReadMemory());
+		}
+
+		// Short of memory, a room let go of doesn't wait for three others to push it out of the
+		// engine's buffer of recent interiors. One a frame, a moment after its detach.
+		void UnloadLeft(float a_delta)
+		{
+			for (auto& room : leftRooms) room.wait -= a_delta;
+			// Attached again (by us or by the engine), or unloaded by the engine: no longer ours to follow.
+			std::erase_if(leftRooms, [](const LeftRoom& a_room) {
+				const auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(a_room.cell);
+				return !cell || RemoteCell::Holds(cell) || cell->cellState.get() != RE::TESObjectCELL::CellState::kUnattached;
+			});
+			if (!memory.Tidy()) return;
+			const auto due = std::ranges::find_if(leftRooms, [](const LeftRoom& a_room) { return a_room.wait <= 0.f; });
+			if (due == leftRooms.end()) return;
+			const auto id = due->cell;
+			if (RemoteCell::UnloadReleasedRoom(id)) {
+				leftRooms.erase(due);
+				logger::info("memory: room {:08X} unloaded, {:.1f} GB were left", id, memory.Now().left);
+			} else {
+				due->wait = kLeftRoomSeconds;
+			}
+		}
+
 		// The interiors to keep warm: the nearest of warmTargets within a_reach, as many as there is
 		// room for beside the shown space, not that one.
 		std::vector<RE::FormID> WarmWanted(float a_reach)
@@ -3715,7 +3772,7 @@ namespace Portal::Manager
 				if (timedOutRooms.Blocks(target.cell) || WaitingForHallPlacement(target.cell) || (street && !Portal::Render::HasStreetWindows(target.cell))) {
 					continue;
 				}
-				if (std::cmp_greater_equal(wanted.size() + reservedDoorSlots, shownRoomsSetting)) {
+				if (std::cmp_greater_equal(wanted.size() + reservedDoorSlots, memory.Rooms(shownRoomsSetting))) {
 					break;
 				}
 				if (target.distance <= a_reach && (!shown || shown->cell->GetFormID() != target.cell)) {
@@ -3813,6 +3870,12 @@ namespace Portal::Manager
 				LetGoWarm(std::ranges::max_element(warm, {}, [](const Portal::RemoteCell& a_space) { return WarmRankOf(a_space.Cell()->GetFormID()); }),
 					"fewer kept");
 			}
+			if (memoryLetGoTimer <= 0.f && memory.LetOneGo(static_cast<int>(warm.size()), shownRoomsSetting)) {
+				memoryLetGoTimer = kMemoryLetGoSeconds;
+				SayMemory(memory.CardFull() ? "the card is full, the farthest room goes" : "almost none left, the farthest room goes");
+				LetGoWarm(std::ranges::max_element(warm, {}, [](const Portal::RemoteCell& a_space) { return WarmRankOf(a_space.Cell()->GetFormID()); }),
+					"short of memory");
+			}
 			for (auto it = warm.begin(); it != warm.end();) {
 				if (!it->Healthy()) {
 					it = LetGoWarm(it, "no longer attached under its scene");
@@ -3860,10 +3923,14 @@ namespace Portal::Manager
 			if (!cell) {
 				return;
 			}
+			if (!memory.AnotherRoom()) {
+				SayMemory("too little left for another room, its windows wait");
+				return;
+			}
 			// No room: the farthest kept room makes way, only for a door clearly nearer than its own.
 			// Running along a street the order changes all the time; let go for every change, rooms
 			// were attached and let go again a fifth of a second later.
-			if (std::cmp_greater_equal(warm.size() + reservedDoorSlots, shownRoomsSetting)) {
+			if (std::cmp_greater_equal(warm.size() + reservedDoorSlots, memory.Rooms(shownRoomsSetting))) {
 				const auto farthest = std::ranges::max_element(warm, {}, [](const Portal::RemoteCell& a_space) { return WarmRankOf(a_space.Cell()->GetFormID()); });
 				if (farthest == warm.end() || WarmRankOf(*next) + kSwitchMargin >= WarmRankOf(farthest->Cell()->GetFormID())) {
 					return;
@@ -3871,6 +3938,7 @@ namespace Portal::Manager
 				LetGoWarm(farthest, "a nearer door");
 			}
 			warmAttachTimer = kWarmAttachSeconds;
+			SayMemory("enough for the rooms nearby");
 			const auto         started = std::chrono::steady_clock::now();
 			Portal::RemoteCell space;
 			bool attachedKept = false;
@@ -4043,6 +4111,10 @@ namespace Portal::Manager
 			    (separate && remote.Attached() && (!remote.Cell() || !remote.Cell()->IsInteriorCell()))) {
 				return;
 			}
+			if (!memory.Street()) {
+				SayMemory("too little left for the street, the windows of this room wait");
+				return;
+			}
 			// A persistent disabled door may belong to the world's holding
 			// cell, which has no grid coordinates. Load at the measured pane.
 			auto* world = RE::TESForm::LookupByID<RE::TESWorldSpace>(facade->world);
@@ -4060,6 +4132,7 @@ namespace Portal::Manager
 				failedCooldown = kRetryCooldown;
 				return;
 			}
+			SayMemory("enough for the street");
 			auto& view = separate ? guardView : windowStreet;
 			view = Active{ facade->inside, facade->outside, cell, space.Generation() };
 			StreetLOD::Show(cell, facade->toStreet, false);
@@ -4120,6 +4193,8 @@ namespace Portal::Manager
 		Portal::Render::ForgetExteriorWeather();
 		arrivalPath.Clear();
 		ReleaseAll(a_reason, 3.0f);
+		// The load unloads the buffered rooms itself.
+		leftRooms.clear();
 		// Cells kept attached across a crossing (for up to 3 s) stayed attached through a load,
 		// which crashed it (ENGINE.md, Crossing).
 		Portal::RemoteCell::ForgetWorld();
@@ -6271,6 +6346,11 @@ namespace
 		}
 		logger::info("portal: let go of {}, kept behind its door ({})", Probe::DescribeCell(a_space->Cell()), a_why);
 		arrivalPath.Retire(*a_space);
+		// A room that timed out can still have work on its way; the engine unloads that one.
+		if (const auto* cell = a_space->Cell(); cell && cell->IsInteriorCell() && !timedOutRooms.Blocks(cell->GetFormID())) {
+			std::erase_if(leftRooms, [&](const LeftRoom& a_room) { return a_room.cell == cell->GetFormID(); });
+			leftRooms.push_back({ cell->GetFormID(), kLeftRoomSeconds });
+		}
 		a_space->Release();
 		return warm.erase(a_space);
 	}

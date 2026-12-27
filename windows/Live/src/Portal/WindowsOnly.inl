@@ -16,6 +16,8 @@ void Update(float a_delta)
         RemoteCell::HangHandedPersistent();
     }
     if (attachHoldoff > 0.f || player->GetPlayerRuntimeData().queuedTargetLoc.isValid) return;
+    ReadMemoryNow(a_delta);
+    UnloadLeft(a_delta);
 
     // A cell can span hundreds of windows. Rescan the nearby surveyed
     // geometry four times a second, but render the visible glass every frame.

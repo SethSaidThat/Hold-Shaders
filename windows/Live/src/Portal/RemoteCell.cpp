@@ -3795,6 +3795,30 @@ namespace Portal
 		}
 	}
 
+	bool RemoteCell::UnloadReleasedRoom(RE::FormID a_cell)
+	{
+		auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(a_cell);
+		auto* tes = RE::TES::GetSingleton();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		const auto* size = RE::GetINISetting("uInterior Cell Buffer:General");
+		if (!cell || !cell->IsInteriorCell() || !tes || !tes->interiorBuffer || !size || !player || !player->GetParentCell() || player->GetParentCell() == cell ||
+		    tes->interiorCell == cell || Holds(cell) || cell->cellState.get() != CellState::kUnattached) {
+			return false;
+		}
+		// Work still on its way into the room finishes first.
+		if (const auto* data = cell->GetRuntimeData().loadedData; !data || data->queuedRefCount != 0 || data->criticalQueuedRefCount != 0) {
+			return false;
+		}
+		// Only one that is in the buffer, and out of it first: the engine's own eviction (ID 13435
+		// + 0x7C) unloads the last entry and moves the others over it, so none is unloaded twice.
+		if (!CellCleanup::TakeOut(std::span{ tes->interiorBuffer, size->data.u }, cell)) {
+			return false;
+		}
+		REL::Relocation<void (*)(RE::TES*, RE::TESObjectCELL*)> unloadCell{ REL::RelocationID(13623, 13721) };
+		unloadCell(tes, cell);
+		return true;
+	}
+
 	bool RemoteCell::Holds(const RE::TESObjectCELL* a_cell)
 	{
 		return a_cell && (std::ranges::find(held, a_cell) != held.end() || std::ranges::find(keptGrid, a_cell) != keptGrid.end() || a_cell == handedRoom);
