@@ -3165,7 +3165,7 @@ namespace
 				logger::warn("portal: unrecognized shutdown call, leaving it unchanged");
 				return;
 			}
-			func = SKSE::GetTrampoline().write_call<5>(site.address(), Thunk);
+			Hooks::Call(SKSE::GetTrampoline(), site.address(), Thunk, func);
 		}
 
 		static inline REL::Relocation<decltype(Thunk)> func;

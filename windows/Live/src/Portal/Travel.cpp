@@ -794,9 +794,9 @@ namespace Portal::Travel
 		static LoadingScreenSink loadingScreen;
 		RE::UI::GetSingleton()->AddEventSink<RE::MenuOpenCloseEvent>(&loadingScreen);
 		Hooks::RequireCall(endOfFrame.address(), kFrameEnd, "windows: remote physics after the frame jobs");
-		ProcessTeleportHook::func = SKSE::GetTrampoline().write_call<5>(site.address(), ProcessTeleportHook::Thunk);
-		CenterOnCellTeleportHook::func = SKSE::GetTrampoline().write_call<5>(centerOnCell.address(), CenterOnCellTeleportHook::Thunk);
-		EndOfFrameHook::func = SKSE::GetTrampoline().write_call<5>(endOfFrame.address(), EndOfFrameHook::Thunk);
+		Hooks::Call(SKSE::GetTrampoline(), site.address(), ProcessTeleportHook::Thunk, ProcessTeleportHook::func);
+		Hooks::Call(SKSE::GetTrampoline(), centerOnCell.address(), CenterOnCellTeleportHook::Thunk, CenterOnCellTeleportHook::func);
+		Hooks::Call(SKSE::GetTrampoline(), endOfFrame.address(), EndOfFrameHook::Thunk, EndOfFrameHook::func);
 		logger::info("windows: pre-travel scene release and end-of-frame physics installed");
 	}
 

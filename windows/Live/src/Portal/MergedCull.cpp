@@ -734,14 +734,14 @@ namespace Portal::MergedCull
 	{
 		REL::Relocation<std::uintptr_t> vtable{ REL::RelocationID(287733, 238170) };
 		Hooks::RequireVfunc(vtable.address(), 0x34, REL::RelocationID(74147, 75886), "portal: BSMultiBoundRoom's OnVisible (ID 75886)");
-		RoomCullHook::func = vtable.write_vfunc(0x34, RoomCullHook::Thunk);
+		Hooks::VFunc(vtable, 0x34, RoomCullHook::Thunk, RoomCullHook::func);
 		// A renderer can replace either vtable independently. Keep each
 		// original handler paired with the class that supplied it.
 		const auto install = []<unsigned Slot>(REL::RelocationID vtableId) {
 			REL::Relocation<std::uintptr_t> processVtable{ vtableId };
 			Hooks::RequireVfunc(processVtable.address(), 0x16, REL::RelocationID(74804, 76553),
 				std::format("portal: a culling process's Process (vtable ID {}, ID 76553)", vtableId.id()));
-			ProcessHook<Slot>::func = processVtable.write_vfunc(0x16, ProcessHook<Slot>::Thunk);
+			Hooks::VFunc(processVtable, 0x16, ProcessHook<Slot>::Thunk, ProcessHook<Slot>::func);
 		};
 		install.operator()<0>(REL::RelocationID(288074, 238422));
 		install.operator()<1>(REL::RelocationID(242858, 196460));

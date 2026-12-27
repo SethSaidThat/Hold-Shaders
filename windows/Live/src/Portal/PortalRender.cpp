@@ -4758,11 +4758,11 @@ namespace Portal::Render
 		PrepareWindows();
 		Prewarm();
 		auto& chain = SKSE::GetTrampoline();
-		DrawPassHook::func = chain.write_call<5>(drawPass.address(), DrawPassHook::Thunk);
-		RefractionPassesHook::func = chain.write_call<5>(refraction.address(), RefractionPassesHook::Thunk);
-		WorldDepthTargetHook::func = chain.write_call<5>(worldDepth.address(), WorldDepthTargetHook::Thunk);
-		SharedPlayerHook::func = chain.write_call<5>(playerView.address(), SharedPlayerHook::Thunk);
-		SharedWindowHook::func = chain.write_call<5>(site.address(), SharedWindowHook::Thunk);
+		Hooks::Call(chain, drawPass.address(), DrawPassHook::Thunk, DrawPassHook::func);
+		Hooks::Call(chain, refraction.address(), RefractionPassesHook::Thunk, RefractionPassesHook::func);
+		Hooks::Call(chain, worldDepth.address(), WorldDepthTargetHook::Thunk, WorldDepthTargetHook::func);
+		Hooks::Call(chain, playerView.address(), SharedPlayerHook::Thunk, SharedPlayerHook::func);
+		Hooks::Call(chain, site.address(), SharedWindowHook::Thunk, SharedWindowHook::func);
 		return true;
 	}
 
@@ -4812,21 +4812,21 @@ namespace Portal::Render
 		// the first rendering hook is installed.
 		ActorCullHook::Install(true);
 		PrecipitationUpdateHook::Install(true);
-		RenderWorldHook::func = trampoline.write_call<5>(renderWorld.address(), RenderWorldHook::Thunk);
-		VolumetricTargetsHook::func = trampoline.write_call<5>(volumetricFree.address(), VolumetricTargetsHook::Thunk);
+		Hooks::Call(trampoline, renderWorld.address(), RenderWorldHook::Thunk, RenderWorldHook::func);
+		Hooks::Call(trampoline, volumetricFree.address(), VolumetricTargetsHook::Thunk, VolumetricTargetsHook::func);
 		ActorCullHook::Install(false);
 		PrecipitationUpdateHook::Install(false);
-		RenderPlayerViewHook::func = trampoline.write_call<5>(playerView.address(), RenderPlayerViewHook::Thunk);
-		DrawPassHook::func = trampoline.write_call<5>(drawPass.address(), DrawPassHook::Thunk);
-		BlendedWorldHook::func = trampoline.write_call<5>(blended.address(), BlendedWorldHook::Thunk);
+		Hooks::Call(trampoline, playerView.address(), RenderPlayerViewHook::Thunk, RenderPlayerViewHook::func);
+		Hooks::Call(trampoline, drawPass.address(), DrawPassHook::Thunk, DrawPassHook::func);
+		Hooks::Call(trampoline, blended.address(), BlendedWorldHook::Thunk, BlendedWorldHook::func);
 		for (const auto& [caller, offset] : fadeLevels) {
-			FadeLevelHook::func = trampoline.write_call<5>(caller.address() + offset, FadeLevelHook::Thunk);
+			Hooks::Call(trampoline, caller.address() + offset, FadeLevelHook::Thunk, FadeLevelHook::func);
 		}
 		for (const auto& [caller, offset] : refFades) {
-			RefFadeHook::func = trampoline.write_call<5>(caller.address() + offset, RefFadeHook::Thunk);
+			Hooks::Call(trampoline, caller.address() + offset, RefFadeHook::Thunk, RefFadeHook::func);
 		}
-		RefractionPassesHook::func = trampoline.write_call<5>(refraction.address(), RefractionPassesHook::Thunk);
-		WorldDepthTargetHook::func = trampoline.write_call<5>(worldDepth.address(), WorldDepthTargetHook::Thunk);
+		Hooks::Call(trampoline, refraction.address(), RefractionPassesHook::Thunk, RefractionPassesHook::func);
+		Hooks::Call(trampoline, worldDepth.address(), WorldDepthTargetHook::Thunk, WorldDepthTargetHook::func);
 		logger::info("portal: render hooks installed");
 	}
 
