@@ -323,6 +323,14 @@ public:
 	/** @brief Creates GPU buffers, compute shaders, and constant buffers for clustered lighting. */
 	virtual void SetupResources() override;
 
+	// hold.30 (F2738, reports 1036 and 1128, SkyrimSE+155757A), as SeamlessSkyrim's own patches do since its de202e07d:
+	// a doorway or window view's lights are held for the frame, because the plugin may drop one between two passes. They are
+	// let go with the frame, not at the next view's first shape: that comes after its cull, and a light freed there is still
+	// in the render passes just built (the mist outside Solitude's smithy read it).
+	eastl::vector<RE::NiPointer<RE::BSLight>> seamlessHeldLights;
+	/** @brief The frame is over (after Present, before the next cull): lets the held lights of its views go. */
+	virtual void Reset() override { seamlessHeldLights.clear(); }
+
 	virtual void SaveSettings(json& o_json) override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

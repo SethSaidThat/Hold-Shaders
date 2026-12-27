@@ -162,3 +162,10 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   above (`UnderRoof`); before, only things within the snow's own height were seen.
 - Unified Water and Upscaling: when the water flowmap is made again, the log says on which thread, and lists the next 120
   frames shown through the DirectX 12 swap chain. Logging only.
+
+## 26 Dec 2026, SethSaidThat (Modhold), hold.30
+
+- Light Limit Fix: the lights of a doorway or window view are held for the frame and let go at its end (`seamlessHeldLights`,
+  `Reset`), as Seamless Skyrim's own Community Shaders patches do since its commit de202e07d. Before, they were let go in the
+  middle of the next view's draw, and a light freed there was still in the render passes just built (card F2738,
+  BSEffectShader::SetupGeometry, SkyrimSE+155757A).
