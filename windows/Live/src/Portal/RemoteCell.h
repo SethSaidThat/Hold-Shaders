@@ -432,6 +432,9 @@ namespace Portal
 		// Main thread: a room let go of a while ago, unloaded the way the engine unloads the one that
 		// falls off the end of its buffer of recent interiors. False: not (or no longer) its turn.
 		static bool UnloadReleasedRoom(RE::FormID a_cell);
+		// How many of the cells a street at these coordinates attaches still have to be loaded.
+		// Looks only; nothing is read from disk.
+		[[nodiscard]] static int StreetCellsToLoad(RE::TESWorldSpace* a_world, std::int16_t a_x, std::int16_t a_y);
 		static void ForgetExteriorHistory();
 		// Persistent references' 3D hung under our exterior cells (see AttachOne).
 		std::vector<RE::NiPointer<RE::NiAVObject>> borrowedPersistent;

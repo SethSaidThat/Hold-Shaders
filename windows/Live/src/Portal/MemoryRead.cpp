@@ -31,9 +31,9 @@ namespace
 			}
 			ULARGE_INTEGER whole{}, free{};
 			if (!GetDiskFreeSpaceExW(drive, nullptr, &whole, &free)) return 0.f;
-			// With several files their present sizes aren't told apart here: the whole
-			// counts for the first, so the growth comes out too low, never too high.
-			most += Portal::LargestPageFile(setting.most, a_ram, Gigabytes(whole.QuadPart), Gigabytes(free.QuadPart), files++ ? 0.f : a_current);
+			// Several files: their present sizes aren't told apart here. No growth is counted.
+			if (++files > 1) return 0.f;
+			most = Portal::LargestPageFile(setting.most, a_ram, Gigabytes(whole.QuadPart), Gigabytes(free.QuadPart), a_current);
 		}
 		return std::max(0.f, most - a_current);
 	}

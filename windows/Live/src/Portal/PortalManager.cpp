@@ -3923,22 +3923,19 @@ namespace Portal::Manager
 			if (!cell) {
 				return;
 			}
-			if (!memory.AnotherRoom()) {
-				SayMemory("too little left for another room, its windows wait");
-				return;
-			}
 			// No room: the farthest kept room makes way, only for a door clearly nearer than its own.
 			// Running along a street the order changes all the time; let go for every change, rooms
 			// were attached and let go again a fifth of a second later.
-			if (std::cmp_greater_equal(warm.size() + reservedDoorSlots, memory.Rooms(shownRoomsSetting))) {
+			if (!memory.AnotherRoom() || std::cmp_greater_equal(warm.size() + reservedDoorSlots, memory.Rooms(shownRoomsSetting))) {
+				if (!memory.AnotherRoom()) SayMemory("too little left for another room, only the nearest windows are live");
 				const auto farthest = std::ranges::max_element(warm, {}, [](const Portal::RemoteCell& a_space) { return WarmRankOf(a_space.Cell()->GetFormID()); });
-				if (farthest == warm.end() || WarmRankOf(*next) + kSwitchMargin >= WarmRankOf(farthest->Cell()->GetFormID())) {
+				if (farthest == warm.end() || !memory.OtherRoom() || WarmRankOf(*next) + kSwitchMargin >= WarmRankOf(farthest->Cell()->GetFormID())) {
 					return;
 				}
 				LetGoWarm(farthest, "a nearer door");
 			}
 			warmAttachTimer = kWarmAttachSeconds;
-			SayMemory("enough for the rooms nearby");
+			if (memory.AnotherRoom()) SayMemory("enough for the rooms nearby");
 			const auto         started = std::chrono::steady_clock::now();
 			Portal::RemoteCell space;
 			bool attachedKept = false;
@@ -4111,10 +4108,6 @@ namespace Portal::Manager
 			    (separate && remote.Attached() && (!remote.Cell() || !remote.Cell()->IsInteriorCell()))) {
 				return;
 			}
-			if (!memory.Street()) {
-				SayMemory("too little left for the street, the windows of this room wait");
-				return;
-			}
 			// A persistent disabled door may belong to the world's holding
 			// cell, which has no grid coordinates. Load at the measured pane.
 			auto* world = RE::TESForm::LookupByID<RE::TESWorldSpace>(facade->world);
@@ -4122,6 +4115,10 @@ namespace Portal::Manager
 				return;
 			}
 			const auto grid = [](float p) { return static_cast<std::int16_t>(std::floor(p / 4096.f)); };
+			if (!memory.Street(RemoteCell::StreetCellsToLoad(world, grid(facade->point.x), grid(facade->point.y)))) {
+				SayMemory("too little left for the street, the windows of this room wait");
+				return;
+			}
 			auto* cell = Portal::StreetLOD::ReadCell(world, grid(facade->point.x), grid(facade->point.y));
 			if (!cell || cell->IsInteriorCell() || !cell->GetCoordinates() || cell->GetRuntimeData().worldSpace != world ||
 			    (failedCell == cell->GetFormID() && failedCooldown > 0.f) || !RemoteCell::Read(cell)) {

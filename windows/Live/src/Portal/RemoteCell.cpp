@@ -3795,6 +3795,20 @@ namespace Portal
 		}
 	}
 
+	int RemoteCell::StreetCellsToLoad(RE::TESWorldSpace* a_world, std::int16_t a_x, std::int16_t a_y)
+	{
+		int missing = 0;
+		for (int dy = -kNeighbourRadius; dy <= kNeighbourRadius; ++dy) {
+			for (int dx = -kNeighbourRadius; dx <= kNeighbourRadius; ++dx) {
+				const auto it = a_world->cellMap.find(RE::CellID(static_cast<std::int16_t>(a_y + dy), static_cast<std::int16_t>(a_x + dx)));
+				auto*      cell = it != a_world->cellMap.end() ? it->second : nullptr;
+				// As Attach tells a cell still loaded from one it has to build.
+				if (!cell || !cell->GetRuntimeData().loadedData || !Cell3D(cell)) ++missing;
+			}
+		}
+		return missing;
+	}
+
 	bool RemoteCell::UnloadReleasedRoom(RE::FormID a_cell)
 	{
 		auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(a_cell);
