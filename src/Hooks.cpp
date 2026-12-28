@@ -913,6 +913,19 @@ namespace Hooks
 			if (a_msg == WM_CLOSE) {
 				globals::OnGameWindowClose();
 			}
+			// Hold Shaders (F3333): for a minimized window Windows reports the size of its title bar stub (160x28). The game takes that
+			// as a new window size and rebuilds every render target from the empty client area, at 8x8, which crashed Screen Space
+			// Reflections. A minimized window has no new size: the message ends here with the game's own answer, and the buffers stay.
+			if (a_msg == WM_WINDOWPOSCHANGED) {
+				static bool wasMinimized = false;
+				const bool minimized = IsIconic(a_hwnd) != FALSE;
+				if (minimized != wasMinimized) {
+					wasMinimized = minimized;
+					logger::info("Game window {}", minimized ? "minimized, the render targets keep their size" : "back from minimized");
+				}
+				if (minimized)
+					return 0;
+			}
 			return func(a_hwnd, a_msg, a_wParam, a_lParam);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;

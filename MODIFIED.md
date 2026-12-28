@@ -169,3 +169,9 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   `Reset`), as Seamless Skyrim's own Community Shaders patches do since its commit de202e07d. Before, they were let go in the
   middle of the next view's draw, and a light freed there was still in the render passes just built (card F2738,
   BSEffectShader::SetupGeometry, SkyrimSE+155757A).
+
+## 27 Dec 2026, SethSaidThat (Modhold), hold.31
+
+- Window handler (`src/Hooks.cpp`): `WM_WINDOWPOSCHANGED` of a minimized window ends in our hook with the game's own answer (0). The game
+  took the 160x28 that Windows reports for it as a new window size and rebuilt all render targets at 8x8, where Screen Space
+  Reflections' 7 mips can't be made (E_INVALIDARG, card F3333).
