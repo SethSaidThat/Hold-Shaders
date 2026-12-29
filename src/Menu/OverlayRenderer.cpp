@@ -356,7 +356,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 
 	const uint32_t effectFailed = GetFailedEffectCount();
 
-	return !((shaderCache->IsCompiling() && (!shaderCache->backgroundCompilation || shaderCache->IsShowBackgroundOverlay())) ||
+	return !((shaderCache->IsCompiling() && shaderCache->ShowsCompilePopup()) ||
 			 Menu::GetSingleton()->IsOpen() ||
 			 Menu::GetSingleton()->openFade > 0.0f ||
 			 SetupRenderer::ShouldShowFirstTimeSetup() ||
@@ -434,7 +434,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 	const uint32_t effectFailed = GetFailedEffectCount();
 	const bool showFailures = (failed && !hide) || effectFailed;
-	const bool compiling = shaderCache->IsCompiling() && (!shaderCache->backgroundCompilation || shaderCache->IsShowBackgroundOverlay());
+	const bool compiling = shaderCache->IsCompiling() && shaderCache->ShowsCompilePopup();
 	if (!compiling && !showFailures && !renderDocAvailable)
 		return;
 
@@ -480,7 +480,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 				{ { "key", keyIdToString(Menu::GetSingleton()->GetSettings().SkipCompilationKey) } },
 				"Press {key} to proceed without completing shader compilation.");
 			ImGui::TextUnformatted(skipShadersText.c_str());
-			ImGui::TextUnformatted(T("overlay.uncompiled_warning", "WARNING: Uncompiled shaders will have visual errors or cause stuttering when loading."));
+			ImGui::TextUnformatted(T("overlay.uncompiled_warning", "The rest is built while you play. Until then, some things can look wrong or stutter."));
 		}
 	}
 

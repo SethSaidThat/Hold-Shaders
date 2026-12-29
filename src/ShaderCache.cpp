@@ -1989,7 +1989,7 @@ namespace SIE
 	RE::BSGraphics::VertexShader* ShaderCache::GetVertexShader(const RE::BSShader& shader,
 		uint32_t descriptor, bool a_precompile)
 	{
-		if (a_precompile && backgroundCompilation)
+		if (a_precompile && !AcceptsPrecompile())
 			return nullptr;
 		if (!SShaderCache::ResolveImageSpaceDescriptor(shader, descriptor)) {
 			return nullptr;
@@ -2039,7 +2039,7 @@ namespace SIE
 	RE::BSGraphics::PixelShader* ShaderCache::GetPixelShader(const RE::BSShader& shader,
 		uint32_t descriptor, bool a_precompile)
 	{
-		if (a_precompile && backgroundCompilation)
+		if (a_precompile && !AcceptsPrecompile())
 			return nullptr;
 		auto state = globals::state;
 
@@ -2811,7 +2811,17 @@ namespace SIE
 			// Serialize with WaitTake's predicate check and transition into wait.
 			std::scoped_lock lock{ compilationSet.compilationMutex };
 			backgroundCompilation = value;
-			if (value) {
+			// Hold Shaders hold.32 (F3532): a skipped startup wait keeps its shaders. Dropping them left the disk cache unfinished,
+			// so every later start had to go on building where the last one was skipped.
+			if (value && finishStartupPass) {
+				// What the game already asked for goes before the rest of the pass.
+				for (auto it = compilationSet.availableTasks.begin(); it != compilationSet.availableTasks.end();) {
+					const auto next = std::next(it);
+					if (!it->IsPrecompile())
+						compilationSet.demandedTasks.insert(compilationSet.availableTasks.extract(it));
+					it = next;
+				}
+			} else if (value) {
 				// Background mode compiles on demand: drop startup precompiles no draw has asked for yet.
 				// Demanded tasks and work already started are kept.
 				for (auto it = compilationSet.availableTasks.begin(); it != compilationSet.availableTasks.end();) {
@@ -2833,6 +2843,28 @@ namespace SIE
 			}
 		}
 		compilationSet.conditionVariable.notify_one();
+	}
+
+	void ShaderCache::SkipStartupWait()
+	{
+		if (backgroundCompilation)
+			return;
+		const uint64_t total = compilationSet.totalTasks;
+		const uint64_t done = compilationSet.completedTasks + compilationSet.failedTasks;
+		logger::info("[ShaderCache] Startup wait skipped with {} of {} shaders left; they are built behind the game", total > done ? total - done : 0, total);
+		finishStartupPass = true;
+		SetBackgroundCompilation(true);
+	}
+
+	void ShaderCache::LogStartupPass()
+	{
+		const uint64_t total = compilationSet.totalTasks;
+		const uint64_t completed = compilationSet.completedTasks;
+		const uint64_t failed = compilationSet.failedTasks;
+		const uint64_t fromDisk = compilationSet.diskHitTasks;
+		const uint64_t done = completed + failed;
+		logger::info("[ShaderCache] Startup shaders: {} in all, {} read from disk, {} built, {} failed, {} left", total, fromDisk,
+			completed > fromDisk ? completed - fromDisk : 0, failed, total > done ? total - done : 0);
 	}
 
 	void ShaderCache::DeleteDiskCache()
@@ -3703,11 +3735,21 @@ namespace SIE
 		std::unique_lock lock(compilationMutex);
 		if (!conditionVariable.wait(
 				lock, stoken,
-				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !pendingAuxTasks.empty()) &&
-			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
-			                                    // decrements under this mutex before notifying the waiter.
-			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
-			                                        (!shaderCache.backgroundCompilation ? shaderCache.compilationThreadCount : shaderCache.backgroundCompilationThreadCount); })) {
+				[this, &shaderCache]() {
+					// Count matrix and auxiliary tasks; ReleaseDispatchSlot()
+					// decrements under this mutex before notifying the waiter.
+					const auto inFlight = static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed));
+					const bool needed = !demandedTasks.empty() || !pendingAuxTasks.empty();
+					if (!shaderCache.backgroundCompilation)
+						return (!availableTasks.empty() || needed) && inFlight < shaderCache.compilationThreadCount;
+					const int32_t limit = shaderCache.backgroundCompilationThreadCount;
+					if (!shaderCache.finishStartupPass)
+						return (!availableTasks.empty() || needed) && inFlight < limit;
+					// Hold Shaders: the rest of a skipped startup pass runs beside the game on few threads, whatever the setting says,
+					// and what the game needs now has a slot of its own.
+					static const int32_t passLimit = std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 4, 1);
+					return needed ? inFlight < limit + 1 : !availableTasks.empty() && inFlight < std::min(limit, passLimit);
+				})) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
@@ -3721,7 +3763,9 @@ namespace SIE
 
 		// Matrix tasks are checked before aux so queued shader work always wins
 		// admission over standalone compute-shader work when both are ready.
-		if (!availableTasks.empty() || !demandedTasks.empty()) {
+		// Hold Shaders: except while the rest of a skipped startup pass is built, which would hold standalone work up for minutes.
+		const bool auxFirst = shaderCache.backgroundCompilation && shaderCache.finishStartupPass && demandedTasks.empty() && !pendingAuxTasks.empty();
+		if (!auxFirst && (!availableTasks.empty() || !demandedTasks.empty())) {
 			// Startup policy: keep dispatching the hardest queued work first.
 			// This preserves the existing priority score while preventing light tasks
 			// from bypassing queued heavy shaders and stretching the tail.
@@ -3772,7 +3816,7 @@ namespace SIE
 	void CompilationSet::Add(const ShaderCompilationTask& task)
 	{
 		std::unique_lock lock(compilationMutex);
-		if (task.IsPrecompile() && globals::shaderCache->backgroundCompilation)
+		if (task.IsPrecompile() && !globals::shaderCache->AcceptsPrecompile())
 			return;
 		auto inProgressIt = tasksInProgress.find(task);
 		auto processedIt = processedTasks.find(task);
@@ -3782,8 +3826,8 @@ namespace SIE
 			auto queuedTask = task;
 			queuedTask.SetEnqueuedQpc(now.QuadPart);
 			bool wasAdded;
-			if (globals::shaderCache->backgroundCompilation) {
-				// Only the game's own draw requests reach Add, so anything queued now is demanded.
+			if (globals::shaderCache->backgroundCompilation && !task.IsPrecompile()) {
+				// The game's own draw requests are demanded.
 				if (auto queued = availableTasks.extract(queuedTask)) {
 					demandedTasks.insert(std::move(queued));
 					wasAdded = false;
@@ -3928,6 +3972,12 @@ namespace SIE
 		// Log completion outside the lock
 		if (shouldLogCompletion) {
 			logger::debug("Compilation completed in {} ms", GetHumanTime(completionTimeMs));
+			if (cache.menuLoaded && cache.trimAfterPass.exchange(false)) {
+				cache.finishStartupPass = false;
+				cache.LogStartupPass();
+				if (cache.IsDiskCache())
+					cache.TrimDiskCache();
+			}
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 			// A compilation batch finished (initial build OR a hot-reload recompile).

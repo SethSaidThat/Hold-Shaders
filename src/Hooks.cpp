@@ -120,11 +120,11 @@ struct BSShader_LoadShaders
 
 		auto state = globals::state;
 		auto shaderCache = globals::shaderCache;
-		if ((shaderCache->IsDiskCache() && !shaderCache->backgroundCompilation) || shaderCache->IsDump()) {
+		if ((shaderCache->IsDiskCache() && shaderCache->AcceptsPrecompile()) || shaderCache->IsDump()) {
 			shaderCache->SetPrecompiling(true);
 			const SKSE::stl::scope_exit endPrecompile([shaderCache]() noexcept { shaderCache->SetPrecompiling(false); });
 
-			if (shaderCache->IsDiskCache() && !shaderCache->backgroundCompilation) {
+			if (shaderCache->IsDiskCache() && shaderCache->AcceptsPrecompile()) {
 				Feature::ForEachLoadedFeature("GenerateShaderPermutations", [shader](Feature* feature) {
 					feature->GenerateShaderPermutations(shader);
 				});

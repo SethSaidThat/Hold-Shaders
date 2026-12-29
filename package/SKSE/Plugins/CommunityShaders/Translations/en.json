@@ -6366,7 +6366,7 @@
     "overlay.shaders_failed": "ERROR: {count} shaders failed to compile. Check installation and HoldShaders.log",
     "overlay.skip_compilation": "Press {key} to proceed without completing shader compilation.",
     "overlay.slow_shaders": "Slow shaders: %llu (very slow: %llu)",
-    "overlay.uncompiled_warning": "WARNING: Uncompiled shaders will have visual errors or cause stuttering when loading.",
+    "overlay.uncompiled_warning": "The rest is built while you play. Until then, some things can look wrong or stutter.",
     "ui.badge.hdr": "HDR",
     "ui.badge.sdr": "SDR",
     "ui.cancel": "Cancel",

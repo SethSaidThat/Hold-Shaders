@@ -381,7 +381,14 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					std::this_thread::sleep_for(100ms);
 				}
 
-				// The boot compile pass is over.
+				// The boot compile pass is over, or the player skipped the wait and the rest is built behind the game.
+				shaderCache->LogStartupPass();
+				// Asked for before looking, so a pass that ends in between trims once, here or in CompilationSet::Complete.
+				const bool skipped = shaderCache->finishStartupPass;
+				shaderCache->trimAfterPass = skipped;
+				const bool passUnfinished = skipped && (shaderCache->IsCompiling() || !shaderCache->trimAfterPass.exchange(false));
+				if (!passUnfinished)
+					shaderCache->finishStartupPass = false;
 				shaderCache->SetBackgroundCompilation(true);
 
 				if (globals::game::quitGame) {
@@ -389,7 +396,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 					break;
 				}
 
-				if (shaderCache->IsDiskCache()) {
+				if (shaderCache->IsDiskCache() && !passUnfinished) {
 					shaderCache->TrimDiskCache();
 				}
 

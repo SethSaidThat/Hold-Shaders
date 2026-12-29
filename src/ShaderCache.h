@@ -388,7 +388,9 @@ namespace SIE
 	public:
 		static ShaderCache& Instance()
 		{
-			static ShaderCache instance;
+			// Hold Shaders hold.32: never taken apart. When the game ends, Windows has already stopped the compiler threads, and
+			// the thread pool's destructor would wait for a shader that was being built then, for ever.
+			static ShaderCache& instance = *new ShaderCache();
 			return instance;
 		}
 
@@ -661,9 +663,19 @@ namespace SIE
 		int32_t backgroundCompilationThreadCount = std::max(static_cast<int32_t>(Util::GetPerformanceCoreCount()) / 4, 1);
 		BS::thread_pool<> compilationPool{ static_cast<std::size_t>(compilationThreadCount) };
 		std::jthread managementJthread;  // dedicated thread for ManageCompilationSet (not in pool)
-		/** @brief Switches compilation mode, dropping unstarted precompiles when entering background mode, and wakes the dispatcher. */
+		/** @brief Switches compilation mode, dropping unstarted precompiles when entering background mode (unless finishStartupPass is set), and wakes the dispatcher. */
 		void SetBackgroundCompilation(bool value);
+		/** @brief Hold Shaders: the player skips the startup wait. The shaders still waiting stay queued and are built behind the game. */
+		void SkipStartupWait();
+		/** @brief Hold Shaders: whether a startup precompile may still be queued. */
+		bool AcceptsPrecompile() const { return !backgroundCompilation || finishStartupPass; }
+		/** @brief Hold Shaders: whether the progress popup may show: not in play for the rest of a skipped startup pass. */
+		bool ShowsCompilePopup() const { return !backgroundCompilation || (IsShowBackgroundOverlay() && !finishStartupPass); }
+		/** @brief Hold Shaders: writes to the log how many startup shaders came from disk, were built, failed or are left. */
+		void LogStartupPass();
 		std::atomic_bool backgroundCompilation{ false };
+		std::atomic_bool finishStartupPass{ false };  ///< The startup wait was skipped: the rest of the pass goes on in background mode.
+		std::atomic_bool trimAfterPass{ false };      ///< Trim the disk cache once the skipped pass is through, so files it has yet to read are not the oldest.
 		std::atomic<uint32_t> standalonePending{ 0 };  ///< EnqueueStandaloneShaderCompile calls whose callback has not returned.
 		bool menuLoaded = false;
 

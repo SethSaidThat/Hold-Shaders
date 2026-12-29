@@ -175,3 +175,12 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - Window handler (`src/Hooks.cpp`): `WM_WINDOWPOSCHANGED` of a minimized window ends in our hook with the game's own answer (0). The game
   took the 160x28 that Windows reports for it as a new window size and rebuilt all render targets at 8x8, where Screen Space
   Reflections' 7 mips can't be made (E_INVALIDARG, card F3333).
+
+## 29 Dec 2026, SethSaidThat (Modhold), hold.32
+
+- Shader cache (`ShaderCache`, `Hooks.cpp`, `Menu.cpp`, `XSEPlugin.cpp`): skipping the startup wait (Esc) no longer drops the shaders
+  still waiting. They stay queued and are built behind the game on the background threads, after anything the game asks for. Before,
+  the disk cache stayed unfinished and every later start went on building where the last one was skipped (card F3532).
+- The disk cache is trimmed after that, not before, so shaders that were not read yet don't count as the oldest.
+- One log line at the end of the startup pass: how many shaders came from disk, were built, failed or are left.
+- The shader cache object is never destroyed: at the end of the process its thread pool waited for a compile Windows had already stopped.
