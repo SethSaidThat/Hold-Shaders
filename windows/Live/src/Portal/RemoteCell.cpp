@@ -13,6 +13,7 @@
 
 #include "Hooks.h"
 #include "Portal/StreetPhysics.h"
+#include "Portal/WindowCost.h"
 #include "Portal/DoorPair.h"
 #include "Portal/DoorPolicy.h"
 #include "Portal/LightScene.h"
@@ -2154,6 +2155,19 @@ namespace Portal
 		// without it the people seen out there from indoors hung in a falling pose.
 		bool StreetWalkersSupported(RE::bhkWorld* a_world);
 
+		double Seconds()
+		{
+			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+
+		// Somebody in a room no window shows who needs the physics: walking, on a path or fighting.
+		bool SomebodyMoves(const RE::TESObjectCELL* a_cell)
+		{
+			return std::ranges::any_of(ActorsIn(a_cell), [](RE::Actor* a_actor) {
+				return a_actor && a_actor->Is3DLoaded() && (a_actor->IsMoving() || a_actor->IsPathing() || a_actor->IsInCombat());
+			});
+		}
+
 		int StepAll(RE::bhkWorld* a_stepped, bool a_inJob)
 		{
 			// This gate covers both worker and end-of-frame stepping. The
@@ -2172,6 +2186,9 @@ namespace Portal
 						// A new arrival or an actor crossing a cell boundary can
 						// be absent from the original street census.
 						if (!StreetWalkersSupported(world)) continue;
+					} else if (!windowCost.Needed(cell->GetFormID(), Seconds(), [&] { return SomebodyMoves(cell); })) {
+						// F3559: kept near the player, but no window shows it and nobody walks in it.
+						continue;
 					}
 					Step(world, 0);
 					done.push_back(world);
@@ -2555,8 +2572,9 @@ namespace Portal
 		if (!active) return;
 		const int worlds = StepAll(active, false);
 		const float      ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
-		if (ms > 4.0f) {
-			logger::info("portal: stepping {} remote world(s) took {:.1f} ms", worlds, ms);
+		// F3559: a line for each frame over 4 ms was written here, twenty a second in Whiterun.
+		if (const auto line = windowCost.Frame(Seconds(), static_cast<int>(stepWorlds.size()), worlds, ms); !line.empty()) {
+			logger::info("portal: {}", line);
 		}
 	}
 

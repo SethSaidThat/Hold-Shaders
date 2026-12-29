@@ -336,6 +336,18 @@ void DrawLiveViews()
         }
         jobs.resize(bank.limit);
     }
+    // F3559: the rooms these windows show keep their physics; what drawing them takes is counted.
+    struct Cost {
+        std::chrono::steady_clock::time_point from{std::chrono::steady_clock::now()};
+        int views;
+        ~Cost() {
+            Portal::windowCost.Views(views,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count());
+        }
+    } cost{.views=static_cast<int>(jobs.size())};
+    for(const auto& job:jobs) {
+        if(job.room.portal.cell) Portal::windowCost.Drawn(job.room.portal.cell->GetFormID(),
+            std::chrono::duration<double>(cost.from.time_since_epoch()).count());
+    }
     if(street) DrawStreetWeather(bank,jobs,here,*camera,skips ? &*skips : nullptr);
     const auto reportSkips=[&]() {
         if(!skips) return;

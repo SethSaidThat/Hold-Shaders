@@ -26,6 +26,7 @@
 #include "Portal/RenderPassChain.h"
 #include "Portal/StreetWeather.h"
 #include "Portal/StreetPhysics.h"
+#include "Portal/WindowCost.h"
 #include <filesystem>
 #include "Portal/StreetVista.h"
 #include "Portal/StreetSky.h"
