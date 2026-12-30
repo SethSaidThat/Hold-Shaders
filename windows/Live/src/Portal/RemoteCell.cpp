@@ -1,6 +1,7 @@
 #include "Portal/RemoteCell.h"
 #include <span>
 #include "Portal/CellCleanup.h"
+#include "Portal/HeldDetach.h"
 #include "Portal/StreetLOD.h"
 #include "Portal/ActorScope.h"
 #include "Portal/StreetGround.h"
@@ -3325,6 +3326,43 @@ namespace Portal
 		static inline REL::Relocation<decltype(Thunk)> func;
 	};
 
+	// ID 15955 (the grid lets one of its cells go), called for the whole grid by ID 15939 when the game
+	// clears its stored cells, loads a save or quits. Indoors its cells were detached long ago, except the
+	// ones attached again for the view through the glass: those hang under our root (HeldDetach.h).
+	// The game may want them gone, so they are detached as it asks; the unload after it is KeepHeld's.
+	struct HeldGridDetachHook
+	{
+		static void Thunk(RE::TESObjectCELL* a_cell, bool a_unload)
+		{
+			auto* tes = RE::TES::GetSingleton();
+			if (!a_cell || !tes || !RemoteCell::Holds(a_cell)) {
+				func(a_cell, a_unload);
+				return;
+			}
+			RE::NiPointer<RE::NiAVObject> node(RemoteCell::Cell3D(a_cell));
+			if (HeldDetach::OffItsRoot(node.get(), tes->objRoot)) {
+				logger::info("portal: {} let go of by the game's grid, taken off our root first", Probe::DescribeCell(a_cell));
+			}
+			// Its persistent references look up their neighbours as they leave, as in DetachCell.
+			Portal::StreetLOD::AttachWorld world(a_cell->IsExteriorCell() ? a_cell->GetRuntimeData().worldSpace : nullptr);
+			func(a_cell, a_unload);
+		}
+		static inline REL::Relocation<decltype(Thunk)> func;
+
+		static void Install()
+		{
+			const REL::Relocation<std::uintptr_t> letGo{ REL::RelocationID(15720, 15955) };
+			const REL::Relocation<std::uintptr_t> detach{ REL::RelocationID(18655, 19130) };
+			const auto site = HeldDetach::FindCall(letGo.address(), 0x60, detach.address());
+			if (!site) {
+				logger::warn("portal: the grid's cell detach isn't where it was read (ID 15955); held cells are not guarded there");
+				return;
+			}
+			Hooks::Call(SKSE::GetTrampoline(), site, Thunk, func);
+			logger::info("portal: held cells are taken off our root before the game's grid lets them go");
+		}
+	};
+
 	// TES::SetWorldSpace (ID 13315) + 0x22E -> ID 15939 -> ID 15955 + 0x3F: through a city gate, each
 	// cell of the grid left is detached and its 3D let go (ID 19130 (cell, true)). The nine round the
 	// gate walked through stay attached for the view back (RemoteCell::keepGateSide).
@@ -3863,6 +3901,7 @@ namespace Portal
 		// Protect only the cells held for glass and the player's scene graph.
 		// No grid reuse, deferred loading or suppression of cell events.
 		InstallUnloadHook();
+		HeldGridDetachHook::Install();
 		Hooks::Call(SKSE::GetTrampoline(), graphSite.address(), AttachGraphHook::Thunk, AttachGraphHook::func);
 	}
 }
