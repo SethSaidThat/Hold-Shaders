@@ -207,6 +207,8 @@ public:
 
 	/** @brief Create widget instances for all game forms and load saved settings. */
 	void SetupResources();
+	/** @brief Modhold fix: drops every widget when the game has read its records again since SetupResources. True if it did. */
+	bool DropFreedWidgets();
 
 	/** @brief Reloads every built widget whose form is in @p keys from its resolved file, then refreshes the JSON markers. */
 	void ReloadFormEdits(const FormEditSources::FormKeySet& keys);
@@ -530,7 +532,7 @@ private:
 	/// True from overlay open until its weather lock engages or the overlay closes.
 	bool overlayWeatherLockPending = false;
 	/// Sky region at lock time, restored on unlock since ForceWeather clears it.
-	RE::TESRegion* regionBeforeLock = nullptr;
+	RE::FormID regionBeforeLock = 0;  // Modhold fix: the ID, not the record
 
 	// Time control state
 	bool timePaused = false;
@@ -542,6 +544,9 @@ private:
 	static constexpr double kGameHourScrubRefreshIntervalSeconds = 0.1;
 	double lastGameHourScrubRefreshTime = 0.0;
 	bool gameHourScrubRefreshIssued = false;
+
+	// Modhold fix: two weather records as SetupResources saw them. When one is elsewhere, every widget's record is freed.
+	std::array<std::pair<RE::FormID, const RE::TESForm*>, 2> recordProbe{};
 
 	Widget* pendingDeleteWidget = nullptr;
 	bool pendingDeletePopupRequested = false;

@@ -13,6 +13,7 @@
 #include "Utils/UI.h"
 
 #include "CSEditor/EditorWindow.h"
+#include "CSEditor/LightEditor.h"
 #include "CSEditor/FormEditSources.h"
 #include "CSEditor/WeatherPickerWindow.h"
 #include "Features/PerformanceOverlay.h"
@@ -52,6 +53,9 @@ void CSEditor::GameReset()
 	s_filteredWeathers.clear();
 	s_selectedWeatherIdx = -1;
 	s_cachedLastWeatherID = 0;
+	LightEditor::DropFormLists();
+	if (s_resourcesInitialized && EditorWindow::GetSingleton()->DropFreedWidgets())
+		s_resourcesInitialized = false;  // built again from the new records on the next Prepass or open
 }
 
 bool CSEditor::HasWidgetJsonFiles()
@@ -594,6 +598,7 @@ void CSEditor::DisplayWeatherInfo(RE::TESWeather* weather, float weatherPct, boo
 
 void CSEditor::SyncWeatherFilter()
 {
+	EnsureWeatherListLoaded();  // GameReset empties the list at every load
 	if (s_lastWeatherFlagFilter != s_weatherFlagFilter) {
 		UpdateFilteredWeathers();
 		s_selectedWeatherIdx = -1;
