@@ -197,6 +197,71 @@ namespace Portal::LightScene
 		}
 	}
 
+	namespace
+	{
+		// F3670: the last lights taken out of the game's add queue. Addresses and text only, nothing is kept alive.
+		struct TakenLight
+		{
+			const void* light = nullptr;
+			std::string what;
+		};
+		std::array<TakenLight, 128> takenLights;
+		std::size_t                 takenNext = 0;
+
+		void NoteTaken(RE::ShadowSceneNode* a_from, const RE::BSLight* a_light, bool a_kept)
+		{
+			auto* niLight = a_light->light.get();
+			auto* ref = niLight ? niLight->GetUserData() : nullptr;
+			for (auto* node = niLight ? niLight->parent : nullptr; node && !ref; node = node->parent) {
+				ref = node->GetUserData();
+			}
+			std::size_t again = 0, leaving = 0;
+			{
+				auto&               data = a_from->GetRuntimeData();
+				RE::BSSpinLockGuard locker(data.lightQueueLock);
+				const auto          same = [&](const RE::NiPointer<RE::BSLight>& a_other) { return a_other.get() == a_light; };
+				again = std::ranges::count_if(data.unk190, same);
+				leaving = std::ranges::count_if(data.lightQueueRemove, same);
+			}
+			auto& entry = takenLights[takenNext++ % takenLights.size()];
+			entry.light = a_light;
+			// One of the owners counted is our own list of taken lights.
+			entry.what = std::format("light {:X} \"{}\" of {:08X}, {}, {} owner(s), {} time(s) in the game's list of lights to look at again, {} in its list of lights to remove",
+				reinterpret_cast<std::uintptr_t>(a_light), niLight && niLight->name.c_str() ? niLight->name.c_str() : "", ref ? ref->GetFormID() : 0,
+				a_kept ? "moved into the portal's scene" : "let go: the portal's scene has one for it already", a_light->GetRefCount(), again, leaving);
+			static int written = 0;
+			if (!a_kept && written < 60) {
+				++written;
+				logger::info("portal:   {}", entry.what);
+			}
+		}
+	}
+
+	void CheckRefreshQueue(RE::ShadowSceneNode* a_scene)
+	{
+		static int written = 0;
+		if (!a_scene || written >= 10) {
+			return;
+		}
+		auto&               data = a_scene->GetRuntimeData();
+		RE::BSSpinLockGuard locker(data.lightQueueLock);
+		for (std::uint32_t i = 0; i < data.unk190.size() && written < 10; ++i) {
+			const void* light = data.unk190[i].get();
+			if (!light) {
+				continue;
+			}
+			const auto read = ReadLight(light);
+			if (!Freed(read)) {
+				continue;
+			}
+			++written;
+			const auto known = std::ranges::find(takenLights, light, &TakenLight::light);
+			logger::warn("portal: freed light {:X} is number {} of {} in the game's list of lights to look at again (first bytes {:X}, {} owner(s)); before: {}",
+				reinterpret_cast<std::uintptr_t>(light), i + 1, data.unk190.size(), read.first, read.refCount,
+				known != takenLights.end() ? known->what : "never taken by us out of the add queue");
+		}
+	}
+
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where)
 	{
 		// Render thread only. Each freed light is written once per place (light list, render pass); after 40 lines the check is
@@ -452,10 +517,12 @@ namespace Portal::LightScene
 				}
 			}
 			for (auto& light : queued) {
-				if (ours.insert(light.get()).second && lit.insert(light->light.get()).second) {
+				const bool kept = ours.insert(light.get()).second && lit.insert(light->light.get()).second;
+				if (kept) {
 					portal->AddLight(light.get());
 					++moved;
 				}
+				NoteTaken(engineScene, light.get(), kept);
 			}
 			if (!queued.empty()) {
 				logger::info("portal: {} light(s) taken from the engine scene's add queue", queued.size());

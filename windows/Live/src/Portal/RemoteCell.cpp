@@ -2327,6 +2327,7 @@ namespace Portal
 		static inline REL::Relocation<decltype(WhoseThunk)> whose;
 		static inline REL::Relocation<decltype(CellThunk)>  cellAt;
 		static inline thread_local RE::TESObjectREFR*       moved = nullptr;
+		static inline bool                                  installed = false;
 
 		// The outdoor cell with this number, if the game has it in memory.
 		static RE::TESObjectCELL* Outdoors(int a_x, int a_y, RE::TESWorldSpace* a_world)
@@ -2346,6 +2347,7 @@ namespace Portal
 			}
 			Hooks::Call(SKSE::GetTrampoline(), who, WhoseThunk, whose);
 			Hooks::Call(SKSE::GetTrampoline(), where, CellThunk, cellAt);
+			installed = true;
 			logger::info("portal: items of a room behind glass stay in their room while the player is outdoors");
 		}
 	};
@@ -2447,6 +2449,7 @@ namespace Portal
 	// Only outdoor cells the game has in memory are looked at; the others stay for a later visit.
 	void RemoteCell::ReturnMovedItems()
 	{
+		if (!RoomItemHook::installed) return;  // the game would only move them out again
 		auto* room = cells.front();
 		auto* tes = RE::TES::GetSingleton();
 		auto* world = tes && !tes->interiorCell ? tes->GetRuntimeData2().worldSpace : nullptr;
