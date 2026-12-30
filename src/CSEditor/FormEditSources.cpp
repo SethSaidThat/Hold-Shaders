@@ -171,7 +171,9 @@ namespace FormEditSources
 
 	bool CanChangePacks()
 	{
-		return !EditorWindow::GetSingleton()->HasUnsavedFormEdits();
+		auto* editor = EditorWindow::GetSingleton();
+		editor->DropFreedWidgets();  // Modhold fix: edits of freed records can no longer be saved, they must not block the packs
+		return !editor->HasUnsavedFormEdits();
 	}
 
 	bool ReloadActivePack()

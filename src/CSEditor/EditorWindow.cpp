@@ -1478,7 +1478,7 @@ EditorWindow::~EditorWindow()
 
 bool EditorWindow::SetupResources()
 {
-	if (widgetResourcesInitialized)
+	if (HasWidgetResources())
 		return true;
 	Load();
 	PaletteWindow::GetSingleton()->Load();
@@ -1522,6 +1522,8 @@ bool EditorWindow::DropFreedWidgets()
 	pendingDeleteWidget = nullptr;
 	pendingDeletePopupRequested = false;
 	jsonAttachmentCache.clear();
+	dirtyFormWidgets.clear();
+	revertibleFormWidgets.clear();
 	m_formList.rows.clear();
 	m_formList.usage.clear();
 	m_formList.viewKey.clear();

@@ -108,8 +108,12 @@ public:
 	// Owned by EditorWindow, created on demand in ShowObjectsWindow(), released in destructor
 	std::unordered_map<RE::FormID, std::unique_ptr<CellLightingWidget>> cellLightingWidgets;
 	CellLightingWidget* currentCellLightingWidget = nullptr;
-	/** @brief Reports whether the form registry has been initialized. */
-	bool HasWidgetResources() const { return widgetResourcesInitialized; }
+	/** @brief True while the widgets exist. Modhold fix: widgets whose records the game has freed are dropped first. */
+	bool HasWidgetResources()
+	{
+		DropFreedWidgets();
+		return widgetResourcesInitialized;
+	}
 	/** @brief Reports whether any registered form has unsaved changes. */
 	bool HasUnsavedFormEdits();
 

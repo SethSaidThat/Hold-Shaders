@@ -75,7 +75,7 @@ void CSEditor::EnsureDataLoaded()
 	if (!s_dataAvailable)
 		return;
 
-	if (s_resourcesInitialized && EditorWindow::GetSingleton()->DropFreedWidgets())
+	if (!EditorWindow::GetSingleton()->HasWidgetResources())
 		s_resourcesInitialized = false;  // Modhold fix: checked before use, whatever message came or did not
 	if (!s_resourcesInitialized) {
 		s_resourcesInitialized = EditorWindow::GetSingleton()->SetupResources();
@@ -187,7 +187,7 @@ void CSEditor::GameReset()
 	s_filteredWeathers.clear();
 	s_selectedWeatherIdx = -1;
 	LightEditor::DropFormLists();
-	if (s_resourcesInitialized && EditorWindow::GetSingleton()->DropFreedWidgets())
+	if (!EditorWindow::GetSingleton()->HasWidgetResources())
 		s_resourcesInitialized = false;  // built again from the new records on the next Prepass or open
 	WeatherUtils::ResetWeatherHistory();
 }
