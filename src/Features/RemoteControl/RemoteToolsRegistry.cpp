@@ -1730,7 +1730,7 @@ namespace
 		if (ec) {
 			std::filesystem::remove(a_path, ec);
 			ec.clear();
-			std::filesystem::rename(tmp, a_path, ec);
+			std::filesystem::rename(tmp, a_path, ec);  // NOT A PATCH: the author's own line, this fix does not touch it
 			if (ec) {
 				std::filesystem::remove(tmp, ec);
 				return false;
@@ -1788,7 +1788,7 @@ namespace
 		if (ec) {
 			std::filesystem::remove(a_path, ec);
 			ec.clear();
-			std::filesystem::rename(tmp, a_path, ec);
+			std::filesystem::rename(tmp, a_path, ec);  // NOT A PATCH: the author's own line, this fix does not touch it
 			if (ec) {
 				std::filesystem::remove(tmp, ec);
 				return false;

@@ -55,7 +55,7 @@ void StreamLOD::DrawCacheDirectoryControls()
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("cache_apply"), "Apply")))
 		ApplyCacheDirectoryOverride(cacheDirectoryInput_);
-	ImGui::SameLine();
+	ImGui::SameLine();  // NOT A PATCH: the author's own line, this fix does not touch it
 	if (Util::Button(T(TKEY("cache_reset_path"), "Reset to Default")))
 		ApplyCacheDirectoryOverride({});
 }

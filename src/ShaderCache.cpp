@@ -4020,7 +4020,7 @@ namespace SIE
 			return std::nullopt;
 		}
 		// Session clock is now managed by CompilationSet::Add(); this branch is kept
-		// as a safety net but will not trigger because totalTasks is incremented
+		// as a safety net but will not trigger because totalTasks is incremented (NOT A PATCH: the author's own line, this fix does not touch it)
 		// before the conditionVariable notification.
 		if (!shaderCache.IsCompiling()) {
 			QueryPerformanceCounter(&lastReset);

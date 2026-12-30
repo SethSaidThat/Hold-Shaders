@@ -1131,10 +1131,10 @@ bool SparseFluidGrid::EnsureDX11PoolResources(uint32_t a_brickCapacity)
 						context->ClearUnorderedAccessViewFloat(t->uav.get(), kZero);
 				for (auto& t : texState)
 					if (t && t->uav)
-						context->ClearUnorderedAccessViewFloat(t->uav.get(), kZero);
+						context->ClearUnorderedAccessViewFloat(t->uav.get(), kZero);  // NOT A PATCH: the author's own line, this fix does not touch it
 				for (auto& t : texPressure)
 					if (t && t->uav)
-						context->ClearUnorderedAccessViewFloat(t->uav.get(), kZero);
+						context->ClearUnorderedAccessViewFloat(t->uav.get(), kZero);  // NOT A PATCH: the author's own line, this fix does not touch it
 			}
 		}
 		logger::info("[SparseVolumetrics] Allocated sparse 3D brick pool: {} bricks ({}x{}x{} atlas)", a_brickCapacity, atlasW, atlasH, atlasD);

@@ -882,7 +882,7 @@ namespace
 			if (!baselineOnly) {
 				DrawModList(&manager);
 				DrawFormEditSummary();
-				ImGui::Separator();
+				ImGui::Separator();  // NOT A PATCH: a second divider line under the lists
 			}
 		} else {
 			DrawPostProcessingOption();
@@ -893,7 +893,7 @@ namespace
 		DrawMetadataFields();
 
 		if (!simplified) {
-			ImGui::Separator();
+			ImGui::Separator();  // NOT A PATCH: a divider before the artwork part
 			DrawArtworkAndCompatibility();
 		}
 

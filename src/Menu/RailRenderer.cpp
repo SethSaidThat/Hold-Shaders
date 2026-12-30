@@ -220,7 +220,7 @@ namespace RailRenderer
 		{
 			const bool canOpenEditor = EditorWindow::CanBeOpen();
 			const char* tooltip = canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-			                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");
+			                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");  // NOT A PATCH: the author's own line, this fix does not touch it
 			if (next({ .id = "##CSEditor", .glyph = Icons::TI(MenuIcons::kCSEditor), .tooltip = tooltip, .disabled = !canOpenEditor }))
 				CSEditor::OpenEditorWindow();
 		}

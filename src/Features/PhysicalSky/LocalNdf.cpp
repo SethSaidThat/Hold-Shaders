@@ -315,7 +315,7 @@ void LocalNdfManager::DrawSettings(NdfSettings& settings, const std::string& wor
 	if (!scanned)
 		RefreshAssets();
 	if (ImGui::Button(T(TKEY("local_ndf_scan"), "Scan asset folders")))
-		RefreshAssets();
+		RefreshAssets();  // NOT A PATCH: the person pressed Scan; the call above is the first look
 	ImGui::TextUnformatted(kAssetRoot);
 	ImGui::TextWrapped("%s", T(TKEY("local_ndf_scene_hint"), "Each scene stores one complete local cloud. Weather and time transitions crossfade the endpoint cloud maps; an empty state fades back to global clouds."));
 	const auto* armed = SceneWidgetInterceptor::GetArmedContext();

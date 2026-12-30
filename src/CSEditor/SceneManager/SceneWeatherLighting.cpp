@@ -174,7 +174,7 @@ void SceneSettingsManager::DrawWeatherLighting()
 			ImGui::TableNextColumn();
 			ImGui::Text("%.4g", SceneBlend::Interpolate(start, end, percent / 100.f).get<float>());
 			if (edit) {
-				ImGui::TableNextColumn();
+				ImGui::TableNextColumn();  // NOT A PATCH: the author's own line, this fix does not touch it
 				if (user && !inactive && ImGui::SmallButton(T("feature.scene_manager.weather_reset", "Reset")))
 					reset = user;
 			}

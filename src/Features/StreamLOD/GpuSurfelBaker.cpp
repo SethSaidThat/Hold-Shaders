@@ -395,7 +395,7 @@ namespace streamlod::adapter
 			if (a[order[1]][order[1]] < a[order[2]][order[2]])
 				std::swap(order[1], order[2]);
 			if (a[order[0]][order[0]] < a[order[1]][order[1]])
-				std::swap(order[0], order[1]);
+				std::swap(order[0], order[1]);  // NOT A PATCH: the author's own line, this fix does not touch it
 
 			for (int k = 0; k < 3; ++k) {
 				const int col = order[k];

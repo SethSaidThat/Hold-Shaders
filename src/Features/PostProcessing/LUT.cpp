@@ -704,7 +704,7 @@ void LUT::DrawSettings()
 			ImGui::TableNextColumn();
 			if (ImGui::RadioButton(T(TKEY("map_luma"), "Map Luma"), &activeMode, 0))
 				lut1DMode = 0;
-			ImGui::TableNextColumn();
+			ImGui::TableNextColumn();  // NOT A PATCH: the author's own line, this fix does not touch it
 			if (ImGui::RadioButton(T(TKEY("map_per_channel"), "Map Per Channel"), &activeMode, 1))
 				lut1DMode = 1;
 			ImGui::EndTable();

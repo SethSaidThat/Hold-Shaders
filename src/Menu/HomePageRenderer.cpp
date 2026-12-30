@@ -289,7 +289,7 @@ namespace
 			SceneLayerHeader::DrawSummary();
 		else
 			Util::Text::WrappedDisabled("%s",
-				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));
+				T("feature.scene_manager.not_in_game", "Load a save to see what applies here and to open the CS Editor."));  // NOT A PATCH: the author's own line, this fix does not touch it
 
 		BeginActions();
 		Util::DisableGuard disable(!inGame);

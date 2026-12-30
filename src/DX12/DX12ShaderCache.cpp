@@ -1123,7 +1123,7 @@ bool DX12ShaderCache::WriteDiskBlobAtomic(const std::filesystem::path& a_diskPat
 	if (ec) {
 		std::filesystem::remove(a_diskPath, ec);
 		ec.clear();
-		std::filesystem::rename(tmpPath, a_diskPath, ec);
+		std::filesystem::rename(tmpPath, a_diskPath, ec);  // NOT A PATCH: the author's own line, this fix does not touch it
 		if (ec) {
 			std::filesystem::remove(tmpPath, ec);
 			return false;

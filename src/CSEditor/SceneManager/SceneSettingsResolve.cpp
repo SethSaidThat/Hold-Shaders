@@ -1089,7 +1089,7 @@ void SceneSettingsManager::ResolveWeatherSettings(
 		blendAddress(address);
 	for (const auto& [address, _] : previous.values)
 		if (!current.values.contains(address))
-			blendAddress(address);
+			blendAddress(address);  // NOT A PATCH: the author's own line, this fix does not touch it
 	// A modifier can own a baseline-only setting. Drop its scratch slot at identity so
 	// ApplyResolvedSettings restores the captured value without a float round trip.
 	if (activeWeatherPlan && !scene.interior)

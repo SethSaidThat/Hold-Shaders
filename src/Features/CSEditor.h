@@ -174,6 +174,7 @@ private:
 	static inline bool s_checkedWidgetJsonFiles = false;
 	static inline bool s_hasWidgetJsonFiles = false;
 	static inline std::vector<RE::TESWeather*> s_allWeathers;
+	static inline RE::FormID s_firstWeatherID = 0;  // Modhold fix: tells whether the list is still the game's
 	static inline std::vector<RE::TESWeather*> s_filteredWeathers;
 	static inline int s_selectedWeatherIdx = -1;
 	static inline uint32_t s_weatherFlagFilter = ALL_WEATHER_FLAGS;  // Start with all filters enabled by default (bits 0-6)

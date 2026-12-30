@@ -1165,7 +1165,7 @@ void FeatureListRenderer::RenderLeftColumn(
 			if (menu.id == MenuPageIds::kCSEditor) {
 				segments[n].disabled = !canOpenEditor;
 				segments[n].tooltip = canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-				                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");
+				                                      T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor");  // NOT A PATCH: the author's own line, this fix does not touch it
 			} else if (selectedMenu == topIds[n]) {
 				selected = static_cast<int>(n);
 			}

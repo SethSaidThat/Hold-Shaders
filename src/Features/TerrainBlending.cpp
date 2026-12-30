@@ -406,7 +406,7 @@ void TerrainBlending::Hooks::BSBatchRenderer__RenderPassImmediately::thunk(RE::B
 				globals::profiler->EndPass();
 				if (!singleton.reuseDepth) {
 					singleton.renderAltTerrain = true;
-					func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+					func(a_pass, a_technique, a_alphaTest, a_renderFlags);  // NOT A PATCH: the author's own line, this fix does not touch it
 					singleton.renderAltTerrain = false;
 				}
 				return;

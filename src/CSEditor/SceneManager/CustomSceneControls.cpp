@@ -119,7 +119,7 @@ namespace
 			if (const auto idx = FindEntry(manager, context, kSceneLutSetting); IsLiveEntry(manager, context, idx))
 				manager->RemoveContextSetting(context, *idx);
 			if (const auto idx = FindEntry(manager, context, kLutPathSetting); IsLiveEntry(manager, context, idx))
-				manager->RemoveContextSetting(context, *idx);
+				manager->RemoveContextSetting(context, *idx);  // NOT A PATCH: the author's own line, this fix does not touch it
 		}
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();

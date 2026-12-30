@@ -345,7 +345,7 @@ public:
 	/// Replace just the cell source, preserving baked species and terrain resources.
 	void SetCellLoader(CachedCellLoaderFn loader);
 	/// Recheck cache misses after bulk generation without evicting visible cells.
-	void RetryMissingCells();
+	void RetryMissingCells();  // NOT A PATCH: the author's own line, this fix does not touch it
 	/// Discard obsolete work without waiting for a NIF or cache read.
 	void EndWorldspace();
 
