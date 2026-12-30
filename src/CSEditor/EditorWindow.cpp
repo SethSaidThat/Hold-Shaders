@@ -1436,6 +1436,7 @@ bool EditorWindow::DropFreedWidgets()
 		std::ranges::all_of(recordProbe, [](const auto& probe) { return RE::TESForm::LookupByID(probe.first) == probe.second; }))
 		return false;
 	recordProbe = {};
+	WeatherUtils::SetCurrentWidget(nullptr);
 	pendingDeleteWidget = nullptr;
 	pendingDeletePopupRequested = false;
 	jsonAttachmentCache.clear();
