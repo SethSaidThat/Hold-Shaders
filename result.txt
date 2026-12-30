@@ -1,0 +1,27 @@
+success c0949790066e0114179729bd1d71f05c1e20bac7 run 52670253421
+44ea068ebea14a0b59956aec517e1b8a91d67ec1af4b9654e8c48eedbe2224ec *CommunityShaders.dll
+Cloud Relight-2026-12-30T03-25Z.7z
+CommunityShaders-2026-12-30T03-25Z.7z
+CommunityShaders_AIO-2026-12-30T03-25Z.7z
+Detail Maps-2026-12-30T03-25Z.7z
+Effects11-2026-12-30T03-25Z.7z
+Exponential Height Fog-2026-12-30T03-25Z.7z
+Fur Shells-2026-12-30T03-25Z.7z
+Grass Optimizations-2026-12-30T03-25Z.7z
+HDR Display-2026-12-30T03-25Z.7z
+Hair Specular-2026-12-30T03-25Z.7z
+Physical Sky-2026-12-30T03-25Z.7z
+Post Processing-2026-12-30T03-25Z.7z
+Procedural Aurora-2026-12-30T03-25Z.7z
+Screen Space GI-2026-12-30T03-25Z.7z
+Skin-2026-12-30T03-25Z.7z
+Skylighting-2026-12-30T03-25Z.7z
+Snow Cover-2026-12-30T03-25Z.7z
+Snow Deformation-2026-12-30T03-25Z.7z
+Terrain Blending-2026-12-30T03-25Z.7z
+Terrain Helper-2026-12-30T03-25Z.7z
+Terrain Variation-2026-12-30T03-25Z.7z
+Tree Wind-2026-12-30T03-25Z.7z
+Upscaling-2026-12-30T03-25Z.7z
+Wetness Effects-2026-12-30T03-25Z.7z
+d22bb9fc05587d88674920d64a0b9dfa64efa6fcded15dbc0fbd386fd93d26d4 *CommunityShaders.pdb
