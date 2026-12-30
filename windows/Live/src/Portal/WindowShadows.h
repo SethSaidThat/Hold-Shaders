@@ -47,10 +47,10 @@ namespace Portal::WindowShadows
 	inline bool SameTurn(const View& a, const View& b)
 	{
 		constexpr float same = 2e-4f;  // 2 units, 10000 away
-		const auto      near = [](const Vec& x, const Vec& y) {
+		const auto      alike = [](const Vec& x, const Vec& y) {
 			return std::abs(x[0] - y[0]) < same && std::abs(x[1] - y[1]) < same && std::abs(x[2] - y[2]) < same;
 		};
-		return near(a.forward, b.forward) && near(a.up, b.up);
+		return alike(a.forward, b.forward) && alike(a.up, b.up);
 	}
 
 	// The nearest camera with the windows' turn whose picture holds all of theirs. One window: its own camera.
