@@ -15,7 +15,6 @@ void TerrainHelper::DataLoaded()
 void TerrainHelper::RefreshForms()
 {
 	// Get the default landscape texture set for terrain helper
-	defaultLandTextureID = 0;
 	const auto defaultLandTextureSet = RE::TESForm::LookupByEditorID<RE::BGSTextureSet>("LandscapeDefault");
 	if (defaultLandTextureSet != nullptr) {
 		logger::info("[Terrain Helper] LandscapeDefault EDID texture set found");
@@ -24,6 +23,7 @@ void TerrainHelper::RefreshForms()
 		enabled = true;
 	} else {
 		logger::warn("[Terrain Helper] LandscapeDefault EDID texture set from TerrainHelper.esp not found. Terrain helper is disabled.");
+		defaultLandTextureID = 0;
 		enabled = false;
 	}
 }

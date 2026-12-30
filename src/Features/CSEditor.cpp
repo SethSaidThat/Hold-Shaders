@@ -598,6 +598,7 @@ void CSEditor::DisplayWeatherInfo(RE::TESWeather* weather, float weatherPct, boo
 
 void CSEditor::SyncWeatherFilter()
 {
+	EnsureWeatherListLoaded();  // Modhold fix: GameReset empties the list at every load
 	if (s_lastWeatherFlagFilter != s_weatherFlagFilter) {
 		UpdateFilteredWeathers();
 		s_selectedWeatherIdx = -1;
