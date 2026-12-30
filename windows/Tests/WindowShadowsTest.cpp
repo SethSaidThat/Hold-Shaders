@@ -1,5 +1,7 @@
-// F2599. Desk test of WindowShadows.h, no game. usage: WindowShadowsTest <Windows.tsv>
+// F2599. Desk test of WindowShadows.h, no game. usage: WindowShadowsTest <Windows.tsv> [cell]
 // The split of the shadow distance is the game's own (ID 108496, 1.7.104).
+#define near  // as <Windows.h> has them: the plugin includes it first
+#define far
 #include "Portal/WindowShadows.h"
 #include <cstdio>
 #include <fstream>
@@ -47,11 +49,13 @@ int main(int argc, char** argv)
 	}
 	Check(cells.size() > 100, "the real window table is read");
 	{
+		if (cells["00016A0E"].empty()) return 1;
 		const Window w = cells["00016A0E"].front();
 		const View v = Camera(w, { w.in[0] + 200, w.in[1] + 100, w.in[2] }, .3f, -.1f);
 		const auto fit = Fit({ v }, sides);
 		Check(fit && fit->at == v.at && fit->nearZ == v.nearZ && fit->furthest == 0, "one window keeps its own camera");
 	}
+	const std::string inn1 = argc > 2 ? argv[2] : "00016A0E";  // the Winking Skeever
 	long picks = 0, outside = 0, wrongMap = 0, shorter = 0, reachOff = 0, frames = 0, before = 0, after = 0, inn = 0, innBefore = 0, innAfter = 0;
 	float worst = 0;
 	double coarser = 0; long shared = 0; float most = 0;
@@ -61,15 +65,15 @@ int main(int argc, char** argv)
 		const Vec eye{ a.in[0] + 500 * r(rng), a.in[1] + 500 * r(rng), a.in[2] + 60 * r(rng) };
 		const float yaw = 3.14159f * r(rng), pitch = .4f * r(rng);
 		// the six nearest walls
-		auto near = all;
-		std::ranges::sort(near, {}, [&](const Window& w) { return std::hypot(w.in[0] - eye[0], w.in[1] - eye[1], w.in[2] - eye[2]); });
-		if (near.size() > 6) near.resize(6);
+		auto walls = all;
+		std::ranges::sort(walls, {}, [&](const Window& w) { return std::hypot(w.in[0] - eye[0], w.in[1] - eye[1], w.in[2] - eye[2]); });
+		if (walls.size() > 6) walls.resize(6);
 		std::vector<View> views;
-		for (const auto& w : near) views.push_back(Camera(w, eye, yaw, pitch));
+		for (const auto& w : walls) views.push_back(Camera(w, eye, yaw, pitch));
 		const auto groups = Groups(views, sides, limit, reach, share);
 		const int count = 1 + *std::ranges::max_element(groups);
 		++frames; before += long(views.size()); after += count;
-		if (cell == "00016A0E") { ++inn; innBefore += long(views.size()); innAfter += count; }
+		if (cell == inn1) { ++inn; innBefore += long(views.size()); innAfter += count; }
 		for (int g = 0; g < count; ++g) {
 			std::vector<View> members;
 			for (std::size_t i = 0; i < views.size(); ++i) if (groups[i] == g) members.push_back(views[i]);
@@ -103,7 +107,7 @@ int main(int argc, char** argv)
 	}
 	std::printf("      %ld frames, %ld points: outside the shared camera %ld, in a map that doesn't hold them %ld\n", frames, picks, outside, wrongMap);
 	std::printf("      furthest outside: %.3f units\n", worst);
-	std::printf("      pairs of maps a frame: before %.2f, now %.2f; Winking Skeever before %.2f, now %.2f\n", double(before) / frames, double(after) / frames, double(innBefore) / inn, double(innAfter) / inn);
+	std::printf("      pairs of maps a frame: before %.2f, now %.2f; %s before %.2f, now %.2f\n", double(before) / frames, double(after) / frames, inn1.c_str(), double(innBefore) / inn, double(innAfter) / inn);
 	std::printf("      shared camera at most %.0f behind; the first map covers %.2f times the depth\n", most, coarser / std::max(1L, shared));
 	Check(outside == 0, "the shared camera sees all that each window sees");
 	Check(wrongMap == 0, "each point is read from a map that holds it");
