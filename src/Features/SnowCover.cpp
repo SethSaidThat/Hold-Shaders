@@ -1507,8 +1507,10 @@ void SnowCover::AttachSurvivalConditions()
 	// lost them: it gets a new global, because the old one may have been freed with the rest.
 	if (survivalGlobal) {
 		for (const auto* item = spell->effects[0]->conditions.head; item; item = item->next) {
-			if (item->data.functionData.params[0] == survivalGlobal)
+			if (item->data.functionData.params[0] == survivalGlobal) {
+				survivalWritten = survivalGlobal->value != 0.0f;  // a load can give the global another value
 				return;
+			}
 		}
 	}
 	survivalWritten = false;
