@@ -29,11 +29,14 @@ namespace Portal
 			std::scoped_lock lock(mutex);
 			rooms[a_cell].drawn = a_now;
 		}
-		void Views(int a_count, double a_ms)
+		// a_shadows: how often the sun's shadow maps were drawn for them (WindowShadows.h), in a_shadowMs of a_ms.
+		void Views(int a_count, double a_ms, int a_shadows = 0, double a_shadowMs = 0.0)
 		{
 			std::scoped_lock lock(mutex);
 			views = std::clamp(a_count, 0, kViews - 1);
 			drawMs = a_ms;
+			shadows = a_shadows;
+			shadowMs = a_shadowMs;
 		}
 
 		// Is this interior's physics needed now? a_moving is only asked for a room nobody sees: people
@@ -61,6 +64,8 @@ namespace Portal
 			last = a_now;
 			const int shown = std::exchange(views, 0);
 			const double drew = std::exchange(drawMs, 0.0);
+			const int shaded = std::exchange(shadows, 0);
+			const double shadeMs = std::exchange(shadowMs, 0.0);
 			if (frame <= 0.0 || frame > 0.25) return {};  // a menu, a loading screen, the first frame
 			++sum.frames;
 			sum.seconds += frame;
@@ -69,6 +74,8 @@ namespace Portal
 			sum.step += a_stepMs;
 			sum.most = std::max(sum.most, a_stepMs);
 			sum.draw += drew;
+			sum.shadows += shaded;
+			sum.shade += shadeMs;
 			++sum.count[shown];
 			sum.time[shown] += frame;
 			if (sum.seconds < kReport) return {};
@@ -76,8 +83,8 @@ namespace Portal
 			std::erase_if(rooms, [&](const auto& a_entry) { return a_now - std::max(a_entry.second.asked, a_entry.second.drawn) > kReport; });
 			if (!done.kept) return {};
 			const double n = static_cast<double>(done.frames);
-			std::string line = std::format("cost over {} frames: {:.1f} ms a frame | rooms kept {:.1f}, physics run for {:.1f} of them, {:.2f} ms (most {:.1f}) | drawing the windows {:.2f} ms on the processor | frame time by windows drawn:",
-				done.frames, 1000.0 * done.seconds / n, done.kept / n, done.stepped / n, done.step / n, done.most, done.draw / n);
+			std::string line = std::format("cost over {} frames: {:.1f} ms a frame | rooms kept {:.1f}, physics run for {:.1f} of them, {:.2f} ms (most {:.1f}) | drawing the windows {:.2f} ms on the processor, {:.2f} ms of it for {:.1f} pairs of sun shadow maps | frame time by windows drawn:",
+				done.frames, 1000.0 * done.seconds / n, done.kept / n, done.stepped / n, done.step / n, done.most, done.draw / n, done.shade / n, done.shadows / n);
 			for (int i = 0; i < kViews; ++i) {
 				if (done.count[i]) line += std::format(" {} = {:.1f} ms ({} frames)", i, 1000.0 * done.time[i] / done.count[i], done.count[i]);
 			}
@@ -91,16 +98,16 @@ namespace Portal
 		};
 		struct Sum
 		{
-			std::uint64_t                frames = 0, kept = 0, stepped = 0;
-			double                       seconds = 0, step = 0, most = 0, draw = 0;
+			std::uint64_t                frames = 0, kept = 0, stepped = 0, shadows = 0;
+			double                       seconds = 0, step = 0, most = 0, draw = 0, shade = 0;
 			std::array<std::uint64_t, kViews> count{};
 			std::array<double, kViews>        time{};
 		};
 		std::mutex                              mutex;
 		std::unordered_map<std::uint32_t, Room> rooms;
 		Sum                                     sum;
-		double                                  last = -1e9, drawMs = 0;
-		int                                     views = 0;
+		double                                  last = -1e9, drawMs = 0, shadowMs = 0;
+		int                                     views = 0, shadows = 0;
 	};
 
 	inline WindowCost windowCost;

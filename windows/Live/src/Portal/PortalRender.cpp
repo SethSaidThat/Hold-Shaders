@@ -27,6 +27,7 @@
 #include "Portal/StreetWeather.h"
 #include "Portal/StreetPhysics.h"
 #include "Portal/WindowCost.h"
+#include "Portal/WindowShadows.h"
 #include <filesystem>
 #include "Portal/StreetVista.h"
 #include "Portal/StreetSky.h"
@@ -2350,13 +2351,94 @@ namespace
 		return { toward, Portal::DoorwayColor::bottled ? share : 1.f - std::pow(1.f - share, 1.f / 2.2f) };
 	}
 
+	// How far from the camera the game draws the sun's shadows (read by BSShadowDirectionalLight::UpdateCamera, ID 108496).
+	float& SunShadowDistance()
+	{
+		static REL::Relocation<float*> distance{ REL::RelocationID(528314, 415263) };
+		return *distance;
+	}
+
+	// How the game shares that distance out: the sharp first map gets this part of it (ID 108496).
+	struct ShadowSlice
+	{
+		RE::Setting* range = RE::GetINISetting("fShadowDistance:Display");
+		RE::Setting* first = RE::GetINISetting("fFirstSliceDistance:Display");
+		bool         Known() const { return range && first && range->data.f > 1.f; }
+		float        Share() const { return Known() ? std::min(0.5f, std::max(first->data.f, 500.f) / range->data.f) : 0.5f; }
+	};
+	ShadowSlice& SunShadowSlice()
+	{
+		static ShadowSlice slice;
+		return slice;
+	}
+
+	// The windows that look into the street the same way read one pair of shadow maps (WindowShadows.h, F2599).
+	// Set by DrawLiveViews around each window's RenderPortal; without it every view draws its own maps.
+	struct SharedWindowShadows
+	{
+		const Portal::WindowShadows::Shared* fit{};  // of the group being drawn
+		float                                behind{};  // this window's
+		bool                                 drawn{};   // the group's maps hold its shadows
+		std::array<float, 3>                 start{}, end{};
+		std::array<void*, 2>                 maps{};
+		std::uint32_t                        pairs{};  // drawn this frame, for the log
+		double                               ms{};
+	} windowShadows;
+
 	// a_root's shadow maps made this frame (EnsurePortalShadowMaps).
 	bool RenderPortalShadows(RE::ShadowSceneNode* a_root, RE::NiCamera* a_camera, bool a_trace)
 	{
 		auto* light = a_root->GetRuntimeData().sunShadowDirLight;
 		auto& table = RE::BSGraphics::Renderer::GetSingleton()->GetDepthStencilData().depthStencils;
-		// Cascades fitted to the portal camera, along the sun ApplyRemoteLighting aimed.
-		light->UpdateCamera(a_camera);
+		auto& splits = light->GetShadowDirectionalLightRuntimeData();
+		auto& shared = windowShadows;
+		const std::array<void*, 2> maps{ portalShadowMaps[0].texture, portalShadowMaps[1].texture };
+		const auto show = [&] {
+			if (shared.fit) {
+				std::ranges::copy(shared.start, splits.startSplitDistances);
+				std::ranges::copy(shared.end, splits.endSplitDistances);
+				const auto count = std::min<std::size_t>(light->GetRuntimeData().shadowmapDescriptors.size(), shared.end.size());
+				Portal::WindowShadows::ForWindow(splits.startSplitDistances, splits.endSplitDistances, count, shared.behind, shared.fit->furthest);
+			}
+			::Render::Backend::SetPortalShadows(light, portalShadowMaps[0].depthSRV, portalShadowMaps[1].depthSRV);
+		};
+		if (shared.fit && shared.drawn && shared.maps == maps) {
+			show();
+			return true;
+		}
+		const auto from = std::chrono::steady_clock::now();
+		// Cascades fitted to the portal camera, along the sun ApplyRemoteLighting aimed. For windows that share
+		// them, to a camera behind all of theirs, with a shadow distance that still reaches as far for each.
+		if (shared.fit && shared.fit->behind.size() > 1) {
+			static RE::NiPointer<RE::NiCamera> camera;
+			if (!camera) camera.reset(static_cast<RE::NiCamera*>(a_camera->Clone()));
+			camera->local = a_camera->world;
+			camera->local.translate = { shared.fit->at[0], shared.fit->at[1], shared.fit->at[2] };
+			auto& view = camera->GetRuntimeData2();
+			view = a_camera->GetRuntimeData2();
+			view.viewFrustum.fNear = shared.fit->nearZ;
+			view.viewFrustum.fFar += shared.fit->furthest;
+			RE::NiUpdateData update;
+			camera->Update(update);
+			float&      distance = SunShadowDistance();
+			const float usual = distance;
+			// The first map is the sharp one: it must still cover the street in front of each window.
+			auto&       slice = SunShadowSlice();
+			const float usualSlice = slice.Known() ? slice.first->data.f : 0.f;
+			if (slice.Known()) {
+				slice.first->data.f = slice.range->data.f * Portal::WindowShadows::FirstShare(*shared.fit,
+					std::min(usual, a_camera->GetRuntimeData2().viewFrustum.fFar), slice.Share());
+			}
+			distance = usual + shared.fit->furthest;
+			// Its own turn may stand still while the light is new: the game then keeps the light's last sun
+			// direction for a while. Take it afresh, as it was when each window moved the camera.
+			splits.sunUpdate = 2.f;
+			light->UpdateCamera(camera.get());
+			distance = usual;
+			if (slice.Known()) slice.first->data.f = usualSlice;
+		} else {
+			light->UpdateCamera(a_camera);
+		}
 
 		// The culling jobs take the scene's top nodes, shared out over one list per job (the world's
 		// are made by ID 106323); a light has a culling process per job.
@@ -2405,7 +2487,13 @@ namespace
 		for (auto& descriptor : lightData.shadowmapDescriptors) {
 			ResetAccumulator(descriptor.shaderAccumulator.get());
 		}
-		::Render::Backend::SetPortalShadows(light, portalShadowMaps[0].depthSRV, portalShadowMaps[1].depthSRV);
+		std::ranges::copy(splits.startSplitDistances, shared.start.begin());
+		std::ranges::copy(splits.endSplitDistances, shared.end.begin());
+		shared.maps = maps;
+		shared.drawn = shared.fit != nullptr;
+		++shared.pairs;
+		shared.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+		show();
 		if (a_trace) logger::info("portal: exterior shadow draw finished");
 		return true;
 	}

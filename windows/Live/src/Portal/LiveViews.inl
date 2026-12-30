@@ -518,6 +518,8 @@ struct Job {
     std::vector<Sheet> visible;
     ScreenRect rect{1.f,0.f,1.f,0.f};
     float area{};
+    int shadows{-1};   // the pair of shadow maps it reads (WindowShadows.h), -1: its own
+    float behind{};    // how far behind it that pair's camera stands
 };
 #endif
 // These pointers are private to the synchronous portal pass. A real doorway

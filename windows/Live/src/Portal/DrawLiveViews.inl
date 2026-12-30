@@ -341,9 +341,12 @@ void DrawLiveViews()
         std::chrono::steady_clock::time_point from{std::chrono::steady_clock::now()};
         int views;
         ~Cost() {
-            Portal::windowCost.Views(views,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count());
+            Portal::windowCost.Views(views,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count(),
+                static_cast<int>(windowShadows.pairs),windowShadows.ms);
+            windowShadows={};
         }
     } cost{.views=static_cast<int>(jobs.size())};
+    windowShadows={};
     for(const auto& job:jobs) {
         if(job.room.portal.cell) Portal::windowCost.Drawn(job.room.portal.cell->GetFormID(),
             std::chrono::duration<double>(cost.from.time_since_epoch()).count());
@@ -361,6 +364,56 @@ void DrawLiveViews()
     std::stable_sort(jobs.begin(),jobs.end(),[](const Job& a,const Job& b){
         return a.room.portal.generation<b.room.portal.generation;
     });
+    // The near end of what a wall's camera draws, before Open World's scale.
+    const auto nearOf=[&](const Job& job) {
+        const auto& r=camera->world.rotate.entry;
+        const Point forward{r[0][0],r[1][0],r[2][0]};
+        const auto& w=*job.wall;
+        const bool plane=lightDebug.communityShaders &&
+            ::Render::Backend::CutsPortalShader(RE::BSShader::Type::Lighting) && !w.anchor.greatHall();
+        float closest=std::numeric_limits<float>::max(), furthest=0.f;
+        for(const auto& [window,lift]:job.visible) for(const auto& corner:window->corners(lift)) {
+            const float z=(corner-camera->world.translate).Dot(forward)*w.mapping.scale;
+            closest=std::min(closest,z);
+            furthest=std::max(furthest,z);
+        }
+        // With no shader clip the camera still has to hide the opaque wall.
+        const float wallDistance=(w.anchor.outside-w.mapping*camera->world.translate).Dot(w.anchor.outward);
+        return plane ? closest-1.f : wallInset(w.anchor)+(street ? furthest : wallDistance);
+    };
+    // F2599: the walls that look into the street the same way share the sun's shadow maps. Each used to draw both
+    // again, up to twelve a frame. Next to each other in the list, since there is one pair of maps.
+    std::vector<Portal::WindowShadows::Shared> shades;
+    if(!street && SunShadowSlice().Known()) {
+        const auto& frustum=camera->GetRuntimeData2().viewFrustum;
+        const Portal::WindowShadows::Sides sides{frustum.fLeft,frustum.fRight,frustum.fBottom,frustum.fTop};
+        const float most=std::min(1024.f,SunShadowDistance()*.25f);
+        for(auto first=jobs.begin();first!=jobs.end();) {
+            const auto last=std::find_if(first,jobs.end(),[&](const Job& j){return j.room.portal.generation!=first->room.portal.generation;});
+            const auto* placed=borrowed ? borrowed->Merged(first->room) : nullptr;
+            std::vector<Portal::WindowShadows::View> views;
+            for(auto job=first;job!=last;++job) {
+                const auto at=(placed ? placed->transform*job->wall->mapping : job->wall->mapping)*camera->world;
+                const auto& e=at.rotate.entry;
+                views.push_back({{at.translate.x,at.translate.y,at.translate.z},{e[0][0],e[1][0],e[2][0]},{e[0][1],e[1][1],e[2][1]},
+                    {e[0][2],e[1][2],e[2][2]},std::max(frustum.fNear,nearOf(*job))*(placed ? placed->transform.scale : 1.f)});
+            }
+            const auto groups=Portal::WindowShadows::Groups(views,sides,most,SunShadowDistance(),SunShadowSlice().Share());
+            for(int g=0;std::ranges::contains(groups,g);++g) {
+                std::vector<Portal::WindowShadows::View> members;
+                for(size_t i=0;i<views.size();++i) if(groups[i]==g) members.push_back(views[i]);
+                const auto fit=Portal::WindowShadows::Fit(members,sides);
+                if(!fit) continue;
+                for(size_t i=0,k=0;i<views.size();++i) if(groups[i]==g) {
+                    first[i].shadows=static_cast<int>(shades.size());
+                    first[i].behind=fit->behind[k++];
+                }
+                shades.push_back(*fit);
+            }
+            std::stable_sort(first,last,[](const Job& a,const Job& b){return a.shadows<b.shadows;});
+            first=last;
+        }
+    }
     static auto nextTrace=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     const bool trace=bank.trace && now>=nextTrace;
@@ -399,23 +452,17 @@ void DrawLiveViews()
         } keep;
         wall=job.wall;
         pane=nullptr;
-        const auto& r=camera->world.rotate.entry;
-        const Point forward{r[0][0],r[1][0],r[2][0]};
-        const bool plane=lightDebug.communityShaders &&
-            ::Render::Backend::CutsPortalShader(RE::BSShader::Type::Lighting) && !wall->anchor.greatHall();
-        float closest=std::numeric_limits<float>::max(), furthest=0.f;
-        for(const auto& [window,lift]:job.visible) for(const auto& corner:window->corners(lift)) {
-            const float z=(corner-camera->world.translate).Dot(forward)*wall->mapping.scale;
-            closest=std::min(closest,z);
-            furthest=std::max(furthest,z);
+        windowNear=nearOf(job);
+        const auto* shade=job.shadows>=0 ? &shades[job.shadows] : nullptr;
+        if (windowShadows.fit!=shade) {
+            windowShadows.fit=shade;
+            windowShadows.drawn=false;
         }
-        // With no shader clip the camera still has to hide the opaque wall.
-        const auto& anchor=wall->anchor;
-        const float wallDistance=(anchor.outside-wall->mapping*camera->world.translate).Dot(anchor.outward);
-        windowNear=plane ? closest-1.f : wallInset(anchor)+(street ? furthest : wallDistance);
+        windowShadows.behind=job.behind;
         RenderPortal(destination,job.rect,std::nullopt,false);
         if (freedPassesThisSubmit) {
             keep.restore();
+            windowShadows.drawn=false;
             RenderPortal(destination,job.rect,std::nullopt,false);
             if (freedPassesThisSubmit) {
                 if(skips) {
