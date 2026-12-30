@@ -125,7 +125,7 @@ private:
 	};
 	std::vector<WindState> wind;
 	void UpdatePlume(CloudStormData& instance, WindState& motion, float2 lowWind, float2 highWind, float lowAltitude, float highAltitude, double time);
-	std::vector<RE::TESObjectREFR*> references;
+	std::vector<RE::FormID> references;  // hold.33: the IDs, not the objects (freed when 1.7.104 reads its data again)
 	std::vector<RE::BSFixedString> replacementNodes;
 	std::vector<std::string> replacementTextures;
 	float2 altitude = {};

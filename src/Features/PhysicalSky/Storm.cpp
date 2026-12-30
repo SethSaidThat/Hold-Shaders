@@ -252,11 +252,12 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 				replacementNodes.emplace_back(node);
 		sources.push_back({ corePattern, maps.height, maps.modeling, coreMaps.height, coreMaps.modeling });
 		const auto formID = instance.replacementReference.empty() ? 0 : Util::SpidToFormId(instance.replacementReference);
-		references.push_back(formID ? RE::TESForm::LookupByID<RE::TESObjectREFR>(formID) : nullptr);
+		if (formID)
+			references.push_back(formID);
 		for (const auto& referenceID : instance.replacementReferences) {
 			const auto form = Util::SpidToFormId(referenceID);
-			if (auto* ref = form ? RE::TESForm::LookupByID<RE::TESObjectREFR>(form) : nullptr)
-				references.push_back(ref);
+			if (form)
+				references.push_back(form);
 		}
 		for (const auto& texture : instance.replacementTextures)
 			if (!texture.empty())
@@ -487,12 +488,18 @@ bool CloudStormManager::Replaces(const RE::BSGeometry* geometry) const
 {
 	if (!geometry || active.empty())
 		return false;
+	std::vector<const RE::NiAVObject*> referenceNodes;
+	if (!references.empty() && !globals::game::IsResetting()) {
+		for (const auto id : references)
+			if (const auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(id))
+				if (const auto* root = reference->Get3D())
+					referenceNodes.push_back(root);
+	}
 	for (const RE::NiAVObject* node = geometry; node; node = node->parent) {
 		if (std::ranges::find(replacementNodes, node->name) != replacementNodes.end())
 			return true;
-		for (const auto* reference : references)
-			if (reference && node == reference->Get3D())
-				return true;
+		if (std::ranges::find(referenceNodes, node) != referenceNodes.end())
+			return true;
 	}
 	if (!replacementTextures.empty()) {
 		auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();

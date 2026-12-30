@@ -1311,6 +1311,7 @@ void SnowCover::AttachSurvivalConditions()
 	if (const auto* first = spell->effects[0]->conditions.head; survivalGlobal && first && first->data.functionData.params[0] == survivalGlobal)
 		return;
 	// A new global with new conditions: the reset may have freed the old one as well.
+	survivalWritten = false;
 	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
 	if (!survivalGlobal)
 		return;
@@ -1364,8 +1365,13 @@ void SnowCover::UpdateSurvival()
 		survivalSnowy = false;
 	else if (amount >= SURVIVAL_SNOW_ON)
 		survivalSnowy = true;
-	if (survivalGlobal)
-		survivalGlobal->value = survivalSnowy ? 1.0f : 0.0f;
+	if (!survivalGlobal || survivalWritten == survivalSnowy || globals::game::IsResetting())
+		return;
+	AttachSurvivalConditions();  // hold.33: a spell the game has read again has lost the condition: it gets a new global first
+	if (!survivalGlobal)
+		return;
+	survivalWritten = survivalSnowy;
+	survivalGlobal->value = survivalSnowy ? 1.0f : 0.0f;
 }
 
 void SnowCover::LoadSnowMapCpu()

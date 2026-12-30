@@ -184,3 +184,9 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - The disk cache is trimmed after that, not before, so shaders that were not read yet don't count as the oldest.
 - One log line at the end of the startup pass: how many shaders came from disk, were built, failed or are left.
 - The shader cache object is never destroyed: at the end of the process its thread pool waited for a compile Windows had already stopped.
+
+## 29 Dec 2026, SethSaidThat (Modhold), hold.33
+
+- After Skyrim 1.7.104 has read its data again: `LandscapeSeams` drops the ground quads whose textures the game has freed before a
+  neighbour can use them, the storm clouds (`PhysicalSky/Storm`) keep the IDs of the objects they replace instead of the objects, and
+  `SnowCover` writes its Survival Mode global only when it changes and never while the game resets (card F3579).

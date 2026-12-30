@@ -203,6 +203,7 @@ public:
 	bool survivalSnowy = false;
 	float survivalSnowAmount = 0.0f;
 	RE::TESGlobal* survivalGlobal = nullptr;
+	bool survivalWritten = false;  // hold.33: what survivalGlobal holds; it is only written when that changes
 	DirectX::ScratchImage snowMapCpu;
 	std::filesystem::path snowMapCpuPath;
 
