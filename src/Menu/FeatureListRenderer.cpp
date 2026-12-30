@@ -1053,7 +1053,7 @@ bool FeatureListRenderer::RenderNavigation(
 						EditorWindow::GetSingleton()->WarnOpeningBlocked();
 				}
 				Util::HoverTip(canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-				                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
+				                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));  // NOT A PATCH: the author's own line, this fix does not touch it
 			} else if (DrawNavPill(menu, key == currentKey, false, pillWidth, glideId)) {
 				selectedMenu = static_cast<size_t>(std::distance(menuList.begin(), found));
 				g_selectedEntryKey = key;
@@ -1279,7 +1279,7 @@ void FeatureListRenderer::ListMenuVisitor::operator()(const BuiltInMenu& menu)
 				EditorWindow::GetSingleton()->WarnOpeningBlocked();
 		}
 		Util::HoverTip(canOpenEditor ? T("menu.features.cs_editor_tooltip", "Opens the CS Editor window") :
-		                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));
+		                               T("menu.features.cs_editor_needs_save", "Load a save to open the CS Editor"));  // NOT A PATCH: says what is needed; the editor works on the loaded world
 	} else if (Util::Selectable(label.c_str(), key == currentKey, NavigationSelectableFlags(selectOnNav))) {
 		Select(key);
 	}

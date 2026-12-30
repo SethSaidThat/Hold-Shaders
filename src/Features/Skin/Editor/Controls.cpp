@@ -288,7 +288,7 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 				ImGui::SameLine();
 				if (Util::IconButton("##none", Icons::TI(ICON_TI_X), i == 2 ? T("feature.skin.use_global_detail", "Use global detail") : T("feature.skin.use_neutral", "Use neutral")))
 					edit = material ? TextureEdit{} : TextureEdit{ TextureMode::Default, {} };
-				ImGui::SameLine();
+				ImGui::SameLine();  // NOT A PATCH: puts the next button on the same row
 				if (i != 1 && Util::IconButton("##build", Icons::TI(ICON_TI_TOOLS), T("feature.skin.open_texture_tools", "Build a packed texture..."))) {
 					editor.tools.detail = i == 2;
 					editor.toolsOutput.clear();

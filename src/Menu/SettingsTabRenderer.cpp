@@ -1292,7 +1292,7 @@ void SettingsTabRenderer::RenderThemesSection()
 	ImGui::Spacing();
 	ImGui::Separator();
 	if (currentItem >= 0 && currentItem < static_cast<int>(themes.size())) {
-		ImGui::Spacing();
+		ImGui::Spacing();  // NOT A PATCH: space above the theme's name
 		const auto& selectedTheme = themes[currentItem];
 		ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetAccent());
 		Icons::Text(Icons::TI(MenuIcons::kPresets));

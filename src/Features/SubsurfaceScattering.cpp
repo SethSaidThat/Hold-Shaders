@@ -640,7 +640,7 @@ RE::BSShaderProperty::RenderPassArray* SubsurfaceScattering::Hooks::BSLightingSh
 		a_property->flags.set(kCharacterLighting);
 	auto* renderPasses = func(a_property, a_geometry, a_renderFlags, a_accumulator);
 	if (flagged)
-		a_property->flags.set(kCharacterLighting);
+		a_property->flags.set(kCharacterLighting);  // NOT A PATCH: the author's own line, this fix does not touch it
 	else
 		a_property->flags.reset(kCharacterLighting);
 	return renderPasses;

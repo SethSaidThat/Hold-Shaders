@@ -633,7 +633,7 @@ void Effects11Editor::DrawToolbar()
 	if (Util::Button(std::format("{}###overlayPanel", overlayLabel).c_str()))
 		showOverlayPanel = !showOverlayPanel;
 	Util::AddTooltip(T(TKEY("overlays_tip"), "Show or hide the Preset Overlays panel: ENB Extender overlays, their Amount and order, and where edits are saved."));
-	ImGui::SameLine();
+	ImGui::SameLine();  // NOT A PATCH: puts the next button on the same row
 	if (Util::Button(std::format("{}###shaderPanel", panelLabel).c_str()))
 		showShaderPanel = !showShaderPanel;
 	Util::AddTooltip(T(TKEY("shader_panel_tip"), "Show or hide the panel with the .fx shader parameters."));

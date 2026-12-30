@@ -515,7 +515,7 @@ void WetnessEffects::DrawSettings()
 
 		ImGui::SliderFloat(T(TKEY("puddle_wetness"), "Puddle Wetness"), &settings.MaxPuddleWetness, 0.0f, 6.0f);
 		if (ImGui::IsItemDeactivatedAfterEdit())
-			DetectCurrentPreset();
+			DetectCurrentPreset();  // NOT A PATCH: another slider (puddles) changed
 
 		ImGui::SliderFloat(T(TKEY("shore_wetness"), "Shore Wetness"), &settings.MaxShoreWetness, 0.0f, 1.0f);
 
@@ -596,7 +596,7 @@ void WetnessEffects::DrawSettings()
 				ImGui::Text("%s", T(TKEY("portion_of_grid_size"), "As portion of grid size."));
 			ImGui::SliderFloat(T(TKEY("max_radius"), "Max Radius"), &settings.SplashesMaxRadius, 0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::Text("%s", T(TKEY("portion_of_grid_size"), "As portion of grid size."));
+				ImGui::Text("%s", T(TKEY("portion_of_grid_size"), "As portion of grid size."));  // NOT A PATCH: the hover text of another slider (largest radius)
 			ImGui::SliderFloat(T(TKEY("lifetime"), "Lifetime"), &settings.SplashesLifetime, 0.1f, 20.f, "%.1f");
 			ImGui::TreePop();
 		}

@@ -290,7 +290,7 @@ void RemoteControl::DrawRecentNvPerfCaptures(NvPerfPanel& a_panel)
 		const std::string label = std::format("#{}", result.id);
 		if (Util::Selectable(label.c_str(), result.id == viewed, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
 			a_panel.viewedCaptureId = result.id;
-		ImGui::TableNextColumn();
+		ImGui::TableNextColumn();  // NOT A PATCH: the next table column
 		ImGui::TextUnformatted(Util::FormatTimeAgo(recent.time).c_str());
 		ImGui::TableNextColumn();
 		if (result.success)
@@ -433,7 +433,7 @@ void RemoteControl::DrawNvPerfPanel()
 				ImGui::TableNextColumn();
 				ImGui::TextUnformatted(entry.name.c_str());
 				if (auto _tt = Util::HoverTooltipWrapper())
-					ImGui::TextUnformatted(entry.name.c_str());
+					ImGui::TextUnformatted(entry.name.c_str());  // NOT A PATCH: the same name as the hover text of a cut-off cell
 				ImGui::TableNextColumn();
 				ImGui::Text("%.3g", entry.occurrencesPerFrame);
 				for (std::size_t m = 0; m < result->metrics.size(); ++m) {
