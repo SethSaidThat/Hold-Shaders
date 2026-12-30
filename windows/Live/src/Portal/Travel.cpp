@@ -601,6 +601,7 @@ namespace
 			const bool        world = a_scene == RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
 			if (world) {
 				Portal::RemoteCell::RefreshStreetLights();
+				Portal::LightScene::CheckRefreshQueue(a_scene);
 			}
 			UpdateLightsSpread(a_scene, a_arg, [](RE::ShadowSceneNode* a_s, void* a_a) { func(a_s, a_a); });
 			if (world && spreadFrames > 0) {

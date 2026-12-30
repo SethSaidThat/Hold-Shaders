@@ -35,6 +35,11 @@ namespace Portal::LightScene
 	// with its pointer and the shape. Draws, frees and keeps nothing. Returns how many new ones it found.
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where);
 
+	// Logger (Hold Windows 1.1.2-hold.8, card F3670, report 1377): right before the game's light update of a_scene, every freed
+	// light in the list the update walks for lights to look at again (ID 106335 + 0x1CF, the list at +0x190) is written to the
+	// log, with what we did with that light before. Changes nothing.
+	void CheckRefreshQueue(RE::ShadowSceneNode* a_scene);
+
 	// Any thread: a_top (the top of a scene graph) is one of ours, shown or not.
 	[[nodiscard]] bool IsOurs(const RE::NiAVObject* a_top);
 
