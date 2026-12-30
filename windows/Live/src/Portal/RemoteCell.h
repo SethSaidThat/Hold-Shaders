@@ -373,6 +373,7 @@ namespace Portal
 		[[nodiscard]] std::vector<RE::TESObjectCELL*> WithOuter() const;  // cells, then outer
 		friend struct GridDetachHook;
 		friend struct GateSideDetachHook;
+		friend struct HeldGridDetachHook;
 		friend struct WorldLightsClearedHook;
 		friend struct InteriorDetachHook;
 		friend struct InteriorDemoteHook;
