@@ -808,14 +808,18 @@ void SnowCover::AttachSurvivalConditions()
 		return;
 	auto* handler = RE::TESDataHandler::GetSingleton();
 	auto* spell = handler ? handler->LookupForm<RE::SpellItem>(SurvivalRegionSpell, "ccqdrsse001-survivalmode.esl") : nullptr;
-	if (!spell || spell->effects.size() != 3 || std::ranges::any_of(spell->effects, [](const auto* effect) { return !effect || !effect->conditions.head; }))
+	if (!spell || spell->effects.size() != 3 || std::ranges::any_of(spell->effects, [](const auto* effect) { return !effect || !effect->conditions.head; })) {
+		survivalGlobal = nullptr;  // Modhold fix: a data reset without Survival Mode has freed it
 		return;
+	}
 	// Modhold fix: a spell that still has these conditions keeps them once. One the game has read again after a data reset has
 	// lost them: it gets a new global, because the old one may have been freed with the rest.
 	if (survivalGlobal)
 		for (const auto* item = spell->effects[0]->conditions.head; item; item = item->next)
-			if (item->data.functionData.params[0] == survivalGlobal)
+			if (item->data.functionData.params[0] == survivalGlobal) {
+				survivalWritten = survivalGlobal->value != 0.0f;  // a load can give the global another value
 				return;
+			}
 	survivalWritten = false;
 	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
 	if (!survivalGlobal)
