@@ -456,6 +456,9 @@ void State::Reset()
 {
 	globals::profiler->EndFrame();
 
+	// Modhold fix (reports 981 and 1316): the player for the next frame comes from the game, never from data load.
+	globals::RefreshPlayer();
+
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
 	if (auto ui = globals::game::ui) {

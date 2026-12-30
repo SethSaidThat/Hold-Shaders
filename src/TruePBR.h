@@ -70,6 +70,8 @@ public:
 	virtual void PostPostLoad() override;
 	/** @brief Looks up the default PBR land texture set by editor ID after data files are loaded. */
 	virtual void DataLoaded() override;
+	/** @brief Looks DefaultPBRLand up again and re-applies the default land replacement (hold.27: after a 1.7.104 data reset). */
+	void RefreshForms();
 
 	/**
 	 * @brief Serializes current PBR settings to JSON.

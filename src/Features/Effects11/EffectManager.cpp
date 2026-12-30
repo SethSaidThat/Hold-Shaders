@@ -931,13 +931,12 @@ void EffectManager::UpdateCommonData()
 	{
 		if (sky) {
 			if (sky->lastWeather)
-				cachedLastWeather = sky->lastWeather;
-			auto* lastWeather = sky->lastWeather ? sky->lastWeather : cachedLastWeather;
+				cachedLastWeatherID = sky->lastWeather->formID;
 
 			auto& weatherManager = WeatherManager::GetSingleton();
 			constexpr auto localMask = WeatherManager::LocalFormIDMask;
 			uint32_t currentID = sky->currentWeather ? sky->currentWeather->formID & localMask : 0;
-			uint32_t lastID = lastWeather ? lastWeather->formID & localMask : 0;
+			uint32_t lastID = cachedLastWeatherID & localMask;
 
 			currentWeatherID = weatherManager.GetEffectiveWeatherID(currentID);
 			previousWeatherID = weatherManager.GetEffectiveWeatherID(lastID);

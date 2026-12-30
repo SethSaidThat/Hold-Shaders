@@ -945,7 +945,7 @@ bool SnowDeformation::IsActiveContext() const
 {
 	if (!loaded || !settings.Enabled || REL::Module::IsVR() || !globals::shaderCache->IsEnabled())
 		return false;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // Modhold fix (report 1316): the live player, none during a data reset
 	if (!player || !player->Is3DLoaded() || Util::IsInterior())
 		return false;
 	auto cell = player->GetParentCell();
@@ -1343,7 +1343,7 @@ void SnowDeformation::GatherStamps()
 
 	gatherStamps.clear();
 	std::vector<RE::ActorPtr> actors;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // Modhold fix (report 1316): the live player, none during a data reset
 	if (player && player->Is3DLoaded()) {
 		const RE::NiPoint3 anchor = player->GetPosition();
 		AppendImpactStamps(gatherStamps);
@@ -1432,7 +1432,7 @@ void SnowDeformation::MeasureBlanket()
 void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 {
 	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // Modhold fix (report 1316): the live player, none during a data reset
 	if (!tes || !player || a_stamps.size() >= kMaxStamps)
 		return;
 
@@ -1588,7 +1588,7 @@ void SnowDeformation::AppendImpactStamps(std::vector<Stamp>& a_stamps)
 void SnowDeformation::BuildImpact(const ImpactEvent& a_event, std::vector<Stamp>& a_stamps)
 {
 	auto tes = globals::game::tes;
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // Modhold fix (report 1316): the live player, none during a data reset
 	if (!tes || !player || a_event.space != SpaceOf(player) || player->GetPosition().GetSquaredDistance(a_event.position) > kImpactReach * kImpactReach)
 		return;
 	float landZ = 0.0f;
@@ -2123,7 +2123,9 @@ void SnowDeformation::UpdateField()
 	if (globals::state->isMapMenuOpen || !EnsureShaders() || !beforeTexture || !globals::state->sharedDataCB || !globals::state->featureDataCB)
 		return;
 
-	auto player = globals::game::player;
+	auto player = globals::game::GetPlayer();  // Modhold fix (report 1316): the live player, none during a data reset
+	if (!player)
+		return;
 	auto worldspaceForm = player->GetWorldspace();
 	if (!worldspaceForm)
 		return;
@@ -2967,8 +2969,17 @@ void SnowDeformation::Prepass()
 	snapshotEye = Util::GetEyePosition();
 }
 
+void SnowDeformation::RefreshForms()
+{
+	if (REL::Module::IsVR())
+		return;
+	groundKinds.clear();
+	LoadRoadTextures();
+}
+
 void SnowDeformation::GameLoaded()
 {
+	RefreshForms();
 	loadClearField.store(true, std::memory_order_relaxed);
 	loadClearMotion.store(true, std::memory_order_relaxed);
 }

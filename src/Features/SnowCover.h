@@ -274,7 +274,13 @@ public:
 	void DataLoaded() override;
 	void PostPostLoad() override;
 	void GameReset() override;
-	void GameLoaded() override { ice.GameLoaded(); }
+	void GameLoaded() override
+	{
+		AttachSurvivalConditions();
+		ice.GameLoaded();
+	}
+	/** @brief Makes Survival Mode's region spell read the snow; changes nothing when it already does (Modhold fix: again after a data reset). */
+	void AttachSurvivalConditions();
 	void ClearShaderCache() override { ice.ClearShaderCache(); }
 
 	void DrawSettings() override;

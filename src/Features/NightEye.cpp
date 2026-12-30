@@ -454,6 +454,15 @@ bool NightEye::PrepareInput(ID3D11Texture2D* a_output, ID3D11RenderTargetView* a
 
 void NightEye::DataLoaded()
 {
+	ResolveForms();
+	logger::info("[NightEye] Resolved {} listed Night Eye magic effects and {} imagespace modifiers", effects.size(), imageSpaceModifiers.size());
+
+	LoadEyeshineMaskTable();
+	queryElapsed = kQueryInterval;
+}
+
+void NightEye::ResolveForms()
+{
 	effects.clear();
 	imageSpaceModifiers.clear();
 	visionModifiers.clear();
@@ -489,10 +498,6 @@ void NightEye::DataLoaded()
 			}
 		}
 	}
-	logger::info("[NightEye] Resolved {} listed Night Eye magic effects and {} imagespace modifiers", effects.size(), imageSpaceModifiers.size());
-
-	LoadEyeshineMaskTable();
-	queryElapsed = kQueryInterval;
 }
 
 bool NightEye::ReplacesImageSpaceModifier(const RE::TESImageSpaceModifier* a_modifier) const
@@ -544,6 +549,7 @@ void NightEye::DrawBeforeInterface()
 
 void NightEye::GameLoaded()
 {
+	ResolveForms();
 	active.store(false, std::memory_order_release);
 	affiliations.store(nullptr, std::memory_order_release);
 }

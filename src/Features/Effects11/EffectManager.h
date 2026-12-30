@@ -214,7 +214,7 @@ private:
 
 	bool initialized = false;
 
-	RE::TESWeather* cachedLastWeather = nullptr;
+	RE::FormID cachedLastWeatherID = 0;  // hold.28: the ID, not the record (freed when 1.7.104 reads its data again)
 	float averageFps = 60.0f;
 	float cursorPosition[2] = { 0.5f, 0.5f };
 	float lastLeftClick[2] = { 0.5f, 0.5f };

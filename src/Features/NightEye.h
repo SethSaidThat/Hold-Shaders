@@ -80,8 +80,12 @@ struct NightEye : Feature
 	virtual void SetupResources() override;
 	/** @brief Resolves the Night Eye magic effects and reads the eyeshine mask table. */
 	virtual void DataLoaded() override;
+	/** @brief hold.28: looks the listed records up again; the game may have read its records again since data load. */
+	virtual void GameReset() override { ResolveForms(); }
 	/** @brief Clears the active state and actor relationships after a save loads. */
 	virtual void GameLoaded() override;
+	/** @brief Finds the Night Eye magic effects and imagespace modifiers in the records the game holds now. */
+	void ResolveForms();
 	/** @brief Advances the Night Eye transition and schedules the active-effect query. */
 	virtual void Reset() override;
 	/** @brief Draws the Night Eye controls. */

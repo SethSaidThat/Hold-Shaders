@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/TerrainHelper.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -10,6 +11,7 @@
 #include "NativeMenu/NativeMenu.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "TruePBR.h"
 #include "Utils/EditorIDCache.h"
 
 #define DLLEXPORT __declspec(dllexport)
@@ -88,6 +90,13 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPreLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
+			globals::RefreshPlayer();  // Hold Shaders hold.27 (report 981): a new game can come after a full data reset
+			if (errors.empty()) {
+				if (globals::features::terrainHelper.loaded)
+					globals::features::terrainHelper.RefreshForms();
+				if (globals::features::truePBR.loaded)
+					globals::features::truePBR.RefreshForms();
+			}
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
@@ -159,6 +168,13 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 		}
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
+			globals::RefreshPlayer();  // Hold Shaders hold.27 (report 981): a load can come after a full data reset
+			if (errors.empty()) {
+				if (globals::features::terrainHelper.loaded)
+					globals::features::terrainHelper.RefreshForms();
+				if (globals::features::truePBR.loaded)
+					globals::features::truePBR.RefreshForms();
+			}
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameLoaded", [](Feature* feature) { feature->GameLoaded(); });

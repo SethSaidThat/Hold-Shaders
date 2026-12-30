@@ -314,6 +314,7 @@ void SnowCover::Reset()
 
 void SnowCover::GameReset()
 {
+	AttachSurvivalConditions();
 	lastWorldspace.clear();
 	ResetRuntimeState();
 }
@@ -1112,7 +1113,12 @@ void SnowCover::DataLoaded()
 	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 		events->AddEventSink<RE::TESCellFullyLoadedEvent>(this);
 	}
-	if (survivalGlobal) {
+	AttachSurvivalConditions();
+}
+
+void SnowCover::AttachSurvivalConditions()
+{
+	if (globals::game::IsResetting()) {
 		return;
 	}
 	auto* handler = RE::TESDataHandler::GetSingleton();
@@ -1144,12 +1150,18 @@ void SnowCover::DataLoaded()
 	if (!warmEffect || !coolEffect || !freezingEffect) {
 		return;
 	}
-	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
 	if (!survivalGlobal) {
+		survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
+		if (!survivalGlobal) {
+			return;
+		}
+		survivalGlobal->type = RE::TESGlobal::Type::kFloat;
+		survivalGlobal->value = 0.0f;
+	}
+	// Modhold fix: a spell the game has read again after a data reset has lost these conditions; one that still has them keeps them once.
+	if (warmEffect->conditions.head->data.functionData.params[0] == survivalGlobal) {
 		return;
 	}
-	survivalGlobal->type = RE::TESGlobal::Type::kFloat;
-	survivalGlobal->value = 0.0f;
 	PrependSurvivalCondition(warmEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kLessThan, false);
 	PrependSurvivalCondition(coolEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kLessThan, false);
 	PrependSurvivalCondition(freezingEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kGreaterThanOrEqualTo, true);
