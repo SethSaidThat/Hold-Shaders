@@ -1128,6 +1128,7 @@ void SnowCover::AttachSurvivalConditions()
 	auto* cool = handler->LookupForm<RE::EffectSetting>(SurvivalCoolArea, SurvivalPlugin);
 	auto* freezing = handler->LookupForm<RE::EffectSetting>(SurvivalFreezingArea, SurvivalPlugin);
 	if (!spell || !warm || !cool || !freezing) {
+		survivalGlobal = nullptr;  // Modhold fix: a data reset without Survival Mode has freed it
 		return;
 	}
 	RE::Effect* warmEffect = nullptr;
@@ -1153,6 +1154,7 @@ void SnowCover::AttachSurvivalConditions()
 	if (survivalGlobal) {
 		for (const auto* item = warmEffect->conditions.head; item; item = item->next) {
 			if (item->data.functionData.params[0] == survivalGlobal) {
+				survivalWritten = survivalGlobal->value != 0.0f;  // a load can give the global another value
 				return;
 			}
 		}
@@ -1231,7 +1233,7 @@ void SnowCover::UpdateSurvival()
 
 void SnowCover::WriteSurvivalGlobal(bool a_snowy)
 {
-	if (!survivalGlobal || survivalWritten == a_snowy) {
+	if (!survivalGlobal || survivalWritten == a_snowy || globals::game::IsResetting()) {
 		return;
 	}
 	survivalGlobal->value = a_snowy ? 1.0f : 0.0f;
