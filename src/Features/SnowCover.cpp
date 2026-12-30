@@ -1305,11 +1305,14 @@ void SnowCover::AttachSurvivalConditions()
 	auto* spell = dataHandler ? dataHandler->LookupForm<RE::SpellItem>(0x87F, "ccqdrsse001-survivalmode.esl") : nullptr;
 	if (!spell || spell->effects.size() < 3) {
 		logger::info("[Snow Cover] Survival Mode region spell not found, cold integration inactive");
+		survivalGlobal = nullptr;  // hold.33: a data reset without Survival Mode has freed it
 		return;
 	}
 	// hold.28: a spell the game has read again after a data reset has lost our conditions; one that still has them keeps them once.
-	if (const auto* first = spell->effects[0]->conditions.head; survivalGlobal && first && first->data.functionData.params[0] == survivalGlobal)
+	if (const auto* first = spell->effects[0]->conditions.head; survivalGlobal && first && first->data.functionData.params[0] == survivalGlobal) {
+		survivalWritten = survivalGlobal->value != 0.0f;  // a load can give the global another value
 		return;
+	}
 	// A new global with new conditions: the reset may have freed the old one as well.
 	survivalWritten = false;
 	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();

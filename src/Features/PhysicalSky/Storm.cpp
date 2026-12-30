@@ -488,18 +488,13 @@ bool CloudStormManager::Replaces(const RE::BSGeometry* geometry) const
 {
 	if (!geometry || active.empty())
 		return false;
-	std::vector<const RE::NiAVObject*> referenceNodes;
-	if (!references.empty() && !globals::game::IsResetting()) {
-		for (const auto id : references)
-			if (const auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(id))
-				if (const auto* root = reference->Get3D())
-					referenceNodes.push_back(root);
-	}
+	const bool matchReferences = !references.empty() && !globals::game::IsResetting();
 	for (const RE::NiAVObject* node = geometry; node; node = node->parent) {
 		if (std::ranges::find(replacementNodes, node->name) != replacementNodes.end())
 			return true;
-		if (std::ranges::find(referenceNodes, node) != referenceNodes.end())
-			return true;
+		if (matchReferences)
+			if (const auto* owner = node->GetUserData(); owner && std::ranges::find(references, owner->GetFormID()) != references.end() && owner->Get3D() == node)
+				return true;
 	}
 	if (!replacementTextures.empty()) {
 		auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
