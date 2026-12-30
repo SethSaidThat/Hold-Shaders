@@ -11,6 +11,7 @@
 
 #include "Portal/Havok.h"
 #include "Portal/ItemTravel.h"
+#include "Portal/RoomItems.h"
 
 #include "Hooks.h"
 #include "Portal/StreetPhysics.h"
@@ -347,6 +348,7 @@ namespace Portal
 		wakeEdges.clear();
 		scriptsToTell.clear();
 		held.clear();
+		looseItems.clear();
 		keepGateSide = nullptr;
 		keepGridOnEntry = keepInteriorOnExit = deferGridEdge = false;
 		roomHistory.ChangeWorld();
@@ -1908,6 +1910,7 @@ namespace Portal
 			}
 		}
 		if (ready && (readySeconds += a_delta) > 2.0f && !std::exchange(itemsChecked, true)) {
+			ReturnMovedItems();
 			CheckLooseItems();
 		}
 		int late = 0;
@@ -2309,6 +2312,44 @@ namespace Portal
 			{ "ownFade", ownFade }, { "otherFade", otherFade }, { "sample", sample } };
 	}
 
+	// See RoomItems.h. Both calls stand in ID 19826: the one that finds the thing a moved body belongs to (+0x4D), and the
+	// one that finds the outdoor cell at its x and y (+0x4EC). Same thread, one after the other, in one run of the function.
+	struct RoomItemHook
+	{
+		static RE::TESObjectREFR* WhoseThunk(RE::NiAVObject* a_object)
+		{
+			return moved = whose(a_object);
+		}
+		static RE::TESObjectCELL* CellThunk(void* a_data, float a_x, float a_y, RE::TESWorldSpace* a_world, bool a_create)
+		{
+			return RoomItems::CellOf(std::exchange(moved, nullptr), [&] { return cellAt(a_data, a_x, a_y, a_world, a_create); });
+		}
+		static inline REL::Relocation<decltype(WhoseThunk)> whose;
+		static inline REL::Relocation<decltype(CellThunk)>  cellAt;
+		static inline thread_local RE::TESObjectREFR*       moved = nullptr;
+
+		// The outdoor cell with this number, if the game has it in memory.
+		static RE::TESObjectCELL* Outdoors(int a_x, int a_y, RE::TESWorldSpace* a_world)
+		{
+			static REL::Relocation<decltype(CellThunk)> look{ REL::RelocationID(13619, 13717) };
+			return look(RE::TESDataHandler::GetSingleton(), a_x * 4096.0f + 2048.0f, a_y * 4096.0f + 2048.0f, a_world, false);
+		}
+
+		static void Install()
+		{
+			const REL::Relocation<std::uintptr_t> bodyMoved{ REL::RelocationID(19399, 19826) };
+			const auto who = HeldDetach::FindCall(bodyMoved.address(), 0x100, REL::RelocationID(19323, 19750).address());
+			const auto where = HeldDetach::FindCall(bodyMoved.address(), 0x700, REL::RelocationID(13619, 13717).address());
+			if (!who || !where || where < who) {
+				logger::warn("portal: the game's look for a moved thing's cell isn't where it was read (ID 19826: {:X}, {:X}); items of a room behind glass can still end up outdoors", who, where);
+				return;
+			}
+			Hooks::Call(SKSE::GetTrampoline(), who, WhoseThunk, whose);
+			Hooks::Call(SKSE::GetTrampoline(), where, CellThunk, cellAt);
+			logger::info("portal: items of a room behind glass stay in their room while the player is outdoors");
+		}
+	};
+
 	void RemoteCell::StillLooseObjects(RE::TESObjectCELL* a_cell)
 	{
 		int stilled = 0, replaced = 0;
@@ -2346,6 +2387,7 @@ namespace Portal
 	{
 		int total = 0, with3D = 0, fallen = 0, loaded = 0, stillMissing = 0, skippedQueued = 0;
 		int details = 0;
+		std::vector<std::pair<RE::FormID, std::string>> here;
 		for (auto* cell : cells) {
 			auto* data = cell->GetRuntimeData().loadedData;
 			// Something still queued for this cell may be these very items, which the engine is about
@@ -2357,6 +2399,7 @@ namespace Portal
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				++total;
+				here.emplace_back(a_ref->GetFormID(), base->GetName());
 				auto*      object = a_ref->Get3D();
 				const auto pos = a_ref->GetPosition();
 				if (object) {
@@ -2383,7 +2426,62 @@ namespace Portal
 		}
 		logger::info("portal: loose items in {}: {} total, {} with 3D ({} of them far from the item), {} loaded now, {} still without 3D, {} left to the engine's queue",
 			Probe::DescribeCell(Cell()), total, with3D, fallen, loaded, stillMissing, skippedQueued);
+		// F3666: which of them were here the last time this room was looked over and aren't now.
+		if (!cells.front()->IsInteriorCell()) return;
+		auto& before = looseItems[cells.front()->GetFormID()];
+		int   gone = 0;
+		for (const auto& [id, name] : before) {
+			if (std::ranges::any_of(here, [&](const auto& a_item) { return a_item.first == id; }) || ++gone > 20) continue;
+			auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			auto* at = ref ? ref->GetParentCell() : nullptr;
+			logger::info("portal:   item {:08X} '{}' was here before and isn't now: {}", id, name,
+				!ref ? "the game has no such thing anymore" : std::format("{}{}in {:08X}, at ({:.0f},{:.0f},{:.0f})", ref->IsDeleted() ? "deleted, " : "", ref->IsDisabled() ? "switched off, " : "",
+					at ? at->GetFormID() : 0, ref->GetPositionX(), ref->GetPositionY(), ref->GetPositionZ()));
+		}
+		if (gone) logger::info("portal: {} item(s) fewer than at the last look", gone);
+		before = std::move(here);
+	}
 
+	// Versions before 1.1.2-hold.8 let the game move a room's things out (RoomItems.h). They lie in the outdoor cell with the
+	// numbers they had in the room, and the game wrote down on each which room it came from (ID 11992): both have to fit.
+	// Only outdoor cells the game has in memory are looked at; the others stay for a later visit.
+	void RemoteCell::ReturnMovedItems()
+	{
+		auto* room = cells.front();
+		auto* tes = RE::TES::GetSingleton();
+		auto* world = tes && !tes->interiorCell ? tes->GetRuntimeData2().worldSpace : nullptr;
+		if (!room->IsInteriorCell() || !world) return;
+		RoomItems::Space              space;
+		std::set<std::pair<int, int>> grids;
+		room->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+			if (a_ref && !a_ref->IsDeleted()) {
+				const auto at = a_ref->GetPosition();
+				space.Add(at.x, at.y, at.z);
+				grids.emplace(RoomItems::Grid(at.x), RoomItems::Grid(at.y));
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> back;
+		for (const auto& [x, y] : grids) {
+			auto* outdoors = RoomItemHook::Outdoors(x, y, world);
+			if (!outdoors) continue;
+			outdoors->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				auto* base = a_ref ? a_ref->GetBaseObject() : nullptr;
+				if (base && base->IsInventoryObject() && !a_ref->IsDeleted()) {
+					const auto* first = a_ref->extraList.GetByType<RE::ExtraStartingWorldOrCell>();
+					const auto  at = a_ref->GetPosition();
+					if (first && first->startingWorldOrCell == room && space.Holds(at.x, at.y, at.z)) back.emplace_back(a_ref);
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		}
+		static REL::Relocation<void (*)(RE::TESObjectCELL*, RE::TESObjectREFR*, bool)> addReference{ REL::RelocationID(19000, 19411) };
+		for (auto& ref : back) {
+			auto* from = ref->GetParentCell();
+			addReference(room, ref.get(), false);
+			ref->AddChange(RE::TESObjectREFR::ChangeFlags::kCellChanged);
+			logger::info("portal: item {:08X} '{}' brought back into {:08X} from {:08X}, where the game had moved it", ref->GetFormID(), ref->GetName(), room->GetFormID(), from ? from->GetFormID() : 0);
+		}
 	}
 
 	namespace
@@ -3902,6 +4000,7 @@ namespace Portal
 		// No grid reuse, deferred loading or suppression of cell events.
 		InstallUnloadHook();
 		HeldGridDetachHook::Install();
+		RoomItemHook::Install();
 		Hooks::Call(SKSE::GetTrampoline(), graphSite.address(), AttachGraphHook::Thunk, AttachGraphHook::func);
 	}
 }

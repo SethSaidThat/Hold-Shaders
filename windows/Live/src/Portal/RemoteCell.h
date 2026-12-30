@@ -466,6 +466,9 @@ namespace Portal
 		// world) were missing from the street seen from indoors. Logs which have no 3D (or 3D far
 		// from where the item is, i.e. fallen), and loads the 3D of those the engine isn't loading.
 		void CheckLooseItems();
+		void ReturnMovedItems();
+		// The loose items each room had at the last look (CheckLooseItems), to name the ones that left. For the log only.
+		static inline std::unordered_map<RE::FormID, std::vector<std::pair<RE::FormID, std::string>>> looseItems;
 
 		// The street seen from indoors: its loose objects' collision made visual only, as for a
 		// merged room (see Merge). Their bodies aren't placed in the Havok world for it; synced from
