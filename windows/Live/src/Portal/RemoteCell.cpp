@@ -12,6 +12,7 @@
 #include "Portal/Havok.h"
 #include "Portal/ItemTravel.h"
 #include "Portal/RoomItems.h"
+#include "Portal/RoomStep.h"
 
 #include "Hooks.h"
 #include "Portal/StreetPhysics.h"
@@ -2136,6 +2137,23 @@ namespace Portal
 			reinterpret_cast<Step_t>(vtable[0x32])(a_world, a_arg);
 		}
 
+		// F2599: a kept room or street, with the longer small step (RoomStep.h) and what it cost for the log. Nothing else is in
+		// the physics now: this runs after the engine's own world, in its job or at the end of the frame.
+		void StepKept(RE::bhkWorld* a_world, std::uint32_t a_cell)
+		{
+			static const auto times = [a_world] {
+				const auto* vtable = *reinterpret_cast<const std::uintptr_t* const*>(a_world);
+				const auto found = FindStepTimes(reinterpret_cast<const std::uint8_t*>(vtable[0x32]));
+				if (found) logger::info("portal: rooms behind glass take physics steps of up to 1/30 s");
+				else logger::warn("portal: the game's physics step looks different here, rooms behind glass keep its own length");
+				return found;
+			}();
+			const auto started = std::chrono::steady_clock::now();
+			const LongerStep longer(times);
+			Step(a_world, 0);
+			windowCost.Stepped(a_cell, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(), longer.Small());
+		}
+
 		// A worldspace's Havok world only holds what lies within its broadphase, +/-73728 units around a
 		// centre the engine moves along with the player (ID 19196, each frame, for the world it steps).
 		// Indoors nothing moved it for the street: at the College of Winterhold (114000, 111000) all of
@@ -2194,7 +2212,7 @@ namespace Portal
 						// F3559: kept near the player, but no window shows it and nobody walks in it.
 						continue;
 					}
-					Step(world, 0);
+					StepKept(world, cell->GetFormID());
 					done.push_back(world);
 				}
 			}

@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace Portal
 {
@@ -56,6 +57,16 @@ namespace Portal
 			return a_now - room.walked < kUnseen;
 		}
 
+		// F2599: one kept room or street ran its physics. a_pieces: about how many small steps the game took for it.
+		void Stepped(std::uint32_t a_cell, double a_ms, double a_pieces)
+		{
+			std::scoped_lock lock(mutex);
+			auto& cost = costs[a_cell];
+			++cost.times;
+			cost.ms += a_ms;
+			cost.pieces += a_pieces;
+		}
+
 		// Once a frame, after the kept rooms were stepped. A line for the log now and then, else empty.
 		std::string Frame(double a_now, int a_kept, int a_stepped, double a_stepMs)
 		{
@@ -80,6 +91,7 @@ namespace Portal
 			sum.time[shown] += frame;
 			if (sum.seconds < kReport) return {};
 			const auto done = std::exchange(sum, {});
+			const auto ran = std::exchange(costs, {});
 			std::erase_if(rooms, [&](const auto& a_entry) { return a_now - std::max(a_entry.second.asked, a_entry.second.drawn) > kReport; });
 			if (!done.kept) return {};
 			const double n = static_cast<double>(done.frames);
@@ -88,10 +100,23 @@ namespace Portal
 			for (int i = 0; i < kViews; ++i) {
 				if (done.count[i]) line += std::format(" {} = {:.1f} ms ({} frames)", i, 1000.0 * done.time[i] / done.count[i], done.count[i]);
 			}
+			std::vector<std::pair<std::uint32_t, Cost>> dearest(ran.begin(), ran.end());
+			std::ranges::sort(dearest, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+			if (dearest.size() > 4) dearest.resize(4);
+			if (!dearest.empty()) line += " | physics by place:";
+			for (const auto& [cell, cost] : dearest) {
+				const double times = static_cast<double>(cost.times);
+				line += std::format(" {:08X} {:.2f} ms in {:.1f} small steps ({} times)", cell, cost.ms / times, cost.pieces / times, cost.times);
+			}
 			return line;
 		}
 
 	private:
+		struct Cost
+		{
+			std::uint64_t times = 0;
+			double        ms = 0, pieces = 0;
+		};
 		struct Room
 		{
 			double since = -1e9, asked = -1e9, drawn = -1e9, looked = -1e9, walked = -1e9;
@@ -105,6 +130,7 @@ namespace Portal
 		};
 		std::mutex                              mutex;
 		std::unordered_map<std::uint32_t, Room> rooms;
+		std::unordered_map<std::uint32_t, Cost> costs;
 		Sum                                     sum;
 		double                                  last = -1e9, drawMs = 0, shadowMs = 0;
 		int                                     views = 0, shadows = 0;
