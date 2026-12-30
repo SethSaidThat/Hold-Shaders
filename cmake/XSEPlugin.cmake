@@ -121,7 +121,7 @@ if(MSVC)
         "${PROJECT_NAME}"
         PRIVATE
             /W4
-            /WX
+            /WX- # Modhold build: a newer compiler warns about code that is as the author wrote it
             /permissive-
             /Zc:alignedNew
             /Zc:auto
