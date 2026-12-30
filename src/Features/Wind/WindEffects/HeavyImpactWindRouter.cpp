@@ -273,16 +273,12 @@ public:
 			logger::warn("Unable to register heavy-impact wind: game event source is unavailable");
 			return;
 		}
-		if (auto* perkForm = RE::TESForm::LookupByEditorID("ShieldCharge"))
-			shieldChargePerk = perkForm->As<RE::BGSPerk>();
-		if (!shieldChargePerk)
-			shieldChargePerk = RE::TESForm::LookupByID<RE::BGSPerk>(0x00058F6A);
+		if (auto* perkForm = RE::TESForm::LookupByEditorID("ShieldCharge"); perkForm && perkForm->As<RE::BGSPerk>())
+			shieldChargePerkID = perkForm->GetFormID();
 		eventSourceHolder->AddEventSink<RE::TESObjectLoadedEvent>(this);
 		eventSourceHolder->AddEventSink<RE::TESHitEvent>(this);
 		eventSourceHolder->AddEventSink<RE::TESSwitchRaceCompleteEvent>(this);
 		registered = true;
-		if (auto* player = globals::game::player)
-			SubscribeToActor(*player);
 		DiscoverTrackedActors(12000.0f);
 		logger::info("Registered heavy-impact wind routing");
 	}
@@ -389,6 +385,7 @@ private:
 			return RE::BSEventNotifyControl::kContinue;
 
 		if (a_event->flags.any(RE::TESHitEvent::Flag::kBashAttack) && actor->IsSprinting()) {
+			auto* shieldChargePerk = globals::game::IsResetting() ? nullptr : RE::TESForm::LookupByID<RE::BGSPerk>(shieldChargePerkID);
 			if (shieldChargePerk && actor->HasPerk(shieldChargePerk) && HasEquippedShield(*actor))
 				Queue(*actor, ImpactKind::ShieldCharge, a_event->target.get());
 			return RE::BSEventNotifyControl::kContinue;
@@ -491,6 +488,12 @@ private:
 		auto* player = globals::game::player;
 		if (!player)
 			return;
+		if (player != subscribedPlayer) {
+			// Modhold fix: after a data reset the player is a new object with the same ID (the address is only compared)
+			subscribedPlayer = player;
+			std::lock_guard lock(subscriptionMutex);
+			subscribedActorIDs.erase(player->GetFormID());
+		}
 		SubscribeToActor(*player);
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (!processLists)
@@ -614,7 +617,8 @@ private:
 	std::mutex eventMutex;
 	std::unordered_set<RE::FormID> subscribedActorIDs;
 	std::mutex subscriptionMutex;
-	RE::BGSPerk* shieldChargePerk{};
+	const void* subscribedPlayer{};
+	RE::FormID shieldChargePerkID = 0x00058F6A;  // Modhold fix: the ID, not the record (freed when 1.7.104 reads its data again)
 	double elapsedTime{};
 	float discoveryElapsed = kActorDiscoveryInterval;
 	bool registered{};

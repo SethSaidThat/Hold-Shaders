@@ -864,6 +864,9 @@ void SnowCover::OnWeatherColorsUpdated(RE::Sky*)
 
 void SnowCover::WriteSurvivalGlobal(bool a_snowy)
 {
+	if (!survivalGlobal || survivalWritten.load() == a_snowy || globals::game::IsResetting())
+		return;
+	AttachSurvivalConditions();  // a spell the game has read again has lost the condition: it gets a new global first
 	if (!survivalGlobal || survivalWritten.exchange(a_snowy) == a_snowy)
 		return;
 	survivalGlobal->value = a_snowy ? 1.0f : 0.0f;

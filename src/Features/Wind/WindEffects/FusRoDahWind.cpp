@@ -218,7 +218,7 @@ void FusRoDahWind::DataLoaded()
 
 	routes.clear();
 	for (const auto& variation : ResolveVariations(*dataHandler))
-		routes.insert_or_assign(variation.spellFormID, Route{ variation.rank, variation.canonicalSpell });
+		routes.insert_or_assign(variation.spellFormID, Route{ variation.rank, variation.canonicalSpell ? variation.canonicalSpell->GetFormID() : 0 });
 	if (routes.empty()) {
 		logger::warn("Unable to register Unrelenting Force wind impulses: shout record not found");
 		return;
@@ -291,7 +291,7 @@ void FusRoDahWind::QueueEffect(RE::Actor& a_actor, const Route& a_route) const
 	const std::size_t rank = std::min<std::size_t>(a_route.rank, kRankProfiles.size() - 1);
 	const auto& profile = kRankProfiles[rank];
 	const auto [coneHalfAngle, collisionRadius] =
-		GetProjectileShape(a_route.canonicalSpell, profile);
+		GetProjectileShape(globals::game::IsResetting() ? nullptr : RE::TESForm::LookupByID<RE::SpellItem>(a_route.canonicalSpellID), profile);
 	const float coneHalfAngleRadians = DirectX::XMConvertToRadians(coneHalfAngle);
 	const float sideHalfAngleRadians = DirectX::XMConvertToRadians(
 		std::min(coneHalfAngle * kSideSpreadMultiplier, kMaximumSideHalfAngle));

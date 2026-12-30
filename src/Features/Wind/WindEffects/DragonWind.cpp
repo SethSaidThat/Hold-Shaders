@@ -126,8 +126,8 @@ namespace DragonWindRuntime
 					logger::warn("Unable to register dragon wind: game event source is unavailable");
 					return;
 				}
-				if (auto* dragonKeywordForm = RE::TESForm::LookupByEditorID("ActorTypeDragon"))
-					dragonKeyword = dragonKeywordForm->As<RE::BGSKeyword>();
+				if (auto* dragonKeywordForm = RE::TESForm::LookupByEditorID("ActorTypeDragon"); dragonKeywordForm && dragonKeywordForm->As<RE::BGSKeyword>())
+					dragonKeywordID = dragonKeywordForm->GetFormID();
 
 				std::unordered_set<RE::FormID> fusRoDahSpells;
 				FusRoDahWind::CollectOwnedMagicItems(*dataHandler, fusRoDahSpells);
@@ -145,7 +145,7 @@ namespace DragonWindRuntime
 				eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 				registered = true;
 				logger::info("Registered dragon wind tracking{} with {} non-Fus shout variations",
-					dragonKeyword ? "" : " with behavior-graph fallback", dragonShoutRoutes.size());
+					dragonKeywordID ? "" : " with behavior-graph fallback", dragonShoutRoutes.size());
 			}
 
 			RE::BSEventNotifyControl ProcessEvent(const RE::TESObjectLoadedEvent* a_event,
@@ -283,7 +283,8 @@ namespace DragonWindRuntime
 		private:
 			bool IsDragon(RE::Actor* a_actor) const
 			{
-				return a_actor && Util::IsDragon(*a_actor, dragonKeyword);
+				return a_actor && Util::IsDragon(*a_actor,
+										  dragonKeywordID && !globals::game::IsResetting() ? RE::TESForm::LookupByID<RE::BGSKeyword>(dragonKeywordID) : nullptr);
 			}
 
 			bool DrainTrackingEvents()
@@ -561,7 +562,7 @@ namespace DragonWindRuntime
 					Wind::TransientWindSourcePriority::Breath);
 			}
 
-			RE::BGSKeyword* dragonKeyword{};
+			RE::FormID dragonKeywordID{};  // Modhold fix: the ID, not the record (freed when 1.7.104 reads its data again)
 			std::unordered_map<RE::FormID, RE::ActorHandle> knownDragons;
 			std::unordered_map<RE::FormID, DragonState> dragonStates;
 			std::unordered_map<RE::FormID, DragonShoutRoute> dragonShoutRoutes;

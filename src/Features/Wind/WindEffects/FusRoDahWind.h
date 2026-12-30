@@ -57,7 +57,7 @@ private:
 	struct Route
 	{
 		uint8_t rank{};
-		const RE::SpellItem* canonicalSpell{};
+		RE::FormID canonicalSpellID{};  // Modhold fix: the ID, not the record (freed when 1.7.104 reads its data again)
 	};
 
 	struct PendingCast

@@ -29,6 +29,7 @@ public:
 	virtual void DataLoaded() override;
 	virtual void Prepass() override;
 	void GameReset() override;
+	void GameLoaded() override { GameReset(); }
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
