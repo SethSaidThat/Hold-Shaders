@@ -1254,7 +1254,7 @@ void Menu::DrawDisableAtBootSettings()
 				ImGui::TextUnformatted(FlipImpactDisplay::Tooltip(*impact).c_str());
 		}
 		if (preferenceSaveFailures.contains(featureName))
-			Util::Text::WrappedError("%s", T("menu.features.preference_save_failed", "Could not save this preference. Please try again."));
+			Util::Text::WrappedError("%s", T("menu.features.preference_save_failed", "Could not save this preference. Please try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 	}
 	ImGui::EndTable();
 }

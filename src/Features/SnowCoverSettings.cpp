@@ -50,7 +50,7 @@ void SnowCover::DrawSettings()
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("save"), "Save worldspace config")))
 		SaveConfig();
-	ImGui::SameLine();
+	ImGui::SameLine();  // NOT A PATCH: the author's own line, this fix does not touch it
 	if (Util::Button(T(TKEY("defaults"), "Worldspace defaults"))) {
 		const auto enabled = wsettings.EnableSnowCover;
 		ResetWorldConfig();

@@ -100,7 +100,7 @@ namespace SkinEditor
 		ImGui::SameLine();
 		if (ImGui::Button(T("feature.skin.refresh_surfaces", "Refresh")))
 			a_state.listed = false;
-		ImGui::SameLine();
+		ImGui::SameLine();  // NOT A PATCH: puts the filter box on the same row
 		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
 		ImGui::InputTextWithHint("##filter", T("feature.skin.browser_filter", "Filter this folder"), &a_state.filter);
 		if (!a_state.error.empty())

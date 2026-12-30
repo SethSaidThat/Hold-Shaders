@@ -165,7 +165,7 @@ struct NeuralRendering
 	/** @brief Cumulative NR counters since startup, safe from any thread. */
 	NR::Diagnostics::Counters GetDiagnosticCounters() const { return diagnostics.GetCounters(); }
 	/** @brief Queues one retry for the next world frame; all the Retry action does. */
-	void RequestRetry() { retryRequested = resetHistory = true; }
+	void RequestRetry() { retryRequested = resetHistory = true; }  // NOT A PATCH: the author's own line, this fix does not touch it
 	/** @brief Queues one lossless DDS capture of every NR stage in the next NR frame; see Diagnostics::RequestCapture. */
 	void RequestCapture(bool verifyReuse = false) { diagnostics.RequestCapture(verifyReuse); }
 

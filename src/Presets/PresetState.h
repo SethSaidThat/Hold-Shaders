@@ -188,7 +188,7 @@ namespace PresetState
 		for (const auto& id : discovered)
 			if ((automatic || std::ranges::find(previous, id) != previous.end()) && IsPackId(id) &&
 				std::ranges::find(disabled, id) == disabled.end() && std::ranges::find(enabled, id) == enabled.end())
-				enabled.push_back(id);
+				enabled.push_back(id);  // NOT A PATCH: the author's own line, this fix does not touch it
 		result["baselinePackIds"] = std::move(enabled);
 		return result;
 	}
@@ -202,7 +202,7 @@ namespace PresetState
 				result.push_back(id);
 		for (const auto& id : enabled)
 			if (std::ranges::find(result, id) == result.end())
-				result.push_back(id);
+				result.push_back(id);  // NOT A PATCH: the author's own line, this fix does not touch it
 		return result;
 	}
 

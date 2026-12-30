@@ -1344,7 +1344,7 @@ void EditorWindow::RenderUI()
 				if (weatherNameW > 0.0f)
 					BrowserUI::EllipsizedText(weatherName, weatherNameW, weatherLocked ? enabledColor : disabledColor);
 				centerX += weatherNameW + itemSpacing;
-				ImGui::SetCursorScreenPos(ImVec2(centerX, textY));
+				ImGui::SetCursorScreenPos(ImVec2(centerX, textY));  // NOT A PATCH: the author's own line, this fix does not touch it
 				ImGui::TextUnformatted(periodBuf);
 			} else {
 				ImGui::SetCursorScreenPos(ImVec2(centerX, textY));
@@ -1496,12 +1496,44 @@ bool EditorWindow::SetupResources()
 	WidgetFactory::PopulateWidgets<LightingTemplateWidget, RE::BGSLightingTemplate>(lightingTemplateWidgets, false);
 	WidgetFactory::PopulateWidgets<WeatherWidget, RE::TESWeather>(weatherWidgets, false);
 	widgetResourcesInitialized = true;
+	recordProbe = {};  // Modhold fix
+	if (!weatherWidgets.empty()) {
+		const RE::TESForm* first = weatherWidgets.front()->form;
+		const RE::TESForm* last = weatherWidgets.back()->form;
+		recordProbe = { { { first->GetFormID(), first }, { last->GetFormID(), last } } };
+	}
 	auto keys = FormEditSources::ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
 	const auto& pack = FormEditSources::GetPackFormKeys();
 	keys.insert(pack.begin(), pack.end());
 	const bool loaded = ReloadFormEdits(keys, false);
 	if (!loaded)
 		logger::error("Some saved editor form documents could not be applied");
+	return true;
+}
+
+bool EditorWindow::DropFreedWidgets()
+{
+	// Modhold fix: the probe's addresses are only compared, never read.
+	if (!recordProbe[0].second || globals::game::IsResetting() ||
+		std::ranges::all_of(recordProbe, [](const auto& probe) { return RE::TESForm::LookupByID(probe.first) == probe.second; }))
+		return false;
+	recordProbe = {};
+	WeatherUtils::SetCurrentWidget(nullptr);
+	pendingDeleteWidget = nullptr;
+	pendingDeletePopupRequested = false;
+	jsonAttachmentCache.clear();
+	m_formList.rows.clear();
+	m_formList.usage.clear();
+	m_formList.viewKey.clear();
+	m_formList.usageFor = 0;
+	undoHistory.Forget("");  // snapshots hold records
+	currentCellLightingWidget = nullptr;
+	cellLightingWidgets.clear();
+	for (auto* collection : GetWidgetCollections())
+		collection->clear();
+	artObjectWidgets.clear();
+	effectShaderWidgets.clear();
+	widgetResourcesInitialized = false;
 	return true;
 }
 

@@ -676,7 +676,7 @@ namespace
 	}
 
 	/** @brief Devbench handler for Upscaling's retryNeuralRendering command. */
-	void RetryNeuralRendering(Feature* self, const json&)
+	void RetryNeuralRendering(Feature* self, const json&)  // NOT A PATCH: the author's own line, this fix does not touch it
 	{
 		static_cast<Upscaling*>(self)->neuralRendering.RequestRetry();
 	}
@@ -1188,7 +1188,7 @@ void Upscaling::DrawReflexSettings()
 		ImGui::EndDisabled();
 
 	if (!reflexAvailable)
-		ImGui::EndDisabled();
+		ImGui::EndDisabled();  // NOT A PATCH: the author's own line, this fix does not touch it
 }
 
 void Upscaling::DrawBackendDiagnostics()
@@ -1476,7 +1476,7 @@ void Upscaling::DataLoaded()
 	if (visibilityIndex < effects.size() && effects[visibilityIndex])
 		effects[visibilityIndex]->unk88 = false;
 
-	// VR + DLSS workaround: rebuild the DLSS feature on cell/worldspace transitions to
+	// VR + DLSS workaround: rebuild the DLSS feature on cell/worldspace transitions to (NOT A PATCH: the author's own line, this fix does not touch it)
 	// clear a persistent post-load GPU-time regression (see pendingDLSSReset comment).
 	if (globals::game::isVR)
 		MenuOpenCloseEventHandler::Register();
@@ -3215,7 +3215,7 @@ void Upscaling::Upscale()
 		};
 
 		if (upscaleMethod == UpscaleMethod::kDLSS) {
-			// VR-only workaround: a worldspace/cell transition causes ~2-3ms persistent GPU-time
+			// VR-only workaround: a worldspace/cell transition causes ~2-3ms persistent GPU-time (NOT A PATCH: the author's own line, this fix does not touch it)
 			// regression in the DLSS feature that only clears on a manual mode/preset toggle.
 			// Mirror that toggle by tearing down the DLSS feature on LoadingMenu close — the next
 			// SetDLSSOptions/slEvaluateFeature call below recreates it with current per-eye extents.

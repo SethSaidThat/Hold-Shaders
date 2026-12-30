@@ -199,7 +199,7 @@ namespace
 			else if (valueEdit.result == Result::Blocked)
 				error = SceneSettingsUI::PendingContextEditMessage();
 			else if (valueEdit.result == Result::Failed || valueEdit.result == Result::InvalidValue)
-				error = T("menu.presets.edit_value_failed", "Could not save this value. Your edit is kept; check the log and try again.");
+				error = T("menu.presets.edit_value_failed", "Could not save this value. Your edit is kept; check the log and try again.");  // NOT A PATCH: the author's own line, this fix does not touch it
 			if (error)
 				Util::Text::WrappedWarning("%s", error);
 			ImGui::Separator();

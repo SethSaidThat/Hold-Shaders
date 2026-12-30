@@ -228,6 +228,8 @@ public:
 
 	/** @brief Create widget instances for all game forms and load saved settings. */
 	bool SetupResources();
+	/** @brief Modhold fix: drops every widget when the game has read its records again since SetupResources. True if it did. */
+	bool DropFreedWidgets();
 
 	/** @brief Reloads every built widget whose form is in @p keys from its resolved file, then refreshes the JSON markers. */
 	bool ReloadFormEdits(const FormEditSources::FormKeySet& keys, bool atomic = true);
@@ -556,6 +558,9 @@ private:
 	double lastGameHourScrubRefreshTime = 0.0;
 	bool gameHourScrubRefreshIssued = false;
 	ImGuiID gameHourScrubId = 0;
+
+	// Modhold fix: two weather records as SetupResources saw them. When one is elsewhere, every widget's record is freed.
+	std::array<std::pair<RE::FormID, const RE::TESForm*>, 2> recordProbe{};
 
 	Widget* pendingDeleteWidget = nullptr;
 	bool pendingDeletePopupRequested = false;

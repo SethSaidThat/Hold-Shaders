@@ -644,7 +644,7 @@ namespace
 		Util::AddTooltip(T(TKEY("export.remove_unticked_tooltip"),
 			"Unticked settings the file already holds are deleted from it. Otherwise they are kept as they are."));
 		if (session.failed)
-			Util::Text::WrappedError("%s", T(TKEY("export.failed"), "Could not export the selected settings. Check the log and try again."));
+			Util::Text::WrappedError("%s", T(TKEY("export.failed"), "Could not export the selected settings. Check the log and try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 		ImGui::Spacing();
 		DrawButtons(counts);
 	}

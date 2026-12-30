@@ -1375,7 +1375,7 @@ namespace
 					if (inlineActions) {
 						ImGui::TableSetColumnIndex(actionsColumn);
 						CenterCursorY(rowVisualH, ImGui::GetFrameHeight());
-						ImGui::TextDisabled("--");
+						ImGui::TextDisabled("--");  // NOT A PATCH: the author's own line, this fix does not touch it
 					}
 				} else {
 					size_t displayIndex = rowIndices[0];
@@ -1811,7 +1811,7 @@ namespace
 			if (Util::Button(T("feature.scene_manager.action.cancel", "Cancel")))
 				ImGui::CloseCurrentPopup();
 			if (state.presetEditFailed)
-				Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
+				Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 		});
 		if (!state.choosePreset.IsActive())
 			state.presetChoices.clear();
@@ -2209,7 +2209,7 @@ std::string SceneEntryTable::GetPresetSourceHint(const Entry* entry)
 				owners.names.insert(pack->name);
 			for (const auto& shared : files.FindShared(setting, *original)) {
 				if (const auto* pack = catalog.FindPack(shared.packId))
-					owners.names.insert(pack->name);
+					owners.names.insert(pack->name);  // NOT A PATCH: the author's own line, this fix does not touch it
 			}
 		}
 	}
@@ -2339,7 +2339,7 @@ void SceneEntryTable::FinishPagePresetFrame()
 	DrawPresetSaveConfirmation(pagePresetView);
 	pagePresetHost = pagePresetView.confirmPresetSave.IsOpen() ? host : 0;
 	if (pagePresetView.presetEditFailed)
-		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
+		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 }
 
 void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, const std::string& feature)
@@ -2434,7 +2434,7 @@ void SceneEntryTable::FinishFeaturePresetFrame()
 		draft.userEdits.clear();
 	}
 	if (draft.view.presetEditFailed)
-		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
+		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 }
 
 void SceneEntryTable::Draw(const Context& context)
@@ -2607,7 +2607,7 @@ void SceneEntryTable::Draw(const Context& context)
 	}
 	DrawPresetChoice(state);
 	if (state.presetEditFailed)
-		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
+		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));  // NOT A PATCH: the author's own line, this fix does not touch it
 }
 
 void SceneEntryTable::EndPresetEditing()

@@ -75,6 +75,8 @@ void CSEditor::EnsureDataLoaded()
 	if (!s_dataAvailable)
 		return;
 
+	if (s_resourcesInitialized && EditorWindow::GetSingleton()->DropFreedWidgets())
+		s_resourcesInitialized = false;  // Modhold fix: checked before use, whatever message came or did not
 	if (!s_resourcesInitialized) {
 		s_resourcesInitialized = EditorWindow::GetSingleton()->SetupResources();
 	}
@@ -185,6 +187,8 @@ void CSEditor::GameReset()
 	s_filteredWeathers.clear();
 	s_selectedWeatherIdx = -1;
 	LightEditor::DropFormLists();
+	if (s_resourcesInitialized && EditorWindow::GetSingleton()->DropFreedWidgets())
+		s_resourcesInitialized = false;  // built again from the new records on the next Prepass or open
 	WeatherUtils::ResetWeatherHistory();
 }
 
@@ -728,7 +732,15 @@ void CSEditor::RenderCoreWeatherDetails(bool showInteractiveElements, bool showS
 
 void CSEditor::LoadAllWeathers()
 {
-	if (s_weathersLoaded)
+	// Modhold fix: a data reset at the title screen frees the listed weathers, and no load message follows it there.
+	const bool resetting = globals::game::IsResetting();
+	if (s_weathersLoaded && !s_allWeathers.empty() && (resetting || RE::TESForm::LookupByID(s_firstWeatherID) != s_allWeathers.front())) {
+		s_weathersLoaded = false;
+		s_allWeathers.clear();
+		s_filteredWeathers.clear();
+		s_selectedWeatherIdx = -1;
+	}
+	if (s_weathersLoaded || resetting)
 		return;
 
 	auto dataHandler = RE::TESDataHandler::GetSingleton();
@@ -744,6 +756,7 @@ void CSEditor::LoadAllWeathers()
 
 		// Sort by name, then editorID, then formID for consistent ordering
 		std::sort(s_allWeathers.begin(), s_allWeathers.end(), WeatherNameComparator{});
+		s_firstWeatherID = s_allWeathers.empty() ? 0 : s_allWeathers.front()->GetFormID();
 		s_weathersLoaded = true;
 		// Initial population of filtered weathers
 		UpdateFilteredWeathers();

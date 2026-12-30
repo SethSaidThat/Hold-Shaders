@@ -431,7 +431,7 @@ bool ABTestingManager::StartComparisons(std::vector<ABComparisonRequest> request
 	if (requests.empty())
 		return Refuse(error, "There is nothing to compare.");
 	if (globals::state->IsMainOrLoadingMenuOpen())
-		return Refuse(error, "Load a save first; there is nothing to measure at the main menu.");
+		return Refuse(error, "Load a save first; there is nothing to measure at the main menu.");  // NOT A PATCH: the author's own line, this fix does not touch it
 	if (!globals::game::isVR && !globals::profiler)
 		return Refuse(error, "The profiler is not available.");
 

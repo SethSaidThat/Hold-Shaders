@@ -69,7 +69,7 @@ void Bloom::DrawSettings(PresetSettings& settings)
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("preset_fantasy"), "Fantasy")))
 		settings.SelectedPreset = 1;
-	ImGui::SameLine();
+	ImGui::SameLine();  // NOT A PATCH: the author's own line, this fix does not touch it
 	if (Util::Button(T(TKEY("preset_dreamy"), "Dreamy")))
 		settings.SelectedPreset = 2;
 

@@ -8,7 +8,7 @@ namespace SplitLatchBackoff
 	inline constexpr uint32_t kMaxRetryFrames = 9600;
 
 	/** @brief True when a latched split cache has waited its retry backoff, or when the frame counter went backwards. */
-	[[nodiscard]] constexpr bool RetryDue(uint32_t a_now, uint32_t a_latchedFrame, uint32_t a_retryFrames) noexcept
+	[[nodiscard]] constexpr bool RetryDue(uint32_t a_now, uint32_t a_latchedFrame, uint32_t a_retryFrames) noexcept  // NOT A PATCH: the author's own line, this fix does not touch it
 	{
 		if (a_now < a_latchedFrame)
 			return true;

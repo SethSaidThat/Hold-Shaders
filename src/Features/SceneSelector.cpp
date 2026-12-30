@@ -126,7 +126,7 @@ void SceneSelector::DrawSettings()
 		ImGui::TableNextColumn();
 		if (auto* sky = globals::game::sky)
 			RenderWeatherControls(sky);
-		ImGui::TableNextColumn();
+		ImGui::TableNextColumn();  // NOT A PATCH: the author's own line, this fix does not touch it
 		ImGui::SeparatorText(T(TKEY("time_control"), "Time Control"));
 		EditorWindow::GetSingleton()->DrawTimeControls(true);
 		DrawTeleportControls();

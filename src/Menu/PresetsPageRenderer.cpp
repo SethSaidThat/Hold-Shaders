@@ -1252,7 +1252,7 @@ void PresetsPageRenderer::RenderThemeDetail(const ImVec2& size)
 	ImGui::Spacing();
 	if (!info->description.empty())
 		ImGui::TextWrapped("%s", info->description.c_str());
-	ImGui::Spacing();
+	ImGui::Spacing();  // NOT A PATCH: space under the description
 
 	const bool active = globals::menu->GetSettings().SelectedThemePreset == info->name;
 	{

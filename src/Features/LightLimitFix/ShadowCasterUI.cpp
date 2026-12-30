@@ -1395,7 +1395,7 @@ namespace ShadowCasterManager
 						requested, installed, requested);
 			} else if (installed == 0 && s_settings.Enabled && !s_externalConflict) {
 				ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.25f, 1),
-					"%s", T(TKEY("shadow_array_unverified_banner"), "Shadow array not yet verified -- load a save to confirm allocation."));
+					"%s", T(TKEY("shadow_array_unverified_banner"), "Shadow array not yet verified -- load a save to confirm allocation."));  // NOT A PATCH: the author's own line, this fix does not touch it
 				if (ImGui::IsItemHovered())
 					ImGui::SetTooltip("%s", T(TKEY("shadow_array_unverified_tooltip"),
 												"kSHADOWMAPS isn't readable yet (main menu / loading screen).\n"
@@ -1603,7 +1603,7 @@ namespace ShadowCasterManager
 			ImGui::EndDisabled();
 
 		if (s_externalConflict)
-			ImGui::EndDisabled();
+			ImGui::EndDisabled();  // NOT A PATCH: the author's own line, this fix does not touch it
 
 		ImGui::SliderFloat(T("feature.light_limit_fix.soft_shadow_scale", "Soft Shadows by Light Size"), &softShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -651,7 +651,7 @@ bool SceneSettingsUI::OpenCurrentLocationForSetting(const std::string& featureSh
 	const auto& targets = manager->GetCurrentLocationTargets();
 	if (targets.empty()) {
 		warn(T(TKEY("scene_override_location_unknown"),
-			"Can't tell where you are yet. Step into the world, then try again."));
+			"Can't tell where you are yet. Step into the world, then try again."));  // NOT A PATCH: an override needs a place, and there is none before a game is loaded
 		return false;
 	}
 

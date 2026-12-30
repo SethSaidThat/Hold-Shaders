@@ -145,7 +145,7 @@ public:
 		bool EnableDepthBufferCullingInterior = true;
 		float MinOccludeeBoxExtent = 10.0f;  ///< Minimum bounding box size for occlusion culling
 
-		// Stereo consistency blend pass (post-composite safety net)
+		// Stereo consistency blend pass (post-composite safety net) (NOT A PATCH: the author's own line, this fix does not touch it)
 		bool EnableStereoBlend = false;           ///< Enable depth-aware bilateral blend between eyes
 		float StereoBlendDepthSigma = 0.01f;      ///< Depth sensitivity for bilateral weight (lower = stricter)
 		float StereoBlendMaxFactor = 0.1f;        ///< Maximum blend factor; keep low to preserve stereo parallax

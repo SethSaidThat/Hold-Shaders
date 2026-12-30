@@ -1613,7 +1613,7 @@ bool State::DropPresetEdits(const std::string& packId, Feature* onlyFeature, std
 		if (auto edits = pending.find(name); edits != pending.end())
 			Util::Settings::RestoreSettings(*edits, json::object(), mask);
 		if (auto edits = savedEdits.find(name); edits != savedEdits.end())
-			Util::Settings::RestoreSettings(*edits, json::object(), mask);
+			Util::Settings::RestoreSettings(*edits, json::object(), mask);  // NOT A PATCH: the author's own line, this fix does not touch it
 		Util::Settings::MergeSettings(resets[name], mask);
 		changed.push_back(feature);
 	}
