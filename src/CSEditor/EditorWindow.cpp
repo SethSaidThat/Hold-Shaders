@@ -1420,6 +1420,36 @@ void EditorWindow::SetupResources()
 	WidgetFactory::PopulateWidgets<ReferenceEffectWidget, RE::BGSReferenceEffect>(referenceEffectWidgets);
 	WidgetFactory::PopulateWidgets<LightingTemplateWidget, RE::BGSLightingTemplate>(lightingTemplateWidgets);
 	WidgetFactory::PopulateWidgets<WeatherWidget, RE::TESWeather>(weatherWidgets);
+
+	recordProbe = {};  // Modhold fix
+	if (!weatherWidgets.empty()) {
+		const RE::TESForm* first = weatherWidgets.front()->form;
+		const RE::TESForm* last = weatherWidgets.back()->form;
+		recordProbe = { { { first->GetFormID(), first }, { last->GetFormID(), last } } };
+	}
+}
+
+bool EditorWindow::DropFreedWidgets()
+{
+	// Modhold fix: the probe's addresses are only compared, never read.
+	if (!recordProbe[0].second || globals::game::IsResetting() ||
+		std::ranges::all_of(recordProbe, [](const auto& probe) { return RE::TESForm::LookupByID(probe.first) == probe.second; }))
+		return false;
+	recordProbe = {};
+	pendingDeleteWidget = nullptr;
+	pendingDeletePopupRequested = false;
+	jsonAttachmentCache.clear();
+	m_formList.rows.clear();
+	m_formList.usage.clear();
+	m_formList.viewKey.clear();
+	m_formList.usageFor = 0;
+	undoHistory.Forget("");  // light snapshots hold emittance records
+	currentCellLightingWidget.reset();
+	for (auto* collection : GetWidgetCollections())
+		collection->clear();
+	artObjectWidgets.clear();
+	effectShaderWidgets.clear();
+	return true;
 }
 
 void EditorWindow::ReloadFormEdits(const FormEditSources::FormKeySet& keys)
@@ -1870,7 +1900,7 @@ void EditorWindow::Load()
 namespace
 {
 	// Toggled from the render thread, read by the hooked engine calls.
-	std::atomic<RE::TESWeather*> g_lockedWeather{ nullptr };
+	std::atomic<RE::FormID> g_lockedWeather{ 0 };  // Modhold fix: the ID, not the record (freed when 1.7.104 reads its data again)
 	std::atomic_bool g_weatherLockActive{ false };
 
 	// Set once InstallWeatherLockHooks has actually redirected both call sets; gates the
@@ -1892,9 +1922,16 @@ namespace
 		bool isCall = false;
 	};
 
+	/** @brief Modhold fix: the live record of the locked weather, none while the game reads its records again. */
+	RE::TESWeather* ResolveLockedWeather()
+	{
+		const auto id = g_lockedWeather.load(std::memory_order_acquire);
+		return id && !globals::game::IsResetting() ? RE::TESForm::LookupByID<RE::TESWeather>(id) : nullptr;
+	}
+
 	RE::TESWeather* GetActiveLock()
 	{
-		return g_weatherLockActive.load(std::memory_order_acquire) ? g_lockedWeather.load(std::memory_order_acquire) : nullptr;
+		return g_weatherLockActive.load(std::memory_order_acquire) ? ResolveLockedWeather() : nullptr;
 	}
 
 	/** @brief Forces the sky onto the locked weather, claiming the override slot so nothing lerps away from it. */
@@ -2053,7 +2090,7 @@ bool EditorWindow::IsWeatherLocked() const
 
 RE::TESWeather* EditorWindow::GetLockedWeather() const
 {
-	return g_lockedWeather.load(std::memory_order_acquire);
+	return ResolveLockedWeather();
 }
 
 void EditorWindow::LockWeather(RE::TESWeather* weather)
@@ -2063,9 +2100,9 @@ void EditorWindow::LockWeather(RE::TESWeather* weather)
 
 	// ForceWeather clears the sky's region; UnlockWeather restores it so the engine doesn't reroll.
 	if (auto* sky = globals::game::sky; sky && !IsWeatherLocked())
-		regionBeforeLock = sky->region;
+		regionBeforeLock = sky->region ? sky->region->GetFormID() : 0;
 
-	g_lockedWeather.store(weather, std::memory_order_release);
+	g_lockedWeather.store(weather->GetFormID(), std::memory_order_release);
 	g_weatherLockActive.store(true, std::memory_order_release);
 	MaintainWeatherLock();
 
@@ -2135,23 +2172,23 @@ void EditorWindow::LockWeatherForOverlay()
 
 void EditorWindow::UnlockWeather()
 {
-	auto* locked = GetActiveLock();
-	if (!locked)
+	if (!IsWeatherLocked())
 		return;
+	auto* locked = GetActiveLock();  // Modhold fix: may be none; the lock is still released
 
 	g_weatherLockActive.store(false, std::memory_order_release);
-	g_lockedWeather.store(nullptr, std::memory_order_release);
+	g_lockedWeather.store(0, std::memory_order_release);
 
 	// ReleaseWeatherOverride makes the next sky update pick a random region weather; hand the
 	// current weather back as the natural one instead so progression resumes from it.
 	if (auto* sky = globals::game::sky) {
 		sky->overrideWeather = nullptr;
 		sky->defaultWeather = sky->currentWeather;
-		sky->region = regionBeforeLock;
+		sky->region = regionBeforeLock ? RE::TESForm::LookupByID<RE::TESRegion>(regionBeforeLock) : nullptr;
 	}
-	regionBeforeLock = nullptr;
+	regionBeforeLock = 0;
 
-	logger::info("Weather unlocked: {}", locked->GetFormEditorID() ? locked->GetFormEditorID() : "Unknown");
+	logger::info("Weather unlocked: {}", locked && locked->GetFormEditorID() ? locked->GetFormEditorID() : "Unknown");
 }
 
 void EditorWindow::PauseTime()

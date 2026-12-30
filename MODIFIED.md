@@ -190,3 +190,5 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - After Skyrim 1.7.104 has read its data again: `LandscapeSeams` drops the ground quads whose textures the game has freed before a
   neighbour can use them, the storm clouds (`PhysicalSky/Storm`) keep the IDs of the objects they replace instead of the objects, and
   `SnowCover` writes its Survival Mode global only when it changes and never while the game resets (card F3579).
+- The same for the editor: its record lists, its open windows, the locked weather and the region saved with it are looked up again
+  (`CSEditor/EditorWindow`, `CSEditor/LightEditor`, `Features/CSEditor`), and the weather list fills again when a game is loaded with the window open.

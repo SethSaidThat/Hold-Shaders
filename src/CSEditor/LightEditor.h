@@ -52,6 +52,13 @@ struct LightEditor : ExternalTool
 	/** @brief The undo target for the selected light's edits; it lapses once another light is selected. */
 	UndoHistory::Target MakeUndoTarget();
 
+	/** @brief Modhold fix: empties the kept record lists; they are built again on first use (1.7.104 can read its records again). */
+	static void DropFormLists()
+	{
+		s_lighFormList.clear();
+		s_emittanceFormList.clear();
+	}
+
 private:
 	struct LightInfo
 	{
