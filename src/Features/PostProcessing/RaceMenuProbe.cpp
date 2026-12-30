@@ -338,10 +338,10 @@ namespace RaceMenuProbe
 		}
 	}
 
-	void OnNewGame()
+	void OnNewGame(bool a_started)
 	{
 		newGameFrames = 0;
-		newGamePending = true;
+		newGamePending = a_started;
 	}
 
 	void OnStage(const char* a_stage, bool a_first, bool a_renderSize)
@@ -365,7 +365,7 @@ namespace RaceMenuProbe
 			stageFrame = frame;
 			const auto& upscaling = globals::features::upscaling;
 			const auto size = Util::ConvertToDynamic(float2{ float(globals::game::graphicsState->screenWidth), float(globals::game::graphicsState->screenHeight) });
-			logger::info("[Frame stages] {} (frame {}): upscaling method {}, quality {}, drawn at {}x{} of {}x{} | pre-exposure {:.5f} | history reset {} | NVIDIA Smooth Motion (NvPresent64.dll) loaded: {}", why, frame,
+			logger::info("[Frame stages] {} (frame {}): upscaling method {}, quality {}, drawn at {}x{} of {}x{} | pre-exposure {:g} | history reset {} | NVIDIA Smooth Motion (NvPresent64.dll) loaded: {}", why, frame,
 				static_cast<int>(upscaling.GetUpscaleMethod()), upscaling.settings.qualityMode, static_cast<int>(size.x), static_cast<int>(size.y), globals::game::graphicsState->screenWidth,
 				globals::game::graphicsState->screenHeight, globals::state->preExposure, globals::state->ShouldResetHistory() ? "yes" : "no", GetModuleHandleW(L"NvPresent64.dll") ? "yes" : "no");
 		}
@@ -379,17 +379,26 @@ namespace RaceMenuProbe
 				width = static_cast<UINT>(size.x);
 				height = static_cast<UINT>(size.y);
 			}
-			const auto line = [&](const char* a_what, const auto& a_target) {
-				const auto c = CountHDR(a_target.texture, a_target.SRV, width, height);
+			const auto line = [&](const char* a_what, ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_srv) {
+				const auto c = CountHDR(a_texture, a_srv, width, height);
 				if (c.read)
-					logger::info("[Frame stages] {}: {} of {}: {} pixels, fully zero {}, NaN {}, Inf {}, negative {}, brightest {:.5f}, mean {:.6f}", a_stage, a_what, c.note, c.pixels, c.black, c.nan, c.inf, c.negative,
+					logger::info("[Frame stages] {}: {} of {}: {} pixels, fully zero {}, NaN {}, Inf {}, negative {}, brightest {:g}, mean {:g}", a_stage, a_what, c.note, c.pixels, c.black, c.nan, c.inf, c.negative,
 						c.maxChannel, c.finite ? c.luminanceSum / double(c.finite) : 0.0);
 				else
 					logger::info("[Frame stages] {}: {} not counted: {}", a_stage, a_what, c.note);
 			};
-			line("colour", targets[RE::RENDER_TARGETS::kMAIN]);
-			if (a_first)
-				line("motion", targets[RE::RENDER_TARGETS::kMOTION_VECTOR]);
+			const auto& main = targets[RE::RENDER_TARGETS::kMAIN];
+			line("colour", main.texture, main.SRV);
+			if (a_first) {
+				const auto& motion = targets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+				line("motion", motion.texture, motion.SRV);
+			} else if (const auto& upscaling = globals::features::upscaling; !a_renderSize && upscaling.GetUpscaleMethod() == Upscaling::UpscaleMethod::kDLSS) {
+				// What DLSS was given and what it wrote, before sharpening copied it over the scene
+				if (upscaling.sharpenerTexture)
+					line("DLSS output", upscaling.sharpenerTexture->resource.get(), upscaling.sharpenerTexture->srv.get());
+				if (upscaling.motionVectorCopyTexture)
+					line("motion given to DLSS", upscaling.motionVectorCopyTexture->resource.get(), upscaling.motionVectorCopyTexture->srv.get());
+			}
 		} catch (const std::exception& e) {
 			logger::warn("[Frame stages] failed: {}", e.what());
 		} catch (...) {

@@ -18,8 +18,8 @@ namespace RaceMenuProbe
 	/** @brief Called once per scene frame from PostProcessing::PreProcess with the HDR scene target. */
 	void OnSceneFrame(PostProcessing& a_postProcessing, ID3D11Texture2D* a_hdr, ID3D11ShaderResourceView* a_hdrSRV);
 
-	/** @brief hold.34 (F3642): a new game began; two of its first frames are counted at every stage, once. */
-	void OnNewGame();
+	/** @brief hold.34 (F3642): a new game began (true) or a save is loaded instead (false); two of a new game's first frames are counted at every stage, once. */
+	void OnNewGame(bool a_started);
 
 	/**
 	 * @brief hold.34 (F3642): counts the scene colour at one stage of the frame that is being logged; nothing otherwise.

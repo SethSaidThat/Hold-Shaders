@@ -331,8 +331,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
-			if (errors.empty() && message->type == SKSE::MessagingInterface::kNewGame)
-				RaceMenuProbe::OnNewGame();  // hold.34 (F3642): logging only
+			if (errors.empty())
+				RaceMenuProbe::OnNewGame(message->type == SKSE::MessagingInterface::kNewGame);  // hold.34 (F3642): logging only
 			break;
 		}
 	case SKSE::MessagingInterface::kPostPostLoad:
