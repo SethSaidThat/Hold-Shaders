@@ -93,6 +93,7 @@ struct LandscapeSeams : Feature
 	struct Quad
 	{
 		std::array<RE::TESLandTexture*, EngineLayers> slots{};
+		std::array<RE::FormID, EngineLayers> slotIDs{};  // Modhold fix: tells whether the records in slots are still the game's own; 0 = can't be checked
 		std::array<RE::TESLandTexture*, MaxLayers> renderable{};
 		Border border{};
 		std::unique_ptr<WeightGrid> grid;
@@ -123,6 +124,8 @@ private:
 
 	void Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out, bool a_extrasOnly) const;
 	std::shared_ptr<Resources> CreateResources(const Healed& a_healed) const;
+	/** @brief Drops the quads around these keys whose textures the game has freed (1.7.104 can read all its records again). Needs the unique lock. */
+	void DropFreed(const std::vector<QuadKey>& a_keys);
 	void Rebuild(const std::vector<QuadKey>& a_keys);
 	void RebuildAll();
 	void Sweep();

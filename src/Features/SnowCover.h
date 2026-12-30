@@ -338,6 +338,9 @@ private:
 	bool survivalSnowy = false;
 	float survivalSnowAmount = 0.0f;
 	RE::TESGlobal* survivalGlobal = nullptr;
+	bool survivalWritten = false;  // Modhold fix: what survivalGlobal holds; it is only written when that changes
+	/** @brief Sets the value the Survival Mode conditions read, when it is not that already. */
+	void WriteSurvivalGlobal(bool a_snowy);
 };
 
 #pragma warning(pop)

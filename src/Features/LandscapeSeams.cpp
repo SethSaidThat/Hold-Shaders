@@ -613,12 +613,45 @@ std::shared_ptr<LandscapeSeams::Resources> LandscapeSeams::CreateResources(const
 	return resources;
 }
 
+// Modhold fix (report 1316 review): a quad stays in the map after its land unloads, with the addresses of its textures. After a
+// 1.7.104 data reset those are freed, and Heal would hand one on to a neighbour as an extra layer. Heal reads one quad around.
+void LandscapeSeams::DropFreed(const std::vector<QuadKey>& a_keys)
+{
+	const auto isFreed = [](const Quad& a_quad) {
+		for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
+			if (a_quad.slots[slot] != nullptr && a_quad.slotIDs[slot] != 0 && RE::TESForm::LookupByID(a_quad.slotIDs[slot]) != a_quad.slots[slot])
+				return true;
+		}
+		return false;
+	};
+
+	std::unordered_set<QuadKey, QuadKeyHash> checked;
+	for (const auto& key : a_keys) {
+		for (int dy = -1; dy <= 1; ++dy) {
+			for (int dx = -1; dx <= 1; ++dx) {
+				const QuadKey around{ key.worldSpace, key.x + dx, key.y + dy };
+				if (!checked.insert(around).second)
+					continue;
+				const auto it = quads.find(around);
+				if (it == quads.end() || !isFreed(it->second))
+					continue;
+				if (it->second.geometry != nullptr) {
+					loadedQuads.erase(it->second.geometry);
+					retiredGeometry.push_back(it->second.geometry);
+				}
+				quads.erase(it);
+			}
+		}
+	}
+}
+
 void LandscapeSeams::Rebuild(const std::vector<QuadKey>& a_keys)
 {
 	std::vector<Healed> pending;
 	pending.reserve(a_keys.size());
 	{
 		const std::unique_lock lock(mutex);
+		DropFreed(a_keys);
 		for (const auto& key : a_keys) {
 			const auto it = quads.find(key);
 			if (it == quads.end() || !it->second.grid || !it->second.geometry)
@@ -756,6 +789,10 @@ void LandscapeSeams::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			loadedQuads[entry.quad.geometry] = entry.key;
 
 			quad.slots = entry.quad.slots;
+			for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
+				const auto id = quad.slots[slot] != nullptr ? quad.slots[slot]->GetFormID() : 0;
+				quad.slotIDs[slot] = id != 0 && RE::TESForm::LookupByID(id) == quad.slots[slot] ? id : 0;
+			}
 			quad.renderable.fill(nullptr);
 			std::copy(quad.slots.begin(), quad.slots.end(), quad.renderable.begin());
 			quad.border = entry.quad.border;

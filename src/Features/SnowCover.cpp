@@ -332,9 +332,7 @@ void SnowCover::ResetRuntimeState()
 	fireTracking.store(false, std::memory_order_relaxed);
 	survivalSnowy = false;
 	survivalSnowAmount = 0.0f;
-	if (survivalGlobal) {
-		survivalGlobal->value = 0.0f;
-	}
+	WriteSurvivalGlobal(false);
 	ReleaseTextures();
 	fireMeltSnap = true;
 }
@@ -1150,18 +1148,22 @@ void SnowCover::AttachSurvivalConditions()
 	if (!warmEffect || !coolEffect || !freezingEffect) {
 		return;
 	}
-	if (!survivalGlobal) {
-		survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
-		if (!survivalGlobal) {
-			return;
+	// Modhold fix: a spell that still has these conditions keeps them once. One the game has read again after a data reset has
+	// lost them: it gets a new global, because the old one may have been freed with the rest.
+	if (survivalGlobal) {
+		for (const auto* item = warmEffect->conditions.head; item; item = item->next) {
+			if (item->data.functionData.params[0] == survivalGlobal) {
+				return;
+			}
 		}
-		survivalGlobal->type = RE::TESGlobal::Type::kFloat;
-		survivalGlobal->value = 0.0f;
 	}
-	// Modhold fix: a spell the game has read again after a data reset has lost these conditions; one that still has them keeps them once.
-	if (warmEffect->conditions.head->data.functionData.params[0] == survivalGlobal) {
+	survivalWritten = false;
+	survivalGlobal = RE::IFormFactory::Create<RE::TESGlobal>();
+	if (!survivalGlobal) {
 		return;
 	}
+	survivalGlobal->type = RE::TESGlobal::Type::kFloat;
+	survivalGlobal->value = 0.0f;
 	PrependSurvivalCondition(warmEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kLessThan, false);
 	PrependSurvivalCondition(coolEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kLessThan, false);
 	PrependSurvivalCondition(freezingEffect, survivalGlobal, RE::CONDITION_ITEM_DATA::OpCode::kGreaterThanOrEqualTo, true);
@@ -1224,7 +1226,14 @@ void SnowCover::UpdateSurvival()
 	} else if (amount >= SurvivalSnowOn) {
 		survivalSnowy = true;
 	}
-	if (survivalGlobal) {
-		survivalGlobal->value = survivalSnowy ? 1.0f : 0.0f;
+	WriteSurvivalGlobal(survivalSnowy);
+}
+
+void SnowCover::WriteSurvivalGlobal(bool a_snowy)
+{
+	if (!survivalGlobal || survivalWritten == a_snowy) {
+		return;
 	}
+	survivalGlobal->value = a_snowy ? 1.0f : 0.0f;
+	survivalWritten = a_snowy;
 }

@@ -312,7 +312,6 @@ private:
 		float road = 0.0f;
 		bool hasLand = false;
 		bool hasCap = false;
-		bool recheck = false;  // hold.28 (F2952): no value, the cell's height limit is measured again at once
 	};
 
 	static constexpr uint32_t kProbeLatency = 3;
