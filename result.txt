@@ -1,0 +1,34 @@
+success 171f874abdeb39e5573945ecb0d6197b0b02deee run 52670000502
+c9be6f8c7338636746da3448282415b1be8fe638a9dd147b6f7ac8a2283c9d8b *CommunityShaders.dll
+BottledShaders_AIO-2026-12-30T03-24Z.7z
+Camera FX-2026-12-30T03-24Z.zip
+Capsule Shadows-2026-12-30T03-24Z.zip
+CommunityShaders-2026-12-30T03-24Z.zip
+Detail Maps Pack-2026-12-30T03-24Z.zip
+Detail Maps-2026-12-30T03-24Z.zip
+Effects11-2026-12-30T03-24Z.zip
+Exponential Height Fog-2026-12-30T03-24Z.zip
+Fur Shells-2026-12-30T03-24Z.zip
+Grass Optimizations-2026-12-30T03-24Z.zip
+HDR Display-2026-12-30T03-24Z.zip
+Hair Backlighting-2026-12-30T03-24Z.zip
+Hair Specular-2026-12-30T03-24Z.zip
+Heat Haze-2026-12-30T03-24Z.zip
+HiZ Occlusion-2026-12-30T03-24Z.zip
+Landscape Seams-2026-12-30T03-24Z.zip
+Particle Simulation-2026-12-30T03-24Z.zip
+Physical Sky-2026-12-30T03-24Z.zip
+Post Processing-2026-12-30T03-24Z.zip
+Procedural Lightning-2026-12-30T03-24Z.zip
+Procedural Night Sky-2026-12-30T03-24Z.zip
+Rainbows-2026-12-30T03-24Z.zip
+Skin-2026-12-30T03-24Z.zip
+Skylighting-2026-12-30T03-24Z.zip
+Snow Cover-2026-12-30T03-24Z.zip
+Snow Deformation-2026-12-30T03-24Z.zip
+Terrain Blending-2026-12-30T03-24Z.zip
+Terrain Helper-2026-12-30T03-24Z.zip
+Terrain Variation-2026-12-30T03-24Z.zip
+Upscaling-2026-12-30T03-24Z.zip
+Wetness Effects-2026-12-30T03-24Z.zip
+02f1017a3ab9adac91c5217bcd0128de948e777182c86a3cef99506dc8c4d7e3 *CommunityShaders.pdb
