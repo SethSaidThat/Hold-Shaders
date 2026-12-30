@@ -4,6 +4,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
+#include "Features/PostProcessing/RaceMenuProbe.h"
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainHelper.h"
@@ -330,6 +331,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
 			if (errors.empty())
 				Feature::ForEachLoadedFeature("GameReset", [](Feature* feature) { feature->GameReset(); });
+			if (errors.empty() && message->type == SKSE::MessagingInterface::kNewGame)
+				RaceMenuProbe::OnNewGame();  // hold.34 (F3642): logging only
 			break;
 		}
 	case SKSE::MessagingInterface::kPostPostLoad:

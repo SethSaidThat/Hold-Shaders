@@ -17,4 +17,17 @@ namespace RaceMenuProbe
 
 	/** @brief Called once per scene frame from PostProcessing::PreProcess with the HDR scene target. */
 	void OnSceneFrame(PostProcessing& a_postProcessing, ID3D11Texture2D* a_hdr, ID3D11ShaderResourceView* a_hdrSRV);
+
+	/** @brief hold.34 (F3642): a new game began; two of its first frames are counted at every stage, once. */
+	void OnNewGame();
+
+	/**
+	 * @brief hold.34 (F3642): counts the scene colour at one stage of the frame that is being logged; nothing otherwise.
+	 *
+	 * One player's character creation was fully black after upscaling while its depth was right. The same count before the
+	 * effects, before and after upscaling tells an unlit scene, a NaN that goes into the upscaler and the upscaler apart.
+	 * @param a_first true at the frame's first stage: decides whether this frame is logged.
+	 * @param a_renderSize true while the scene only fills the render size, not the whole texture.
+	 */
+	void OnStage(const char* a_stage, bool a_first, bool a_renderSize);
 }

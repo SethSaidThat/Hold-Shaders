@@ -22,6 +22,7 @@
 #include <format>
 
 #include "Features/PostProcessing.h"
+#include "Features/PostProcessing/RaceMenuProbe.h"
 
 #define I18N_KEY_PREFIX "feature.upscaling."
 
@@ -1911,9 +1912,11 @@ void Upscaling::MenuManagerDrawInterfaceStartHook::thunk(int64_t a1)
 void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32_t a3, RE::RENDER_TARGET a_target, void* a_4, bool a_5)
 {
 	auto& postProcessing = globals::features::postProcessing;
+	RaceMenuProbe::OnStage("lit scene", true, true);  // hold.34 (F3642): logging only
 	if (postProcessing.loaded) {
 		postProcessing.DrawBeforeUpscaling();
 	}
+	RaceMenuProbe::OnStage("before upscaling", false, true);
 
 	auto& upscaling = globals::features::upscaling;
 	auto upscaleMethod = upscaling.GetUpscaleMethod();
@@ -1926,6 +1929,7 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 
 	if (upscaleMethod == UpscaleMethod::kDLSS)
 		upscaling.ApplySharpening();
+	RaceMenuProbe::OnStage("after upscaling", false, false);
 
 	Util::SetTemporal(upscaleMethod == UpscaleMethod::kTAA);
 

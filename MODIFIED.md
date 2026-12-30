@@ -192,3 +192,10 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   `SnowCover` writes its Survival Mode global only when it changes and never while the game resets (card F3579).
 - The same for the editor: its record lists, its open windows, the locked weather and the region saved with it are looked up again
   (`CSEditor/EditorWindow`, `CSEditor/LightEditor`, `Features/CSEditor`), and the weather list fills again when a game is loaded with the window open.
+
+## 30 Dec 2026, SethSaidThat (Modhold), hold.34
+
+- Logging only, for a character creation screen that stayed black on one PC (card F3642): two of a new game's first frames and one
+  frame of character creation are counted before the effects, before upscaling and after upscaling (black, NaN, Inf, brightest),
+  with the upscaler, the render size and whether NVIDIA Smooth Motion is loaded (`Features/PostProcessing/RaceMenuProbe`,
+  called from `Features/Upscaling.cpp` and `XSEPlugin.cpp`).

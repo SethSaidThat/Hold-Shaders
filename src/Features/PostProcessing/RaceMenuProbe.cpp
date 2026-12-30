@@ -1,6 +1,7 @@
 #include "RaceMenuProbe.h"
 
 #include "Features/PostProcessing.h"
+#include "Features/Upscaling.h"
 #include "Globals.h"
 #include "State.h"
 #include "Util.h"
@@ -24,6 +25,12 @@ namespace
 	std::atomic<bool> pending{ false };
 	std::atomic<unsigned> framesSeen{ 0 };
 	unsigned lastFrame = ~0u;
+
+	// hold.34 (F3642): the first drawn frame of a new game and one about a second later, then never again until the next new game.
+	constexpr unsigned kNewGameLaterFrame = 60;
+	std::atomic<bool> newGamePending{ false };
+	std::atomic<unsigned> newGameFrames{ 0 };
+	unsigned stageFrame = ~0u;  // the frame whose stages are being logged
 
 	struct MenuSink final : RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
@@ -98,7 +105,7 @@ namespace
 
 	struct PixelCount
 	{
-		uint64_t pixels = 0, nan = 0, inf = 0, negative = 0, finite = 0;
+		uint64_t pixels = 0, nan = 0, inf = 0, negative = 0, finite = 0, black = 0;
 		double luminanceSum = 0;
 		float maxChannel = 0;
 		bool read = false;
@@ -128,7 +135,7 @@ namespace
 		return std::ldexp(1.0f + float(mantissa) / float(1u << a_mantissaBits), int(exponent) - 15);
 	}
 
-	PixelCount CountHDR(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_srv)
+	PixelCount CountHDR(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_srv, UINT a_width = 0, UINT a_height = 0)
 	{
 		PixelCount count;
 		if (!a_texture) {
@@ -149,7 +156,7 @@ namespace
 		if (format == DXGI_FORMAT_R32G32B32A32_TYPELESS)
 			format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 		count.note = std::format("{}x{} format {}", desc.Width, desc.Height, static_cast<int>(format));
-		if (format != DXGI_FORMAT_R16G16B16A16_FLOAT && format != DXGI_FORMAT_R32G32B32A32_FLOAT && format != DXGI_FORMAT_R11G11B10_FLOAT) {
+		if (format != DXGI_FORMAT_R16G16B16A16_FLOAT && format != DXGI_FORMAT_R32G32B32A32_FLOAT && format != DXGI_FORMAT_R11G11B10_FLOAT && format != DXGI_FORMAT_R16G16_FLOAT) {
 			count.note += " (not a float format: no NaN/Inf can be stored)";
 			return count;
 		}
@@ -171,12 +178,16 @@ namespace
 			if (r < 0 || g < 0 || b < 0)
 				++count.negative;
 			++count.finite;
+			if (r == 0 && g == 0 && b == 0)
+				++count.black;
 			count.maxChannel = std::max({ count.maxChannel, r, g, b });
 			count.luminanceSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
 		};
-		for (UINT y = 0; y < desc.Height; ++y) {
+		const UINT width = a_width ? std::min(a_width, desc.Width) : desc.Width;
+		const UINT height = a_height ? std::min(a_height, desc.Height) : desc.Height;
+		for (UINT y = 0; y < height; ++y) {
 			const auto* row = static_cast<const uint8_t*>(readback.mapped.pData) + size_t(y) * readback.mapped.RowPitch;
-			for (UINT x = 0; x < desc.Width; ++x) {
+			for (UINT x = 0; x < width; ++x) {
 				if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
 					const auto* h = reinterpret_cast<const uint16_t*>(row) + size_t(x) * 4;
 					Special special = Special::None;
@@ -186,6 +197,11 @@ namespace
 							special = s;
 					}
 					add(DirectX::PackedVector::XMConvertHalfToFloat(h[0]), DirectX::PackedVector::XMConvertHalfToFloat(h[1]), DirectX::PackedVector::XMConvertHalfToFloat(h[2]), special);
+				} else if (format == DXGI_FORMAT_R16G16_FLOAT) {
+					const auto* h = reinterpret_cast<const uint16_t*>(row) + size_t(x) * 2;
+					const auto s0 = Classify(h[0], 0x7C00, 0x03FF), s1 = Classify(h[1], 0x7C00, 0x03FF);
+					add(std::abs(DirectX::PackedVector::XMConvertHalfToFloat(h[0])), std::abs(DirectX::PackedVector::XMConvertHalfToFloat(h[1])), 0.0f,
+						s0 == Special::NaN || s1 == Special::NaN ? Special::NaN : s0 != Special::None ? s0 : s1);
 				} else if (format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
 					const auto* f = reinterpret_cast<const float*>(row) + size_t(x) * 4;
 					Special special = Special::None;
@@ -319,6 +335,65 @@ namespace RaceMenuProbe
 		if (auto* ui = RE::UI::GetSingleton()) {
 			ui->AddEventSink<RE::MenuOpenCloseEvent>(&sink);
 			logger::info("[RaceMenu probe] registered: one snapshot each time the RaceSex Menu opens");
+		}
+	}
+
+	void OnNewGame()
+	{
+		newGameFrames = 0;
+		newGamePending = true;
+	}
+
+	void OnStage(const char* a_stage, bool a_first, bool a_renderSize)
+	{
+		const unsigned frame = globals::state->frameCount;
+		if (a_first) {
+			stageFrame = ~0u;
+			const char* why = nullptr;
+			if (newGamePending.load(std::memory_order_relaxed) && !globals::state->IsMainOrLoadingMenuOpen()) {
+				const unsigned seen = ++newGameFrames;
+				if (seen == 1 || seen == kNewGameLaterFrame)
+					why = seen == 1 ? "a new game's first drawn frame" : "a new game, about a second later";
+				if (seen >= kNewGameLaterFrame)
+					newGamePending = false;
+			}
+			// The frame OnSceneFrame takes its snapshot in: its stages come first
+			if (pending.load(std::memory_order_relaxed) && framesSeen.load() + 1 >= kFramesAfterOpen && globals::game::ui && globals::game::ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME))
+				why = "character creation";
+			if (!why)
+				return;
+			stageFrame = frame;
+			const auto& upscaling = globals::features::upscaling;
+			const auto size = Util::ConvertToDynamic(float2{ float(globals::game::graphicsState->screenWidth), float(globals::game::graphicsState->screenHeight) });
+			logger::info("[Frame stages] {} (frame {}): upscaling method {}, quality {}, drawn at {}x{} of {}x{} | pre-exposure {:.5f} | history reset {} | NVIDIA Smooth Motion (NvPresent64.dll) loaded: {}", why, frame,
+				static_cast<int>(upscaling.GetUpscaleMethod()), upscaling.settings.qualityMode, static_cast<int>(size.x), static_cast<int>(size.y), globals::game::graphicsState->screenWidth,
+				globals::game::graphicsState->screenHeight, globals::state->preExposure, globals::state->ShouldResetHistory() ? "yes" : "no", GetModuleHandleW(L"NvPresent64.dll") ? "yes" : "no");
+		}
+		if (stageFrame != frame)
+			return;
+		try {
+			const auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
+			UINT width = 0, height = 0;
+			if (a_renderSize) {
+				const auto size = Util::ConvertToDynamic(float2{ float(globals::game::graphicsState->screenWidth), float(globals::game::graphicsState->screenHeight) });
+				width = static_cast<UINT>(size.x);
+				height = static_cast<UINT>(size.y);
+			}
+			const auto line = [&](const char* a_what, const auto& a_target) {
+				const auto c = CountHDR(a_target.texture, a_target.SRV, width, height);
+				if (c.read)
+					logger::info("[Frame stages] {}: {} of {}: {} pixels, fully zero {}, NaN {}, Inf {}, negative {}, brightest {:.5f}, mean {:.6f}", a_stage, a_what, c.note, c.pixels, c.black, c.nan, c.inf, c.negative,
+						c.maxChannel, c.finite ? c.luminanceSum / double(c.finite) : 0.0);
+				else
+					logger::info("[Frame stages] {}: {} not counted: {}", a_stage, a_what, c.note);
+			};
+			line("colour", targets[RE::RENDER_TARGETS::kMAIN]);
+			if (a_first)
+				line("motion", targets[RE::RENDER_TARGETS::kMOTION_VECTOR]);
+		} catch (const std::exception& e) {
+			logger::warn("[Frame stages] failed: {}", e.what());
+		} catch (...) {
+			logger::warn("[Frame stages] failed");
 		}
 	}
 
