@@ -1,0 +1,1008 @@
+#include "CSEditor.h"
+#include "I18n/I18n.h"
+
+#define I18N_KEY_PREFIX "feature.cs_editor."
+
+#include "CSEditor/SceneManager/SceneSettingsManager.h"
+#include "Deferred.h"
+#include "Feature.h"
+#include "Menu.h"
+#include "State.h"
+#include "Util.h"
+#include "Utils/Game.h"
+#include "Utils/UI.h"
+
+#include "CSEditor/EditorWindow.h"
+#include "CSEditor/FormEditSources.h"
+#include "CSEditor/LightEditor.h"
+#include "CSEditor/WeatherPickerWindow.h"
+#include "CSEditor/WeatherUtils.h"
+#include "Features/PerformanceOverlay.h"
+#include "Menu/CursorLoader.h"
+#include "Menu/FeatureListRenderer.h"
+#include "Menu/ThemeManager.h"
+#include "Utils/DevBenchUx.h"
+#include "imgui_internal.h"
+#include <array>
+#include <cstring>
+#include <format>
+#include <nlohmann/json.hpp>
+
+void CSEditor::PostPostLoad()
+{
+	// Before the game loop starts, so no call site can be executing while it is rewritten.
+	EditorWindow::InstallWeatherLockHooks();
+}
+
+void CSEditor::RegisterUxActions()
+{
+	FEATURE_RENDER_QUERY("cursorState",
+		"Read the UI cursor presentation mode, verified native visibility, pointer coordinates, loading-screen fallback and visibility-counter ownership. No args; no settings are changed. Check alongside inspect profiler frameGeneration when comparing menu and loading transitions.",
+		([](const Feature*, const json&) -> json { return Util::CursorLoader::GetDiagnostics(); }));
+}
+
+void CSEditor::DataLoaded()
+{
+	s_dataAvailable = true;
+	EditorWindow::MenuOpenCloseEventHandler::Register();
+}
+
+bool CSEditor::HasWidgetJsonFiles()
+{
+	return FormEditSources::HasEffectiveFormEdits();
+}
+
+bool CSEditor::ShouldPreloadEditorResources()
+{
+	return s_dataAvailable && !s_resourcesInitialized && EditorWindow::CanBeOpen() && HasWidgetJsonFiles();
+}
+
+void CSEditor::ReloadFormEdits()
+{
+	FormEditSources::ReloadActivePack();
+}
+
+void CSEditor::EnsureWeatherListLoaded()
+{
+	if (!globals::state || !globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire))
+		return;
+
+	LoadAllWeathers();
+}
+
+void CSEditor::EnsureDataLoaded()
+{
+	if (!s_dataAvailable)
+		return;
+
+	if (!s_resourcesInitialized) {
+		s_resourcesInitialized = EditorWindow::GetSingleton()->SetupResources();
+	}
+	EnsureWeatherListLoaded();
+}
+
+void CSEditor::OpenEditorWindow()
+{
+	auto* editorWindow = EditorWindow::GetSingleton();
+	if (!editorWindow->open && EditorWindow::IsOpeningBlocked()) {
+		editorWindow->WarnOpeningBlocked();
+		return;
+	}
+	if (!EditorWindow::CanBeOpen())
+		return;
+
+	EnsureDataLoaded();
+	editorWindow->open = true;
+}
+
+void CSEditor::ToggleEditorWindow()
+{
+	auto* editorWindow = EditorWindow::GetSingleton();
+	if (!editorWindow)
+		return;
+
+	if (!editorWindow->open && EditorWindow::IsOpeningBlocked()) {
+		editorWindow->WarnOpeningBlocked();
+		return;
+	}
+	if (!editorWindow->open && !EditorWindow::CanBeOpen())
+		return;
+	if (!editorWindow->open)
+		EnsureDataLoaded();
+	editorWindow->open = !editorWindow->open;
+}
+
+int8_t LerpInt8_t(const int8_t oldValue, const int8_t newVal, const float lerpValue)
+{
+	int lerpedValue = (int)std::lerp(oldValue, newVal, lerpValue);
+	return (int8_t)std::clamp(lerpedValue, -128, 127);
+}
+
+uint8_t LerpUint8_t(const uint8_t oldValue, const uint8_t newVal, const float lerpValue)
+{
+	int lerpedValue = (int)std::lerp(oldValue, newVal, lerpValue);
+	return (uint8_t)std::clamp(lerpedValue, 0, 255);
+}
+
+void LerpColor(const RE::TESWeather::Data::Color3& oldColor, RE::TESWeather::Data::Color3& newColor, const float changePct)
+{
+	newColor.red = LerpInt8_t(oldColor.red, newColor.red, changePct);
+	newColor.green = LerpInt8_t(oldColor.green, newColor.green, changePct);
+	newColor.blue = LerpInt8_t(oldColor.blue, newColor.blue, changePct);
+}
+
+void LerpColor(const RE::Color& oldColor, RE::Color& newColor, const float changePct)
+{
+	newColor.red = LerpUint8_t(oldColor.red, newColor.red, changePct);
+	newColor.green = LerpUint8_t(oldColor.green, newColor.green, changePct);
+	newColor.blue = LerpUint8_t(oldColor.blue, newColor.blue, changePct);
+}
+
+void LerpDirectional(RE::BGSDirectionalAmbientLightingColors::Directional& oldColor, RE::BGSDirectionalAmbientLightingColors::Directional& newColor, const float changePct)
+{
+	LerpColor(oldColor.x.max, newColor.x.max, changePct);
+	LerpColor(oldColor.x.min, newColor.x.min, changePct);
+	LerpColor(oldColor.y.max, newColor.y.max, changePct);
+	LerpColor(oldColor.y.min, newColor.y.min, changePct);
+	LerpColor(oldColor.z.max, newColor.z.max, changePct);
+	LerpColor(oldColor.z.min, newColor.z.min, changePct);
+}
+
+void CSEditor::DrawSettings()
+{
+	EnsureWeatherListLoaded();
+	DrawLauncherButton();
+}
+
+void CSEditor::DrawLauncherButton()
+{
+	const bool canOpen = loaded && EditorWindow::CanBeOpen();
+	ImGui::BeginDisabled(!canOpen);
+	ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+	if (Util::Button(T(TKEY("open_editor"), "Open OS Editor"), { -1, 0 }))
+		OpenEditorWindow();
+	ImGui::PopStyleVar();
+	ImGui::EndDisabled();
+
+	if (!canOpen) {
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			if (!loaded) {
+				ImGui::Text("%s", T(TKEY("open_editor_not_loaded_tooltip"), "OS Editor is not loaded."));
+			} else if (globals::state->isLoadingMenuOpen) {
+				ImGui::Text("%s", T(TKEY("open_editor_loading_tooltip"), "OS Editor cannot be opened during a loading screen."));
+			} else {
+				ImGui::Text("%s", T(TKEY("open_editor_enter_world_tooltip"), "Enter the game world to open OS Editor."));
+			}
+		}
+	}
+}
+
+void CSEditor::GameReset()
+{
+	// Modhold fix: the lists hold records by address. They are read again when shown.
+	s_weathersLoaded = false;
+	s_allWeathers.clear();
+	s_filteredWeathers.clear();
+	s_selectedWeatherIdx = -1;
+	LightEditor::DropFormLists();
+	WeatherUtils::ResetWeatherHistory();
+}
+
+void CSEditor::Prepass()
+{
+	if (ShouldPreloadEditorResources()) {
+		EnsureDataLoaded();
+	}
+
+	WeatherUtils::ObserveWeather(globals::game::sky);
+	EditorWindow::MaintainWeatherLock();
+}
+
+void CSEditor::LerpWeather(RE::TESWeather* oldWeather, RE::TESWeather* newWeather, float currentWeatherPct)
+{
+	if (!oldWeather || !newWeather) {
+		// Avoid dereferencing null pointers; nothing to lerp.
+		return;
+	}
+
+	//// Precipitation
+	newWeather->data.precipitationBeginFadeIn = LerpUint8_t(oldWeather->data.precipitationBeginFadeIn, newWeather->data.precipitationBeginFadeIn, currentWeatherPct);
+	newWeather->data.precipitationEndFadeOut = LerpUint8_t(oldWeather->data.precipitationEndFadeOut, newWeather->data.precipitationEndFadeOut, currentWeatherPct);
+
+	//// Sun
+	newWeather->data.sunDamage = LerpUint8_t(oldWeather->data.sunDamage, newWeather->data.sunDamage, currentWeatherPct);
+	newWeather->data.sunGlare = LerpUint8_t(oldWeather->data.sunGlare, newWeather->data.sunGlare, currentWeatherPct);
+
+	//// Lightning
+	newWeather->data.thunderLightningBeginFadeIn = LerpUint8_t(oldWeather->data.thunderLightningBeginFadeIn, newWeather->data.thunderLightningBeginFadeIn, currentWeatherPct);
+	newWeather->data.thunderLightningEndFadeOut = LerpUint8_t(oldWeather->data.thunderLightningEndFadeOut, newWeather->data.thunderLightningEndFadeOut, currentWeatherPct);
+	newWeather->data.thunderLightningFrequency = (int8_t)LerpUint8_t((uint8_t)oldWeather->data.thunderLightningFrequency, (uint8_t)newWeather->data.thunderLightningFrequency, currentWeatherPct);
+	LerpColor(oldWeather->data.lightningColor, newWeather->data.lightningColor, currentWeatherPct);
+
+	//// Trans delta
+	newWeather->data.transDelta = LerpUint8_t(oldWeather->data.transDelta, newWeather->data.transDelta, currentWeatherPct);
+
+	//// Visual Effects
+	newWeather->data.visualEffectBegin = LerpUint8_t(oldWeather->data.visualEffectBegin, newWeather->data.visualEffectBegin, currentWeatherPct);
+	newWeather->data.visualEffectEnd = LerpUint8_t(oldWeather->data.visualEffectEnd, newWeather->data.visualEffectEnd, currentWeatherPct);
+
+	//// Wind
+	newWeather->data.windDirection = LerpUint8_t(oldWeather->data.windDirection, newWeather->data.windDirection, currentWeatherPct);
+	newWeather->data.windDirectionRange = LerpUint8_t(oldWeather->data.windDirectionRange, newWeather->data.windDirectionRange, currentWeatherPct);
+	newWeather->data.windSpeed = LerpUint8_t(oldWeather->data.windSpeed, newWeather->data.windSpeed, currentWeatherPct);
+
+	//// Fog
+	newWeather->fogData.dayFar = std::lerp(oldWeather->fogData.dayFar, newWeather->fogData.dayFar, currentWeatherPct);
+	newWeather->fogData.dayMax = std::lerp(oldWeather->fogData.dayMax, newWeather->fogData.dayMax, currentWeatherPct);
+	newWeather->fogData.dayNear = std::lerp(oldWeather->fogData.dayNear, newWeather->fogData.dayNear, currentWeatherPct);
+	newWeather->fogData.dayPower = std::lerp(oldWeather->fogData.dayPower, newWeather->fogData.dayPower, currentWeatherPct);
+
+	newWeather->fogData.nightFar = std::lerp(oldWeather->fogData.nightFar, newWeather->fogData.nightFar, currentWeatherPct);
+	newWeather->fogData.nightMax = std::lerp(oldWeather->fogData.nightMax, newWeather->fogData.nightMax, currentWeatherPct);
+	newWeather->fogData.nightNear = std::lerp(oldWeather->fogData.nightNear, newWeather->fogData.nightNear, currentWeatherPct);
+	newWeather->fogData.nightPower = std::lerp(oldWeather->fogData.nightPower, newWeather->fogData.nightPower, currentWeatherPct);
+
+	//// Weather colors
+	for (size_t i = 0; i < RE::TESWeather::ColorTypes::kTotal; i++) {
+		for (size_t j = 0; j < RE::TESWeather::ColorTimes::kTotal; j++) {
+			LerpColor(oldWeather->colorData[i][j], newWeather->colorData[i][j], currentWeatherPct);
+		}
+	}
+
+	//// DALC
+	for (size_t i = 0; i < RE::TESWeather::ColorTimes::kTotal; i++) {
+		auto& newDALC = newWeather->directionalAmbientLightingColors[i];
+		auto& oldDALC = oldWeather->directionalAmbientLightingColors[i];
+
+		LerpColor(oldDALC.specular, newDALC.specular, currentWeatherPct);
+		newWeather->directionalAmbientLightingColors[i].fresnelPower = std::lerp(oldDALC.fresnelPower, newDALC.fresnelPower, currentWeatherPct);
+		LerpDirectional(oldDALC.directional, newDALC.directional, currentWeatherPct);
+	}
+
+	//// Clouds
+	for (size_t i = 0; i < RE::TESWeather::kTotalLayers; i++) {
+		for (size_t j = 0; j < RE::TESWeather::ColorTimes::kTotal; j++) {
+			LerpColor(oldWeather->cloudColorData[i][j], newWeather->cloudColorData[i][j], currentWeatherPct);
+			newWeather->cloudAlpha[i][j] = std::lerp(oldWeather->cloudAlpha[i][j], newWeather->cloudAlpha[i][j], currentWeatherPct);
+		}
+
+		newWeather->cloudLayerSpeedY[i] = LerpInt8_t(oldWeather->cloudLayerSpeedY[i], newWeather->cloudLayerSpeedY[i], currentWeatherPct);
+		newWeather->cloudLayerSpeedX[i] = LerpInt8_t(oldWeather->cloudLayerSpeedX[i], newWeather->cloudLayerSpeedX[i], currentWeatherPct);
+	}
+}
+
+void CSEditor::DrawTimeControls()
+{
+	ImGui::Spacing();
+	EditorWindow::GetSingleton()->DrawTimeControls();
+	ImGui::Spacing();
+}
+
+// ================================================================================
+// Weather Picker functionality (integrated from WeatherPicker feature)
+// ================================================================================
+
+void CSEditor::DrawWeatherDebugWindow(bool* open)
+{
+	if (!open || !*open)
+		return;
+
+	const float scale = Util::GetUIScale();
+	ImGui::SetNextWindowPos(ImVec2(50.0f * scale, 100.0f * scale), ImGuiCond_FirstUseEver);
+	// Width 0 auto-fits to the text on first use; the window stays resizable afterwards.
+	ImGui::SetNextWindowSize(ImVec2(0.0f, 520.0f * scale), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f * scale, 160.0f * scale), ImVec2(FLT_MAX, FLT_MAX));
+
+	// "Compact" in the ID drops sizes saved by the old 600x800 default.
+	const std::string title = std::string(T(TKEY("weather_debug"), "Weather Debug")) + "##CSEditorWeatherDebugCompact";
+	if (Util::BeginWithRoundedClose(title.c_str(), open, ImGuiWindowFlags_None)) {
+		const auto& theme = Menu::GetSingleton()->GetTheme();
+		auto* sky = globals::game::sky;
+
+		if (sky && sky->currentWeather) {
+			if (globals::sceneSettingsManager->HasWeatherConfig(sky->currentWeather->GetFormID()))
+				ImGui::TextColored(theme.StatusPalette.SuccessColor, "%s", T(TKEY("has_custom_settings"), "Has Custom Settings"));
+		} else {
+			ImGui::TextColored(theme.StatusPalette.Warning, "%s", T(TKEY("no_active_weather"), "No Active Weather"));
+		}
+
+		RenderCoreWeatherDetails(false, true);
+		RenderFeatureWeatherAnalysis();
+	}
+	ImGui::End();
+}
+
+ImVec4 CSEditor::GetWeatherTypeColor(RE::TESWeather* weather)
+{
+	return WeatherUtils::GetWeatherTypeColor(weather);
+}
+
+// --- Helper: Display basic weather info (name, flags, percentage) ---
+void CSEditor::DisplayWeatherBasicInfo(RE::TESWeather* weather, float weatherPct)
+{
+	if (!weather) {
+		ImGui::BulletText("%s", T(TKEY("no_weather_found"), "No Weather Found"));
+		return;
+	}
+	std::string weatherText = Util::FormatWeather(weather);
+	ImGui::Bullet();
+	bool showTooltip = CSEditor::RenderMultiColorWeatherName(weather, weatherText);
+	if (showTooltip) {
+		ImGui::BeginTooltip();
+		ImGui::Text(T(TKEY("tooltip_name"), "Name: %s"), weather->GetName() ? weather->GetName() : "Unnamed");
+		ImGui::Text(T(TKEY("tooltip_editor_id_2"), "Editor ID: %s"), weather->GetFormEditorID() ? weather->GetFormEditorID() : "None");
+		ImGui::Text(T(TKEY("tooltip_form_id_2"), "Form ID: 0x%08X"), weather->GetFormID());
+		auto flagNames = CSEditor::GetWeatherFlagNames(weather);
+		if (!flagNames.empty()) {
+			std::string joinedFlags = flagNames[0];
+			for (size_t j = 1; j < flagNames.size(); ++j) {
+				joinedFlags += ", " + flagNames[j];
+			}
+			ImGui::Text(T(TKEY("tooltip_flags"), "Flags: %s"), joinedFlags.c_str());
+		} else {
+			ImGui::Text("%s", T(TKEY("tooltip_flags_none"), "Flags: None"));
+		}
+		ImGui::EndTooltip();
+	}
+	if (weatherPct >= 0.0f) {
+		ImGui::BulletText(T(TKEY("weather_percentage"), "Weather Percentage: %.1f%%"), weatherPct * 100.0f);
+	}
+}
+
+void CSEditor::DisplayPrecipitationInfo(RE::TESWeather* weather)
+{
+	if (!weather || !weather->precipitationData) {
+		ImGui::BulletText("%s", T(TKEY("no_precipitation_data"), "Particle Density: No precipitation data"));
+		return;
+	}
+	auto particleDensity = weather->precipitationData->GetSettingValue(RE::BGSShaderParticleGeometryData::DataID::kParticleDensity).f;
+	ImGui::BulletText(T(TKEY("particle_density"), "Particle Density: %.3f"), particleDensity);
+	auto& particleTexture = weather->precipitationData->GetRuntimeData().particleTexture;
+	if (!particleTexture.textureName.empty()) {
+		ImGui::BulletText(T(TKEY("particle_texture"), "Particle Texture: %s"), particleTexture.textureName.c_str());
+	} else {
+		ImGui::BulletText("%s", T(TKEY("particle_texture_none"), "Particle Texture: None"));
+	}
+	uint8_t precipBeginFadeIn = weather->data.precipitationBeginFadeIn;
+	uint8_t precipEndFadeOut = weather->data.precipitationEndFadeOut;
+	float precipBeginNormalized = precipBeginFadeIn / 255.0f;
+	float precipEndNormalized = precipEndFadeOut / 255.0f;
+	ImGui::BulletText(T(TKEY("precip_begin_fade_in"), "Precip Begin Fade-In: %.3f (raw %u)"), precipBeginNormalized, precipBeginFadeIn);
+	ImGui::BulletText(T(TKEY("precip_end_fade_out"), "Precip End Fade-Out: %.3f (raw %u)"), precipEndNormalized, precipEndFadeOut);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		Util::DrawMultiLineTooltip({ T(TKEY("precip_fade_info_0"), "Precipitation fade transition parameters:"),
+			T(TKEY("precip_fade_info_1"), "Begin Fade-In: Point where precipitation starts appearing"),
+			T(TKEY("precip_fade_info_2"), "End Fade-Out: Point where precipitation fully disappears"),
+			T(TKEY("precip_fade_info_3"), "Raw values: 0-255 (uint8), Normalized: 0.0-1.0") });
+	}
+}
+
+void CSEditor::DisplayLightningInfo(RE::TESWeather* weather, bool showInteractiveElements)
+{
+	if (!weather || (uint8_t)weather->data.thunderLightningFrequency == 0)
+		return;
+	const auto& theme = Menu::GetSingleton()->GetTheme();
+	uint8_t lightningR = weather->data.lightningColor.red;
+	uint8_t lightningG = weather->data.lightningColor.green;
+	uint8_t lightningB = weather->data.lightningColor.blue;
+	ImGui::Text("%s", T(TKEY("lightning_color"), "Lightning Color:"));
+	ImGui::SameLine();
+	float lightningColor[3] = { lightningR / 255.0f, lightningG / 255.0f, lightningB / 255.0f };
+	ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel;
+	if (!showInteractiveElements) {
+		flags |= ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoTooltip;
+		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, theme.StatusPalette.Disable.w);
+	}
+	bool colorChanged = ImGui::ColorEdit3("##LightningColor", lightningColor, flags);
+	if (!showInteractiveElements) {
+		ImGui::PopStyleVar();
+	}
+	if (colorChanged && showInteractiveElements) {
+		weather->data.lightningColor.red = static_cast<std::uint8_t>(lightningColor[0] * 255.0f + 0.5f);
+		weather->data.lightningColor.green = static_cast<std::uint8_t>(lightningColor[1] * 255.0f + 0.5f);
+		weather->data.lightningColor.blue = static_cast<std::uint8_t>(lightningColor[2] * 255.0f + 0.5f);
+	}
+	uint8_t thunderFreqRaw = (uint8_t)weather->data.thunderLightningFrequency;
+	ImGui::BulletText(T(TKEY("thunder_frequency"), "Thunder Frequency: %u"), static_cast<unsigned>(thunderFreqRaw));
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		Util::DrawMultiLineTooltip({ T(TKEY("thunder_freq_info_0"), "Thunder frequency raw value (0-255):"),
+			"",
+			T(TKEY("thunder_freq_info_1"), "Known data points from Creation Kit slider:"),
+			T(TKEY("thunder_freq_info_2"), "- Raw 15 = ~100% frequency (highest thunder)"),
+			T(TKEY("thunder_freq_info_3"), "- Raw 76 = ~75% frequency"),
+			T(TKEY("thunder_freq_info_4"), "- Raw 203 = ~20% frequency"),
+			T(TKEY("thunder_freq_info_5"), "- Raw 246 = ~5% frequency"),
+			T(TKEY("thunder_freq_info_6"), "- Raw 255 = ~0% frequency (lowest thunder)"),
+			"",
+			T(TKEY("thunder_freq_info_7"), "Range: 0-255 (unsigned 8-bit integer)"),
+			T(TKEY("thunder_freq_info_8"), "Note: Creation Kit interprets this value non-linearly") });
+	}
+	uint8_t lightningBeginFadeIn = weather->data.thunderLightningBeginFadeIn;
+	uint8_t lightningEndFadeOut = weather->data.thunderLightningEndFadeOut;
+	float lightningBeginNormalized = lightningBeginFadeIn / 255.0f;
+	float lightningEndNormalized = lightningEndFadeOut / 255.0f;
+	ImGui::BulletText(T(TKEY("lightning_begin_fade_in"), "Lightning Begin Fade-In: %.3f (raw %u)"), lightningBeginNormalized, lightningBeginFadeIn);
+	ImGui::BulletText(T(TKEY("lightning_end_fade_out"), "Lightning End Fade-Out: %.3f (raw %u)"), lightningEndNormalized, lightningEndFadeOut);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		Util::DrawMultiLineTooltip({ T(TKEY("lightning_fade_info_0"), "Lightning fade transition parameters:"),
+			T(TKEY("lightning_fade_info_1"), "Begin Fade-In: Point where lightning starts appearing"),
+			T(TKEY("lightning_fade_info_2"), "End Fade-Out: Point where lightning fully disappears"),
+			T(TKEY("lightning_fade_info_3"), "Raw values: 0-255 (uint8), Normalized: 0.0-1.0") });
+	}
+}
+
+void CSEditor::DisplayWindInfo(RE::TESWeather* weather)
+{
+	auto sky = globals::game::sky;
+	if (!weather || (weather->data.windSpeed <= 0 && (!sky || sky->windSpeed <= 0.0f)))
+		return;
+	const auto& theme = Menu::GetSingleton()->GetTheme();
+	float windSpeedDisplay = weather->data.windSpeed / 255.0f;
+	ImGui::BulletText(T(TKEY("weather_wind_speed"), "Weather Wind Speed: %.2f (raw %d)"), windSpeedDisplay, weather->data.windSpeed);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		std::string windStr = Util::Units::FormatWindSpeed(weather->data.windSpeed);
+		Util::DrawMultiLineTooltip({ T(TKEY("wind_speed_tooltip_0"), "Wind speed from weather definition"),
+			windStr.c_str() });
+	}
+	if (sky) {
+		ImGui::BulletText(T(TKEY("sky_wind_speed"), "Sky Wind Speed: %.2f"), sky->windSpeed);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			Util::DrawMultiLineTooltip({ T(TKEY("sky_wind_tooltip_0"), "Current active wind speed from the sky system"),
+				T(TKEY("sky_wind_tooltip_1"), "This affects particle behavior and wind-based effects") });
+		}
+	}
+	float weatherWindDirDegrees = Util::Units::DirectionRawToDegrees(weather->data.windDirection);
+	ImGui::BulletText(T(TKEY("wind_direction"), "Wind Direction: %.1f\xc2\xb0 (raw %d)"), weatherWindDirDegrees, weather->data.windDirection);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		std::string dirStr = Util::Units::FormatDirection(weather->data.windDirection);
+		Util::DrawMultiLineTooltip({ T(TKEY("wind_direction_tooltip_0"), "Wind direction from weather definition"),
+			dirStr.c_str() });
+	}
+	float weatherWindRangeDegrees = Util::Units::DirectionRangeToDegrees(weather->data.windDirectionRange);
+	ImGui::BulletText(T(TKEY("wind_direction_range"), "Wind Direction Range: %.1f\xc2\xb0 (raw %d)"), weatherWindRangeDegrees, weather->data.windDirectionRange);
+
+	if (auto player = RE::PlayerCharacter::GetSingleton()) {
+		float playerAngleZ = player->GetAngleZ();
+		float playerAngleDegrees = Util::Units::NormalizeDegrees0To360(Util::Units::RadiansToDegrees(playerAngleZ));
+		ImGui::BulletText(T(TKEY("player_direction"), "Player Direction: %.1f\xc2\xb0"), playerAngleDegrees);
+		float effectiveWindDirection = Util::Units::NormalizeDegrees0To360(weatherWindDirDegrees - WIND_DIRECTION_OFFSET);
+		float rawDifference = Util::Units::NormalizeDegreesToSignedRange(effectiveWindDirection - playerAngleDegrees);
+		ImGui::BulletText(T(TKEY("effective_wind_dir"), "Effective Wind Dir: %.1f\xc2\xb0 (raw - %.1f\xc2\xb0)"), effectiveWindDirection, WIND_DIRECTION_OFFSET);
+		ImGui::BulletText(T(TKEY("wind_vs_player"), "Wind vs Player: %.1f\xc2\xb0"), rawDifference);
+		const char* windRelation;
+		if (std::abs(rawDifference) < 30.0f) {
+			windRelation = T(TKEY("tailwind"), "Tailwind (wind behind player)");
+		} else if (std::abs(rawDifference) > 150.0f) {
+			windRelation = T(TKEY("headwind"), "Headwind (wind coming toward player)");
+		} else if (rawDifference > 0) {
+			windRelation = T(TKEY("right_crosswind"), "Right crosswind");
+		} else {
+			windRelation = T(TKEY("left_crosswind"), "Left crosswind");
+		}
+		ImGui::SameLine();
+		ImGui::TextColored(theme.StatusPalette.RestartNeeded, "(%s)", windRelation);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			Util::DrawMultiLineTooltip({
+				T(TKEY("wind_vs_player_tooltip_0"), "Wind relative to player direction:"),
+				T(TKEY("wind_vs_player_tooltip_1"), "- ~0\xc2\xb0 = Tailwind (wind behind player)"),
+				T(TKEY("wind_vs_player_tooltip_2"),
+					"- ~\xc2\xb1"
+					"90\xc2\xb0 = Crosswind (left/right)"),
+				T(TKEY("wind_vs_player_tooltip_3"),
+					"- ~\xc2\xb1"
+					"180\xc2\xb0 = Headwind (wind coming toward player)"),
+			});
+		}
+	}
+}
+
+// --- Main function: now just delegates to helpers ---
+void CSEditor::DisplayWeatherInfo(RE::TESWeather* weather, float weatherPct, bool showInteractiveElements)
+{
+	CSEditor::DisplayWeatherBasicInfo(weather, weatherPct);
+	CSEditor::DisplayPrecipitationInfo(weather);
+	CSEditor::DisplayLightningInfo(weather, showInteractiveElements);
+	CSEditor::DisplayWindInfo(weather);
+}
+
+void CSEditor::SyncWeatherFilter()
+{
+	EnsureWeatherListLoaded();
+	if (s_lastWeatherFlagFilter != s_weatherFlagFilter) {
+		UpdateFilteredWeathers();
+		s_selectedWeatherIdx = -1;
+		s_lastWeatherFlagFilter = s_weatherFlagFilter;
+	}
+}
+
+void CSEditor::SelectWeather(RE::Sky* sky, int filteredIdx)
+{
+	if (!sky || filteredIdx < 0 || filteredIdx >= static_cast<int>(s_filteredWeathers.size()))
+		return;
+
+	s_selectedWeatherIdx = filteredIdx;
+	auto selectedWeather = s_filteredWeathers[filteredIdx];
+
+	Util::EnvironmentControls::ChangeWeather(selectedWeather, s_accelerateWeatherChange);
+
+	logger::info("[CSEditor] Changed weather to: {}", Util::FormatWeather(selectedWeather));
+}
+
+void CSEditor::ResetWeatherToDefault(RE::Sky* sky)
+{
+	if (!sky)
+		return;
+
+	// A held lock redirects every engine SetWeather/ForceWeather back to the locked weather,
+	// which would swallow the reset.
+	Util::EnvironmentControls::ResetWeather();
+	s_selectedWeatherIdx = FindWeatherIndex(sky->defaultWeather);
+	logger::info("[CSEditor] Reset weather to default");
+}
+
+void CSEditor::DrawWeatherTransitionBar(RE::Sky* sky, float width, bool verboseOverlay)
+{
+	if (!sky)
+		return;
+
+	auto* lastWeather = sky->lastWeather;
+	const float lerpFactor = sky->currentWeatherPct;
+	const bool isTransitioning = lastWeather && lerpFactor < 1.0f;
+	const float displayPct = isTransitioning ? lerpFactor : 1.0f;
+
+	if (!isTransitioning) {
+		ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+	}
+
+	std::string transitionOverlay;
+	if (isTransitioning) {
+		const float transitionPct = lerpFactor * 100.0f;
+		if (verboseOverlay) {
+			std::string fromName = "?";
+			if (auto* editorId = lastWeather->GetFormEditorID(); editorId && editorId[0] != '\0')
+				fromName = editorId;
+			else
+				fromName = std::format("{:08X}", lastWeather->GetFormID());
+			transitionOverlay = I18n::GetSingleton()->Format("feature.cs_editor.transition_overlay",
+				{ { "percent", std::format("{:.1f}", transitionPct) }, { "weather", fromName } },
+				"{percent}% | Transitioning from {weather}");
+		} else {
+			transitionOverlay = std::format("{:.0f}%", transitionPct);
+		}
+	} else {
+		transitionOverlay = "100%";
+	}
+	ImGui::ProgressBar(displayPct, ImVec2(width, 0), transitionOverlay.c_str());
+
+	if (!isTransitioning) {
+		ImGui::PopStyleColor();
+	}
+}
+
+namespace
+{
+	struct WeatherFilterChip
+	{
+		const char* label;
+		uint32_t bit;
+		ImVec4 color;
+		const char* tooltip;
+	};
+
+	std::array<WeatherFilterChip, 7> GetWeatherFilterChips(uint32_t unclassifiedFlag)
+	{
+		const auto& theme = Menu::GetSingleton()->GetTheme();
+		return { {
+			{ T(TKEY("pleasant"), "Pleasant"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kPleasant), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kPleasant), nullptr },
+			{ T(TKEY("cloudy"), "Cloudy"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kCloudy), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kCloudy), nullptr },
+			{ T(TKEY("rainy"), "Rainy"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kRainy), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kRainy), nullptr },
+			{ T(TKEY("snow"), "Snow"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kSnow), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kSnow), nullptr },
+			{ T(TKEY("aurora"), "Aurora"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kPermAurora), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kPermAurora), nullptr },
+			{ T(TKEY("aurora_sun"), "Aurora Sun"), static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kAuroraFollowsSun), CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag::kAuroraFollowsSun), nullptr },
+			{ T(TKEY("none_filter"), "None"), unclassifiedFlag, theme.StatusPalette.Warning, T(TKEY("none_filter_tooltip_0"), "Shows weathers that are not classified under any specific category.") },
+		} };
+	}
+}
+
+float CSEditor::GetWeatherFilterWidth()
+{
+	const auto& style = ImGui::GetStyle();
+	const float scale = Util::GetUIScale();
+	float labelWidth = ImGui::CalcTextSize(T(TKEY("accelerate"), "Accelerate")).x;
+	for (const auto& chip : GetWeatherFilterChips(UNCLASSIFIED_FLAG))
+		labelWidth = std::max(labelWidth, ImGui::CalcTextSize(chip.label).x);
+	return (labelWidth + style.FramePadding.x * 2.0f + ThemeManager::Constants::CSE_PICKER_CHIP_PAD * scale) * 2.0f +
+	       ThemeManager::Constants::CSE_PICKER_CHIP_GAP * scale;
+}
+
+void CSEditor::DrawWeatherFilterChips()
+{
+	const auto chips = GetWeatherFilterChips(UNCLASSIFIED_FLAG);
+	const float scale = Util::GetUIScale();
+	const ImGuiStyle& style = ImGui::GetStyle();
+	const char* accelerateLabel = T(TKEY("accelerate"), "Accelerate");
+	const float cellW = (GetWeatherFilterWidth() - ThemeManager::Constants::CSE_PICKER_CHIP_GAP * scale) * 0.5f;
+	const float cellH = ImGui::GetFrameHeight();
+
+	// One toggle: dim tint = off, bright tint + solid border = on.
+	auto drawChip = [&](const char* label, const ImVec4& color, bool active, const char* tooltip) -> bool {
+		const ImVec2 min = ImGui::GetCursorScreenPos();
+		const bool clicked = ImGui::InvisibleButton(label, ImVec2(cellW, cellH));
+		const bool hovered = ImGui::IsItemHovered();
+		const ImVec2 max(min.x + cellW, min.y + cellH);
+
+		const float bgAlpha = (active ? 0.50f : 0.10f) + (hovered ? 0.12f : 0.0f);
+		const float textAlpha = active ? 1.0f : 0.45f;
+		const float borderAlpha = active ? 0.95f : 0.30f;
+
+		auto* dl = ImGui::GetWindowDrawList();
+		dl->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, bgAlpha)), style.FrameRounding);
+		dl->AddRect(min, max, ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, borderAlpha)), style.FrameRounding, 0, ThemeManager::Constants::CONTROL_OUTLINE_WIDTH * scale);
+
+		const ImVec2 textSize = ImGui::CalcTextSize(label);
+		dl->AddText(ImVec2(min.x + (cellW - textSize.x) * 0.5f, min.y + (cellH - textSize.y) * 0.5f),
+			ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, textAlpha)), label);
+
+		if (tooltip) {
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(tooltip);
+		}
+		return clicked;
+	};
+
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ThemeManager::Constants::CSE_PICKER_CHIP_GAP * scale, ThemeManager::Constants::CSE_PICKER_CHIP_GAP * scale));
+	ImGui::PushID("WeatherFilterChips");
+
+	int cell = 0;
+	auto nextCell = [&]() {
+		if (cell % 2 != 0)
+			ImGui::SameLine();
+		++cell;
+	};
+
+	for (const auto& chip : chips) {
+		nextCell();
+		if (drawChip(chip.label, chip.color, (s_weatherFlagFilter & chip.bit) != 0, chip.tooltip))
+			s_weatherFlagFilter ^= chip.bit;
+	}
+
+	nextCell();
+	{
+		const auto& buttonColor = style.Colors[s_accelerateWeatherChange ? ImGuiCol_ButtonActive : ImGuiCol_Button];
+		const Util::StyledButtonWrapper buttonStyle(buttonColor, style.Colors[ImGuiCol_ButtonHovered], style.Colors[ImGuiCol_ButtonActive]);
+		ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(style.FrameBorderSize, ThemeManager::Constants::CONTROL_OUTLINE_WIDTH * scale));
+		ImGui::PushStyleVar(ImGuiStyleVar_Alpha, style.Alpha * (s_accelerateWeatherChange ? 1.0f : style.DisabledAlpha));
+		const SKSE::stl::scope_exit restoreStyle([] { ImGui::PopStyleVar(2); });
+		if (Util::Button(accelerateLabel, ImVec2(cellW, cellH)))
+			s_accelerateWeatherChange = !s_accelerateWeatherChange;
+	}
+	Util::AddTooltip(T(TKEY("accelerate_weather_change_tooltip"), "When enabled, weather changes instantly"));
+
+	ImGui::PopID();
+	ImGui::PopStyleVar();
+}
+
+void CSEditor::RenderWeatherInformationDisplay(RE::Sky* sky, bool showInteractiveElements, bool showSectionHeader)
+{
+	ImGui::Spacing();
+	ImGui::Spacing();
+	ImGui::Spacing();
+	if (showSectionHeader) {
+		Util::DrawSectionHeader(T(TKEY("weather_information"), "Weather Information"), false, true);
+	}
+
+	// Use cached last weather for display if sky->lastWeather is null
+	RE::TESWeather* displayLastWeather = WeatherUtils::GetLastWeather(sky);
+
+	ImGui::TextUnformatted(T(TKEY("current_weather_column"), "Current Weather"));
+	DisplayWeatherInfo(sky->currentWeather, sky->currentWeatherPct, showInteractiveElements);
+
+	ImGui::Spacing();
+	ImGui::TextUnformatted(T(TKEY("last_weather_column"), "Last Weather"));
+	DisplayWeatherInfo(displayLastWeather, std::abs(sky->currentWeatherPct - 1.0f), showInteractiveElements);
+}
+
+void CSEditor::RenderCoreWeatherDetails(bool showInteractiveElements, bool showSectionHeaders)
+{
+	const auto showError = [](const char* msg) {
+		auto menu = Menu::GetSingleton();
+		const auto& theme = menu->GetTheme();
+		ImGui::TextColored(theme.StatusPalette.Error, "%s", msg);
+	};
+
+	if (auto sky = globals::game::sky) {
+		if (sky->mode.get() == RE::Sky::Mode::kFull) {
+			if (showInteractiveElements) {
+				// Use the same controls as the weather overlay.
+				WeatherPickerWindow::GetSingleton()->DrawContents();
+			}
+			RenderWeatherInformationDisplay(sky, showInteractiveElements, showSectionHeaders);
+			ImGui::Spacing();
+		} else {
+			showError(T(TKEY("sky_not_full"), "Sky not in full mode"));
+		}
+	} else {
+		showError(T(TKEY("sky_not_available"), "Sky not available"));
+	}
+}
+
+void CSEditor::LoadAllWeathers()
+{
+	if (s_weathersLoaded)
+		return;
+
+	auto dataHandler = RE::TESDataHandler::GetSingleton();
+	if (dataHandler) {
+		auto& weatherArray = dataHandler->GetFormArray<RE::TESWeather>();
+		s_allWeathers.clear();
+		s_allWeathers.reserve(weatherArray.size());
+		for (auto weather : weatherArray) {
+			if (weather) {
+				s_allWeathers.push_back(weather);
+			}
+		}
+
+		// Sort by name, then editorID, then formID for consistent ordering
+		std::sort(s_allWeathers.begin(), s_allWeathers.end(), WeatherNameComparator{});
+		s_weathersLoaded = true;
+		// Initial population of filtered weathers
+		UpdateFilteredWeathers();
+	}
+}
+
+void CSEditor::UpdateFilteredWeathers()
+{
+	s_filteredWeathers.clear();
+	for (auto weather : s_allWeathers) {
+		bool shouldInclude = false;
+
+		// No selections leave the list unfiltered.
+		if (s_weatherFlagFilter == 0 || s_weatherFlagFilter == ALL_WEATHER_FLAGS) {
+			shouldInclude = true;
+		} else {
+			// Check regular weather flags
+			uint32_t weatherFlags = weather->data.flags.underlying();
+			if ((weatherFlags & (s_weatherFlagFilter & 0x3F)) != 0) {
+				shouldInclude = true;
+			}
+
+			// Check for None filter (bit 6) - includes weathers that don't match any of our tracked flags
+			if (s_weatherFlagFilter & UNCLASSIFIED_FLAG) {
+				// Define the mask for all the specific weather flags we track
+				uint32_t trackedFlags = static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kPleasant) |
+				                        static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kCloudy) |
+				                        static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kRainy) |
+				                        static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kSnow) |
+				                        static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kPermAurora) |
+				                        static_cast<uint32_t>(RE::TESWeather::WeatherDataFlag::kAuroraFollowsSun);
+
+				// Include if weather has no flags or only has flags we don't track
+				if ((weatherFlags & trackedFlags) == 0) {
+					shouldInclude = true;
+				}
+			}
+		}
+
+		if (shouldInclude) {
+			s_filteredWeathers.push_back(weather);
+		}
+	}
+}
+
+int CSEditor::FindWeatherIndex(RE::TESWeather* targetWeather)
+{
+	if (!targetWeather)
+		return -1;
+	for (size_t i = 0; i < s_filteredWeathers.size(); ++i) {
+		if (s_filteredWeathers[i] == targetWeather) {
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+void CSEditor::RenderFeatureWeatherAnalysis()
+{
+	// Iterate through all loaded features to show their weather analysis
+	for (auto* feature : Feature::GetFeatureList()) {
+		if (feature->loaded) {
+			// Skip the CSEditor itself to avoid recursion
+			if (feature == &globals::features::csEditor) {
+				continue;
+			}
+
+			// Check if this feature provides weather analysis
+			auto weatherConfig = feature->GetWeatherAnalysisConfig();
+			if (weatherConfig.sectionName.empty()) {
+				continue;  // Skip features that don't provide weather analysis
+			}
+
+			auto featureName = feature->GetShortName();
+			ImGui::PushID(featureName.c_str());
+
+			const ImGuiTreeNodeFlags treeFlags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
+			bool isExpanded = ImGui::TreeNodeEx(weatherConfig.sectionName.c_str(), treeFlags);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("%s", T(TKEY("feature_weather_analysis_tooltip_0"), "Weather analysis provided by: "));
+				ImGui::Text("%s", feature->GetDisplayName().c_str());
+				ImGui::Text("%s", T(TKEY("feature_weather_analysis_tooltip_1"), "Feature category: "));
+				ImGui::Text("%s", FeatureListRenderer::TranslateCategory(feature->GetCategory()).c_str());
+				ImGui::Text(T(TKEY("feature_weather_analysis_tooltip_2"), "Click to %s this feature's weather data"),
+					isExpanded ? T(TKEY("collapse"), "collapse") : T(TKEY("expand"), "expand"));
+			}
+
+			if (isExpanded) {
+				if (weatherConfig.drawFunction) {
+					// Call the feature's weather analysis draw function
+					weatherConfig.drawFunction();
+				}
+				ImGui::TreePop();
+			}
+
+			ImGui::PopID();
+		}
+	}
+}
+
+std::vector<std::string> CSEditor::GetWeatherFlagNames(RE::TESWeather* weather)
+{
+	std::vector<std::string> flagNames;
+	if (!weather) {
+		return flagNames;
+	}
+
+	uint32_t flags = weather->data.flags.underlying();
+	if (flags == 0) {
+		flagNames.push_back("None");
+		return flagNames;
+	}
+
+	// Use magic_enum to iterate through all weather flags
+	for (auto flagValue : magic_enum::enum_values<RE::TESWeather::WeatherDataFlag>()) {
+		if (flagValue != RE::TESWeather::WeatherDataFlag::kNone &&
+			weather->data.flags.any(flagValue)) {
+			// Convert enum name to canonical format (strip 'k' prefix)
+			std::string flagName = std::string(magic_enum::enum_name(flagValue));
+			if (flagName.starts_with("k")) {
+				flagName = flagName.substr(1);
+			}
+
+			// Use canonical English names for logic (PermAurora → Aurora, AuroraFollowsSun → Aurora Sun)
+			if (flagName == "PermAurora") {
+				flagName = "Aurora";
+			} else if (flagName == "AuroraFollowsSun") {
+				flagName = "Aurora Sun";
+			}
+
+			flagNames.push_back(flagName);
+		}
+	}
+
+	// Check for any unknown flags (flags not covered by the enum)
+	uint32_t knownFlags = 0;
+	for (auto flagValue : magic_enum::enum_values<RE::TESWeather::WeatherDataFlag>()) {
+		if (flagValue != RE::TESWeather::WeatherDataFlag::kNone) {
+			knownFlags |= static_cast<uint32_t>(flagValue);
+		}
+	}
+
+	uint32_t unknownFlags = flags & ~knownFlags;
+	if (unknownFlags != 0) {
+		flagNames.push_back(std::format("{}({})", T(TKEY("unknown"), "Unknown"), unknownFlags));
+	}
+
+	return flagNames;
+}
+
+bool CSEditor::RenderMultiColorWeatherName(RE::TESWeather* weather, const std::string& weatherName)
+{
+	if (!weather) {
+		ImGui::Text("%s", weatherName.c_str());
+		return false;
+	}
+
+	// Get all flags present in this weather
+	std::vector<std::string> flagNames = GetWeatherFlagNames(weather);
+
+	// If no flags or only one flag, use simple single-color display
+	if (flagNames.size() <= 1) {
+		ImVec4 weatherColor = GetWeatherTypeColor(weather);
+		ImGui::PushStyleColor(ImGuiCol_Text, weatherColor);
+		ImGui::Text("%s", weatherName.c_str());
+		ImGui::PopStyleColor();
+		return ImGui::IsItemHovered();
+	}
+	// For multiple flags, create a color-coded display
+	// We'll show the weather name in segments, each with its own color
+
+	// Create a visual representation with colored segments
+	// Format: "WeatherName [Flag1][Flag2][Flag3]"
+
+	// Display the main weather name in the primary color (highest priority flag)
+	ImVec4 primaryColor = GetWeatherTypeColor(weather);
+	ImGui::PushStyleColor(ImGuiCol_Text, primaryColor);
+
+	// Extract base weather name (without the flag suffix)
+	std::string baseName = weatherName;
+	size_t bracketPos = baseName.find(" [");
+	if (bracketPos != std::string::npos) {
+		baseName = baseName.substr(0, bracketPos);
+	}
+
+	ImGui::Text("%s", baseName.c_str());
+	ImGui::PopStyleColor();
+
+	// Check if the main weather name (the most important part) was hovered
+	bool baseNameHovered = ImGui::IsItemHovered();
+
+	// Display flags as colored chips on the same line
+	ImGui::SameLine();
+	ImGui::Text(" ");
+
+	for (size_t i = 0; i < flagNames.size(); ++i) {
+		if (flagNames[i] == "None" || flagNames[i].find("Unknown") == 0) {
+			continue;  // Skip "None" and "Unknown" flags for cleaner display
+		}
+
+		ImGui::SameLine();
+		ImVec4 flagColor = GetWeatherFlagColorByName(flagNames[i]);
+		ImGui::PushStyleColor(ImGuiCol_Text, flagColor);
+		// Translate canonical flag name for display
+		std::string flagKey = std::string(TKEY("flag_")) + flagNames[i];
+		std::transform(flagKey.begin(), flagKey.end(), flagKey.begin(), ::tolower);
+		const char* displayFlag = T(flagKey.c_str(), flagNames[i].c_str());
+		ImGui::Text("[%s]", displayFlag);
+		ImGui::PopStyleColor();
+	}
+
+	// Return true if the base name (largest, most visible part) was hovered
+	return baseNameHovered;
+}
+
+// Helper function to get color for a specific weather flag
+ImVec4 CSEditor::GetWeatherFlagColor(RE::TESWeather::WeatherDataFlag flag)
+{
+	return WeatherUtils::GetWeatherFlagColor(flag);
+}
+
+// Helper function to get color for a specific flag name
+ImVec4 CSEditor::GetWeatherFlagColorByName(const std::string& flagName)
+{
+	// Map display flag names back to enum values
+	// Note: We use manual mapping here because the display names (from GetWeatherFlagNames)
+	// are transformed from the original enum names (e.g., "kRainy" -> "Rainy")
+	static const std::unordered_map<std::string, RE::TESWeather::WeatherDataFlag> flagNameMap = {
+		{ "Rainy", RE::TESWeather::WeatherDataFlag::kRainy },
+		{ "Snow", RE::TESWeather::WeatherDataFlag::kSnow },
+		{ "Aurora", RE::TESWeather::WeatherDataFlag::kPermAurora },
+		{ "Aurora Sun", RE::TESWeather::WeatherDataFlag::kAuroraFollowsSun },
+		{ "Cloudy", RE::TESWeather::WeatherDataFlag::kCloudy },
+		{ "Pleasant", RE::TESWeather::WeatherDataFlag::kPleasant }
+	};
+
+	auto it = flagNameMap.find(flagName);
+	if (it != flagNameMap.end()) {
+		return GetWeatherFlagColor(it->second);
+	}
+
+	// Default for unclassified or unknown flags
+	return Menu::GetSingleton()->GetTheme().StatusPalette.Warning;
+}
+
+std::string CSEditor::GetDisplayName(const RE::TESWeather* weather)
+{
+	if (!weather) {
+		return "Unknown";
+	}
+	const char* name = weather->GetName();
+	if (name && strlen(name) > 0) {
+		return std::string(name);
+	}
+	const char* editorID = weather->GetFormEditorID();
+	if (editorID && strlen(editorID) > 0) {
+		return std::string(editorID);
+	}
+	return std::to_string(weather->GetFormID());
+}
+
+#undef I18N_KEY_PREFIX
