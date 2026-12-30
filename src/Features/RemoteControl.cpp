@@ -245,13 +245,14 @@ void RemoteControl::DrawDevBenchPanel()
 			"Exposes Community Shaders and Rogue Shaders graphics-feature, inspect, scene, "
 			"buffer-dump, capture, profiler, shader-cache, and settings tools to AI assistants "
 			"over MCP and REST — either via the opt-in embedded localhost server or through "
-			"the external devbench SKSE plugin."));
+			"the external devbench SKSE plugin.")
 #else
 		T("feature.remote_control.devbench.description_external_only",
 			"Exposes Community Shaders and Rogue Shaders graphics-feature, inspect, scene, "
 			"buffer-dump, capture, profiler, shader-cache, and settings tools to AI assistants "
-			"over MCP and REST through the external devbench SKSE plugin."));
+			"over MCP and REST through the external devbench SKSE plugin.")
 #endif
+	);
 	ImGui::Spacing();
 
 #ifdef ENABLE_LOOPBACK_SERVER
