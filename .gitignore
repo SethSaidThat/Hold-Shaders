@@ -1,0 +1,35 @@
+build/
+bin/
+dist/
+.idea/
+.vs*/
+CMakeUserPresets.json
+shadertoolsconfig.json
+.vscode
+/imgui.ini
+
+# Folder view configuration files
+**/.DS_Store
+.claude/settings.local.json
+
+**/__pycache__/
+.local-sysroot/
+
+# Local SDK downloads & fetch manifests
+/DXC/
+/Data/
+fsr_sdk_manifest.json
+dxc_manifest.json
+features/Developer Tools/Renderdoc/renderdoc.dll
+
+# Python / tooling / IDE / runtime artifacts
+*.pyc
+.pytest_cache/
+.venv/
+.cache/
+compile_commands.json
+*.log
+*.dmp
+Thumbs.db
+*.user
+*.suo

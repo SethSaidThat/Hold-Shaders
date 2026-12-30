@@ -1,0 +1,6244 @@
+#ifdef ENABLE_LOOPBACK_SERVER
+#	include "FrameTrace.h"
+#endif
+#include "GpuStaticObjectManager.h"
+
+#include "BoxFrustum.h"
+#include "SeasonalModels.h"
+#include "PlacementSort.h"
+#include "ShaderPrograms.h"
+
+#include <DirectXTex.h>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <d3d11_1.h>
+#include <functional>
+#include <numbers>
+
+#include "State.h"
+#include "streamlod/BosSwapCatalog.h"
+#include "streamlod/OctahedralMath.h"
+#include "streamlod/PathUtf8.h"
+
+namespace streamlod::adapter
+{
+	namespace
+	{
+		constexpr std::uint32_t kStaticDdcFormatVersion = 10u;
+		constexpr std::uint32_t kCullGroupSize = 64u;
+		constexpr std::uint32_t kFinalizeGroupSize = 64u;
+		constexpr std::uint32_t kMaxSubmeshesPerStaticModel = 128u;
+		constexpr std::uint32_t kMaxMergedSubmeshTriangles = 131072u;
+		constexpr std::uint32_t kMaxMergedSubmeshVertices = 500000u;
+		constexpr std::size_t kEnableParentChunkSize = 256u;
+		constexpr std::uint64_t kSpatialScanIntervalFrames = 30u;
+		constexpr std::size_t kMaxPrepareQueueDepth = 256u;
+		constexpr std::size_t kPrepareRefillThreshold = 32u;
+		constexpr std::size_t kMaxUploadQueueDepth = 8u;
+		constexpr double kEvictHysteresisFactor = 1.15;
+		constexpr std::size_t kMaxMissingDiffuseLogs = 16u;
+
+		constexpr std::uint32_t kStaticCullFlagFrustum = 1u << 0;
+		constexpr std::uint32_t kStaticCullFlagReverseZ = 1u << 1;
+		constexpr std::uint32_t kStaticCullFlagCheckVisibilityBits = 1u << 2;
+		constexpr std::uint32_t kStaticCullFlagForceFarLod = 1u << 3;
+		constexpr std::uint32_t kStaticCullFlagMotion = 1u << 4;
+
+		constexpr std::uint32_t kStaticBucketHasMid = 1u << 24;
+		constexpr std::uint32_t kStaticBucketHasUltra = 1u << 25;
+		constexpr std::uint32_t kStaticBucketIsLandmark = 1u << 26;
+
+		// Exact Skyrim NiMatrix3::SetEulerAnglesXYZ(rx, ry, rz) -> unit quaternion (x, y, z, w).
+		// Precomputed once per instance on CPU at worldspace load so GPU CullStatics & VS execute
+		// 6-FMA quaternion rotation with ZERO per-vertex sincos() calls (verified max error < 1e-11).
+		[[nodiscard]] std::array<float, 4> EulerXyzToQuat(float rx, float ry, float rz) noexcept
+		{
+			const float sx = std::sin(rx), cx = std::cos(rx);
+			const float sy = std::sin(ry), cy = std::cos(ry);
+			const float sz = std::sin(rz), cz = std::cos(rz);
+
+			const float m00 = cy * cz;
+			const float m01 = cy * sz;
+			const float m02 = -sy;
+			const float m10 = sx * sy * cz - cx * sz;
+			const float m11 = sx * sy * sz + cx * cz;
+			const float m12 = sx * cy;
+			const float m20 = cx * sy * cz + sx * sz;
+			const float m21 = cx * sy * sz - sx * cz;
+			const float m22 = cx * cy;
+
+			float qx = 0.0f, qy = 0.0f, qz = 0.0f, qw = 1.0f;
+			const float tr = m00 + m11 + m22;
+			if (tr > 0.0f) {
+				const float s = 2.0f * std::sqrt(std::max(tr + 1.0f, 1e-12f));
+				qw = 0.25f * s;
+				qx = (m21 - m12) / s;
+				qy = (m02 - m20) / s;
+				qz = (m10 - m01) / s;
+			} else if (m00 > m11 && m00 > m22) {
+				const float s = 2.0f * std::sqrt(std::max(1.0f + m00 - m11 - m22, 1e-12f));
+				qw = (m21 - m12) / s;
+				qx = 0.25f * s;
+				qy = (m01 + m10) / s;
+				qz = (m02 + m20) / s;
+			} else if (m11 > m22) {
+				const float s = 2.0f * std::sqrt(std::max(1.0f + m11 - m00 - m22, 1e-12f));
+				qw = (m02 - m20) / s;
+				qx = (m01 + m10) / s;
+				qy = 0.25f * s;
+				qz = (m12 + m21) / s;
+			} else {
+				const float s = 2.0f * std::sqrt(std::max(1.0f + m22 - m00 - m11, 1e-12f));
+				qw = (m10 - m01) / s;
+				qx = (m02 + m20) / s;
+				qy = (m12 + m21) / s;
+				qz = 0.25f * s;
+			}
+
+			const float lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+			if (lenSq > 1e-12f) {
+				const float invLen = 1.0f / std::sqrt(lenSq);
+				return { qx * invLen, qy * invLen, qz * invLen, qw * invLen };
+			}
+			return { 0.0f, 0.0f, 0.0f, 1.0f };
+		}
+
+		constexpr std::uint8_t kMinZeroStreakToSkip = 6u;
+		constexpr std::uint64_t kUploadZeroSkipGraceFrames = 6u;
+		constexpr float kCoherentCameraPosDeltaSq = 48.0f * 48.0f;  // <= 48u (~0.68m) over 2-frame readback window
+		constexpr float kCoherentCameraPlaneMinDot = 0.9995f;       // <= ~1.8 deg rotation over 2-frame readback window
+		constexpr float kRapidMotionPosDeltaSq = 128.0f * 128.0f;   // Single-frame jump > 128u disables skipping (teleport/fast-travel)
+		constexpr float kRapidMotionPlaneMinDot = 0.9985f;          // Single-frame turn > ~3.1 deg disables skipping immediately
+
+		constexpr std::uint32_t kInitialMaterialArraySlices = 8u;
+		constexpr std::uint32_t kMaxMaterialArraySlices = 512u;
+
+		[[nodiscard]] bool IsBatchableMaterialArrayFormat(DXGI_FORMAT fmt) noexcept
+		{
+			switch (fmt) {
+			case DXGI_FORMAT_BC1_UNORM:
+			case DXGI_FORMAT_BC1_UNORM_SRGB:
+			case DXGI_FORMAT_BC2_UNORM:
+			case DXGI_FORMAT_BC2_UNORM_SRGB:
+			case DXGI_FORMAT_BC3_UNORM:
+			case DXGI_FORMAT_BC3_UNORM_SRGB:
+			case DXGI_FORMAT_BC5_UNORM:
+			case DXGI_FORMAT_BC7_UNORM:
+			case DXGI_FORMAT_BC7_UNORM_SRGB:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		[[nodiscard]] bool IsBlockCompressedFormat(DXGI_FORMAT fmt) noexcept
+		{
+			switch (fmt) {
+			case DXGI_FORMAT_BC1_UNORM:
+			case DXGI_FORMAT_BC1_UNORM_SRGB:
+			case DXGI_FORMAT_BC2_UNORM:
+			case DXGI_FORMAT_BC2_UNORM_SRGB:
+			case DXGI_FORMAT_BC3_UNORM:
+			case DXGI_FORMAT_BC3_UNORM_SRGB:
+			case DXGI_FORMAT_BC5_UNORM:
+			case DXGI_FORMAT_BC7_UNORM:
+			case DXGI_FORMAT_BC7_UNORM_SRGB:
+				return true;
+			default:
+				return false;
+			}
+		}
+
+		[[nodiscard]] std::uint64_t EstimateTextureSliceBytes(
+			std::uint32_t width,
+			std::uint32_t height,
+			std::uint32_t mipLevels,
+			DXGI_FORMAT fmt) noexcept
+		{
+			const bool isBc = IsBlockCompressedFormat(fmt);
+			const bool isBc1 = (fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC1_UNORM_SRGB);
+			const std::uint64_t blockBytes = isBc1 ? 8ull : (isBc ? 16ull : 4ull);
+			std::uint64_t total = 0u;
+			std::uint32_t w = std::max(1u, width);
+			std::uint32_t h = std::max(1u, height);
+			const std::uint32_t mips = std::max(1u, mipLevels);
+			for (std::uint32_t m = 0u; m < mips; ++m) {
+				if (isBc) {
+					const std::uint64_t bw = std::max<std::uint64_t>(1ull, (w + 3u) / 4u);
+					const std::uint64_t bh = std::max<std::uint64_t>(1ull, (h + 3u) / 4u);
+					total += bw * bh * blockBytes;
+				} else {
+					total += static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) * blockBytes;
+				}
+				w = std::max(1u, w >> 1u);
+				h = std::max(1u, h >> 1u);
+			}
+			return total;
+		}
+
+		struct StaticMeshBlobHeader
+		{
+			std::uint32_t magic = StaticMeshAssetBlob::kMagic;
+			std::uint32_t version = StaticMeshAssetBlob::kVersion;
+			std::uint32_t flags = 0u;  // PBR, authored LOD, directional snow, vertex cache order
+			std::uint32_t submeshCount = 0u;
+			float sphereCenterX = 0.0f;
+			float sphereCenterY = 0.0f;
+			float sphereCenterZ = 0.0f;
+			float sphereRadius = 0.0f;
+		};
+		static_assert(sizeof(StaticMeshBlobHeader) == 32);
+
+		struct SerializedStaticSubmeshHeader
+		{
+			std::uint32_t diffuseLen = 0u;
+			std::uint32_t normalLen = 0u;
+			std::uint32_t rmaosLen = 0u;
+			std::uint32_t glowLen = 0u;
+
+			std::uint32_t vertexCount = 0u;
+			std::uint32_t indexCount = 0u;
+			std::uint32_t midIndexCount = 0u;
+			std::uint32_t ultraFarIndexCount = 0u;
+
+			std::uint32_t materialFlags = 0u;
+			float alphaTestThreshold = 0.5f;
+			float uvMin[2]{ 0.0f, 0.0f };
+
+			float uvRange[2]{ 1.0f, 1.0f };
+			float specularLevel = 0.04f;
+			float snowCosThreshold = 0.5f;
+
+			float colorScale[3]{ 1.0f, 1.0f, 1.0f };
+			float roughnessScale = 1.0f;
+
+			float emissiveColor[3]{ 0.0f, 0.0f, 0.0f };
+			float roughnessOffset = 0.0f;
+
+			float emissiveMultiple = 0.0f;
+			float animPivot[3]{ 0.0f, 0.0f, 0.0f };
+
+			float animAxis[3]{ 0.0f, 0.0f, 1.0f };
+			float animAngularSpeed = 0.0f;
+
+			std::uint32_t reserved[4]{};
+		};
+		static_assert(sizeof(SerializedStaticSubmeshHeader) == 144);
+
+		[[nodiscard]] std::uint32_t EncodeOctNormalSnorm16x2(const Vec3& rawN) noexcept
+		{
+			float nx = std::isfinite(rawN.x) ? rawN.x : 0.0f;
+			float ny = std::isfinite(rawN.y) ? rawN.y : 0.0f;
+			float nz = std::isfinite(rawN.z) ? rawN.z : 1.0f;
+			const float lenSq = nx * nx + ny * ny + nz * nz;
+			if (lenSq > 1e-12f) {
+				const float invLen = 1.0f / std::sqrt(lenSq);
+				nx *= invLen;
+				ny *= invLen;
+				nz *= invLen;
+			} else {
+				nx = 0.0f;
+				ny = 0.0f;
+				nz = 1.0f;
+			}
+
+			const float invL1 = 1.0f / std::max(std::abs(nx) + std::abs(ny) + std::abs(nz), 1e-12f);
+			float ox = nx * invL1;
+			float oy = ny * invL1;
+			if (nz < 0.0f) {
+				const float fx = (1.0f - std::abs(oy)) * ((ox >= 0.0f) ? 1.0f : -1.0f);
+				const float fy = (1.0f - std::abs(ox)) * ((oy >= 0.0f) ? 1.0f : -1.0f);
+				ox = fx;
+				oy = fy;
+			}
+
+			const std::int32_t ix = std::clamp(
+				static_cast<std::int32_t>(std::lround(std::clamp(ox, -1.0f, 1.0f) * 32767.0f)),
+				-32767,
+				32767);
+			const std::int32_t iy = std::clamp(
+				static_cast<std::int32_t>(std::lround(std::clamp(oy, -1.0f, 1.0f) * 32767.0f)),
+				-32767,
+				32767);
+			const auto ux = static_cast<std::uint16_t>(static_cast<std::int16_t>(ix));
+			const auto uy = static_cast<std::uint16_t>(static_cast<std::int16_t>(iy));
+			return static_cast<std::uint32_t>(ux) | (static_cast<std::uint32_t>(uy) << 16u);
+		}
+
+		[[nodiscard]] std::uint32_t PackRgba8(const Vec4& c) noexcept
+		{
+			const auto q = [](float v) noexcept -> std::uint32_t {
+				const float fv = std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 1.0f;
+				return static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(fv * 255.0f)), 0, 255));
+			};
+			return q(c.x) | (q(c.y) << 8u) | (q(c.z) << 16u) | (q(c.w) << 24u);
+		}
+
+		void PackStaticVertices(
+			std::span<const NifVertex> src,
+			std::vector<PackedStaticVertex>& outPacked,
+			std::array<float, 2>& outUvMin,
+			std::array<float, 2>& outUvRange)
+		{
+			outPacked.clear();
+			outUvMin = { 0.0f, 0.0f };
+			outUvRange = { 1.0f, 1.0f };
+			if (src.empty()) {
+				return;
+			}
+
+			float minU = 1e30f;
+			float maxU = -1e30f;
+			float minV = 1e30f;
+			float maxV = -1e30f;
+			for (const NifVertex& v : src) {
+				const float u = std::isfinite(v.uv.x) ? v.uv.x : 0.0f;
+				const float tv = std::isfinite(v.uv.y) ? v.uv.y : 0.0f;
+				if (u < minU)
+					minU = u;
+				if (u > maxU)
+					maxU = u;
+				if (tv < minV)
+					minV = tv;
+				if (tv > maxV)
+					maxV = tv;
+			}
+			if (minU > maxU) {
+				minU = 0.0f;
+				maxU = 0.0f;
+			}
+			if (minV > maxV) {
+				minV = 0.0f;
+				maxV = 0.0f;
+			}
+
+			const float rangeU = (maxU - minU > 1e-6f) ? (maxU - minU) : 0.0f;
+			const float rangeV = (maxV - minV > 1e-6f) ? (maxV - minV) : 0.0f;
+			const float invRangeU = (rangeU > 0.0f) ? (1.0f / rangeU) : 0.0f;
+			const float invRangeV = (rangeV > 0.0f) ? (1.0f / rangeV) : 0.0f;
+			outUvMin = { minU, minV };
+			outUvRange = { rangeU, rangeV };
+
+			outPacked.resize(src.size());
+			for (std::size_t i = 0u; i < src.size(); ++i) {
+				const NifVertex& v = src[i];
+				PackedStaticVertex& dst = outPacked[i];
+				dst.posX = std::isfinite(v.position.x) ? v.position.x : 0.0f;
+				dst.posY = std::isfinite(v.position.y) ? v.position.y : 0.0f;
+				dst.posZ = std::isfinite(v.position.z) ? v.position.z : 0.0f;
+				dst.packedNormal = EncodeOctNormalSnorm16x2(v.normal);
+
+				const float u = std::isfinite(v.uv.x) ? v.uv.x : 0.0f;
+				const float tv = std::isfinite(v.uv.y) ? v.uv.y : 0.0f;
+				const float nu = (rangeU > 0.0f) ? std::clamp((u - minU) * invRangeU, 0.0f, 1.0f) : 0.0f;
+				const float nv = (rangeV > 0.0f) ? std::clamp((tv - minV) * invRangeV, 0.0f, 1.0f) : 0.0f;
+				const auto qu = static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(nu * 65535.0f)), 0, 65535));
+				const auto qv = static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(nv * 65535.0f)), 0, 65535));
+				dst.packedUv = qu | (qv << 16u);
+
+				dst.packedColor = PackRgba8(v.color);
+			}
+		}
+
+		[[nodiscard]] std::int32_t QuantizeFloat1e4(float v) noexcept
+		{
+			return std::isfinite(v) ? static_cast<std::int32_t>(std::lround(v * 10000.0f)) : 0;
+		}
+
+		struct StaticMaterialMergeKey
+		{
+			std::string diffusePath;
+			std::string normalPath;
+			std::string rmaosPath;
+			std::string glowPath;
+			std::uint32_t materialFlags = 0u;
+			std::int32_t alphaTestThresholdQ = 0;
+			std::array<std::int32_t, 3> colorScaleQ{};
+			std::int32_t specularLevelQ = 0;
+			std::int32_t roughnessScaleQ = 0;
+			std::int32_t roughnessOffsetQ = 0;
+			std::int32_t snowCosThresholdQ = 0;
+			std::array<std::int32_t, 3> emissiveColorQ{};
+			std::int32_t emissiveMultipleQ = 0;
+			std::array<std::int32_t, 3> animPivotQ{};
+			std::array<std::int32_t, 3> animAxisQ{};
+			std::int32_t animSpeedQ = 0;
+
+			[[nodiscard]] bool operator==(const StaticMaterialMergeKey&) const noexcept = default;
+		};
+
+		struct StaticMaterialMergeKeyHash
+		{
+			[[nodiscard]] std::size_t operator()(const StaticMaterialMergeKey& k) const noexcept
+			{
+				std::size_t h = 14695981039346656037ull;
+				const auto mix = [&h](std::size_t v) noexcept {
+					h ^= v + 0x9e3779b97f4a7c15ull + (h << 6u) + (h >> 2u);
+				};
+				mix(std::hash<std::string>{}(k.diffusePath));
+				mix(std::hash<std::string>{}(k.normalPath));
+				mix(std::hash<std::string>{}(k.rmaosPath));
+				mix(std::hash<std::string>{}(k.glowPath));
+				mix(k.materialFlags);
+				mix(static_cast<std::uint32_t>(k.alphaTestThresholdQ));
+				mix(static_cast<std::uint32_t>(k.colorScaleQ[0]));
+				mix(static_cast<std::uint32_t>(k.colorScaleQ[1]));
+				mix(static_cast<std::uint32_t>(k.colorScaleQ[2]));
+				mix(static_cast<std::uint32_t>(k.specularLevelQ));
+				mix(static_cast<std::uint32_t>(k.roughnessScaleQ));
+				mix(static_cast<std::uint32_t>(k.roughnessOffsetQ));
+				mix(static_cast<std::uint32_t>(k.snowCosThresholdQ));
+				mix(static_cast<std::uint32_t>(k.emissiveColorQ[0]));
+				mix(static_cast<std::uint32_t>(k.emissiveColorQ[1]));
+				mix(static_cast<std::uint32_t>(k.emissiveColorQ[2]));
+				mix(static_cast<std::uint32_t>(k.emissiveMultipleQ));
+				mix(static_cast<std::uint32_t>(k.animPivotQ[0]));
+				mix(static_cast<std::uint32_t>(k.animPivotQ[1]));
+				mix(static_cast<std::uint32_t>(k.animPivotQ[2]));
+				mix(static_cast<std::uint32_t>(k.animAxisQ[0]));
+				mix(static_cast<std::uint32_t>(k.animAxisQ[1]));
+				mix(static_cast<std::uint32_t>(k.animAxisQ[2]));
+				mix(static_cast<std::uint32_t>(k.animSpeedQ));
+				return h;
+			}
+		};
+
+		[[nodiscard]] StaticDrawParamsSlot BuildStaticDrawParamsSlot(
+			const ResidentStaticSubmesh& rs,
+			std::uint32_t tier) noexcept
+		{
+			const std::uint32_t clampedTier = std::min(tier, kStaticLodTierCount - 1u);
+			StaticDrawParamsSlot slot{};
+			auto& p = slot.params;
+			p.instanceOffset = rs.instanceOffset + clampedTier * rs.instanceCapacity;
+			p.materialFlags = rs.materialFlags;
+			p.readyTime = rs.readyTime;
+			p.alphaTestThreshold = rs.alphaTestThreshold;
+			p.colorScale[0] = rs.colorScale[0];
+			p.colorScale[1] = rs.colorScale[1];
+			p.colorScale[2] = rs.colorScale[2];
+			p.colorScale[3] = rs.specularLevel;
+			p.roughnessParams[0] = rs.roughnessScale;
+			p.roughnessParams[1] = rs.roughnessOffset;
+			p.roughnessParams[2] = rs.rmaosSRV ? 1.0f : 0.0f;
+			p.roughnessParams[3] = rs.snowCosThreshold;
+			p.emissiveColorAndMult[0] = rs.emissiveColor[0];
+			p.emissiveColorAndMult[1] = rs.emissiveColor[1];
+			p.emissiveColorAndMult[2] = rs.emissiveColor[2];
+			p.emissiveColorAndMult[3] = rs.emissiveMultiple;
+			p.uvMinAndRange[0] = rs.uvMin[0];
+			p.uvMinAndRange[1] = rs.uvMin[1];
+			p.uvMinAndRange[2] = rs.uvRange[0];
+			p.uvMinAndRange[3] = rs.uvRange[1];
+			p.baseVertex = rs.baseVertex;
+			p.tierIndex = clampedTier;
+			p.boundRadius = rs.boundRadius;
+			p.tierAvailFlags = rs.tierAvailFlags;
+			p.animPivotAndSpeed[0] = rs.animPivot[0];
+			p.animPivotAndSpeed[1] = rs.animPivot[1];
+			p.animPivotAndSpeed[2] = rs.animPivot[2];
+			p.animPivotAndSpeed[3] = rs.animAngularSpeed;
+			p.animAxisAndPad[0] = rs.animAxis[0];
+			p.animAxisAndPad[1] = rs.animAxis[1];
+			p.animAxisAndPad[2] = rs.animAxis[2];
+			p.animAxisAndPad[3] = 0.0f;
+			return slot;
+		}
+
+		[[nodiscard]] bool EndsWithIgnoreCaseAscii(std::string_view s, std::string_view suffix) noexcept
+		{
+			if (s.size() < suffix.size()) {
+				return false;
+			}
+			const std::size_t off = s.size() - suffix.size();
+			for (std::size_t i = 0u; i < suffix.size(); ++i) {
+				if (std::tolower(static_cast<unsigned char>(s[off + i])) !=
+					std::tolower(static_cast<unsigned char>(suffix[i]))) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		[[nodiscard]] std::uint64_t PackCellKey(std::int32_t cellX, std::int32_t cellY) noexcept
+		{
+			const std::uint32_t ux = static_cast<std::uint32_t>(cellX) ^ 0x80000000u;
+			const std::uint32_t uy = static_cast<std::uint32_t>(cellY) ^ 0x80000000u;
+			return (static_cast<std::uint64_t>(uy) << 32u) | static_cast<std::uint64_t>(ux);
+		}
+
+		[[nodiscard]] std::int32_t UnpackCellX(std::uint64_t key) noexcept
+		{
+			return static_cast<std::int32_t>(static_cast<std::uint32_t>(key & 0xFFFFFFFFull) ^ 0x80000000u);
+		}
+
+		[[nodiscard]] std::int32_t UnpackCellY(std::uint64_t key) noexcept
+		{
+			return static_cast<std::int32_t>(static_cast<std::uint32_t>(key >> 32u) ^ 0x80000000u);
+		}
+
+		[[nodiscard]] std::int32_t FloorDiv2(std::int32_t v) noexcept
+		{
+			return (v >= 0) ? (v / 2) : ((v - 1) / 2);
+		}
+
+		[[nodiscard]] std::uint64_t PackVariantTileKey(std::uint32_t varId, std::int32_t tileX, std::int32_t tileY) noexcept
+		{
+			const std::uint32_t ux = static_cast<std::uint32_t>(std::clamp(tileX, -32768, 32767) + 32768) & 0xFFFFu;
+			const std::uint32_t uy = static_cast<std::uint32_t>(std::clamp(tileY, -32768, 32767) + 32768) & 0xFFFFu;
+			return (static_cast<std::uint64_t>(varId) << 32u) | (static_cast<std::uint64_t>(uy) << 16u) | ux;
+		}
+
+		[[nodiscard]] bool ActiveCellsEqual(const ActiveCellGrid& a, const ActiveCellGrid& b) noexcept
+		{
+			if (!a.valid && !b.valid) {
+				return true;
+			}
+			return a.valid == b.valid &&
+			       a.originCellX == b.originCellX &&
+			       a.originCellY == b.originCellY &&
+			       a.gridLength == b.gridLength &&
+			       a.attachedMask == b.attachedMask;
+		}
+
+		[[nodiscard]] bool AreCameraPosesCoherent(
+			const Vec3& posA,
+			const FrustumPlanes& frustumA,
+			const Vec3& posB,
+			const FrustumPlanes& frustumB,
+			float maxPosDeltaSq,
+			float minPlaneDot) noexcept
+		{
+			const float dx = posA.x - posB.x;
+			const float dy = posA.y - posB.y;
+			const float dz = posA.z - posB.z;
+			if ((dx * dx + dy * dy + dz * dz) > maxPosDeltaSq) {
+				return false;
+			}
+			// Check Left, Right, Bottom, Top, and Near inward unit normals (catches yaw, pitch, roll, and FOV edits).
+			for (std::size_t i = 0u; i < 5u; ++i) {
+				const Vec4& pa = frustumA.planes[i];
+				const Vec4& pb = frustumB.planes[i];
+				const float d = pa.x * pb.x + pa.y * pb.y + pa.z * pb.z;
+				if (d < minPlaneDot) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		[[nodiscard]] std::uint64_t HashStaticCullConfig(
+			const StaticCullDispatchInput& input,
+			std::uint64_t enableParentRevision, bool fullDetail = false) noexcept
+		{
+			std::uint64_t h = 14695981039346656037ull;
+			const auto mixU64 = [&h](std::uint64_t v) noexcept {
+				h ^= v;
+				h *= 1099511628211ull;
+			};
+			const auto mixFloat = [&mixU64](float f) noexcept {
+				std::uint32_t bits = 0u;
+				std::memcpy(&bits, &f, sizeof(bits));
+				mixU64(bits);
+			};
+
+			const std::uint64_t flags =
+				(input.hiZ.valid ? 1ull : 0ull) |
+				(input.enableFrustumCull ? 2ull : 0ull) |
+				(input.enableActiveCellCull ? 4ull : 0ull) |
+				(input.forceFarLod ? 8ull : 0ull) |
+				(input.reverseZ ? 16ull : 0ull);
+			mixU64(flags);
+			mixFloat(std::max(1.0f, fullDetail ? input.landmarkMaxRenderDistance : input.maxRenderDistance));
+			mixFloat(std::max(0.0f, input.minRenderDistance));
+			// The full-detail history only certifies a whole model is empty.
+			// Changing a tier split cannot make an empty model visible.
+			if (!fullDetail) {
+				mixFloat(std::max(0.0f, input.farLodDistance));
+				mixFloat(std::max(0.0f, input.ultraFarLodDistance));
+			}
+			mixFloat(input.landmarkMaxRenderDistance);
+			mixFloat(input.landmarkMinPixelSize);
+			mixFloat(input.landmarkFarLodDistance);
+			mixFloat(input.landmarkUltraFarLodDistance);
+			mixFloat(std::max(1.0f, input.projScale));
+			mixFloat(std::max(0.0f, fullDetail ? input.fullDetailPixels : input.minPixelSize));
+			mixFloat(std::max(0.0f, input.occlusionBias));
+			mixU64(enableParentRevision);
+			return h;
+		}
+
+		template <typename T>
+		void AppendPod(std::vector<std::uint8_t>& out, const T& val)
+		{
+			const auto* raw = reinterpret_cast<const std::uint8_t*>(&val);
+			out.insert(out.end(), raw, raw + sizeof(T));
+		}
+
+		template <typename T>
+		bool ReadPod(std::span<const std::uint8_t> bytes, std::size_t& offset, T& out) noexcept
+		{
+			if (offset + sizeof(T) > bytes.size()) {
+				return false;
+			}
+			std::memcpy(&out, bytes.data() + offset, sizeof(T));
+			offset += sizeof(T);
+			return true;
+		}
+
+		[[nodiscard]] BoundingSphere ComputeTightModelSphere(const NifModel& model) noexcept
+		{
+			if (!model.bounds.IsValid()) {
+				return {};
+			}
+			const Vec3 center = model.bounds.Center();
+			float maxDistSq = 0.0f;
+			for (const NifSubmesh& sm : model.submeshes) {
+				for (const NifVertex& v : sm.vertices) {
+					const Vec3 d = v.position - center;
+					maxDistSq = std::max(maxDistSq, d.x * d.x + d.y * d.y + d.z * d.z);
+				}
+			}
+			const float radius = maxDistSq > 1e-4f ? (std::sqrt(maxDistSq) * 1.02f) : ComputeFramingSphere(model.bounds).radius;
+			return { center, std::max(radius, 1.0f) };
+		}
+
+		[[nodiscard]] float ComputeSnowCosThreshold(const StaticModelExtra& extra) noexcept
+		{
+			// Clamp directional snow max angle to [22, 54.5] deg so cos(angle) stays in [0.58, 0.93]:
+			// Skyrim STAT records like WinterholdExtRing01 / whcitywall02 author DNAM maxAngle = 80..120 deg
+			// relying on MATO falloffBias ~ 0.70, so vertical walls (normalWS.z ~ 0) must NEVER get painted white!
+			const float rawDeg = (extra.directionalMaxAngle > 1.0f && extra.directionalMaxAngle < 179.0f) ? extra.directionalMaxAngle : 52.0f;
+			const float angleDeg = std::clamp(rawDeg, 22.0f, 54.5f);
+			const float rad = angleDeg * (std::numbers::pi_v<float> / 180.0f);
+			return std::clamp(std::cos(rad), 0.58f, 0.93f);
+		}
+
+		[[nodiscard]] std::string BuildStaticVariantKey(
+			const std::string& modelPath,
+			const StaticModelExtra& extra,
+			bool preferAuthoredLod,
+			const std::string& namedLodMeshPath)
+		{
+			std::string key;
+			key.reserve(modelPath.size() + extra.lodMeshPath.size() + namedLodMeshPath.size() + extra.alternateTextures.size() * 24u + 32u);
+			key.append(modelPath);
+			if (preferAuthoredLod && !extra.lodMeshPath.empty()) {
+				key.append("|lod:");
+				key.append(extra.lodMeshPath);
+			} else if (preferAuthoredLod && !namedLodMeshPath.empty()) {
+				key.append("|nlod:");
+				key.append(namedLodMeshPath);
+			}
+			if (extra.isDirectionalSnow) {
+				key.append("|sn:");
+				key.append(std::to_string(static_cast<int>(std::lround(extra.directionalMaxAngle))));
+			}
+			if (!extra.alternateTextures.empty()) {
+				std::vector<const AlternateTextureSlot*> sortedAlts;
+				sortedAlts.reserve(extra.alternateTextures.size());
+				for (const auto& a : extra.alternateTextures) {
+					sortedAlts.push_back(&a);
+				}
+				std::sort(sortedAlts.begin(), sortedAlts.end(), [](const AlternateTextureSlot* a, const AlternateTextureSlot* b) {
+					if (a->shapeIndex != b->shapeIndex)
+						return a->shapeIndex < b->shapeIndex;
+					if (a->shapeName != b->shapeName)
+						return a->shapeName < b->shapeName;
+					return a->textureSetFormId < b->textureSetFormId;
+				});
+				for (const AlternateTextureSlot* a : sortedAlts) {
+					key.append("|m:");
+					key.append(std::to_string(a->shapeIndex));
+					key.push_back(':');
+					key.append(a->shapeName);
+					key.push_back(':');
+					key.append(std::to_string(a->textureSetFormId));
+				}
+			}
+			return key;
+		}
+
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateSolid1x1SRV(
+			ID3D11Device* device,
+			const std::uint8_t rgba[4],
+			const char* debugName)
+		{
+			if (!device) {
+				return nullptr;
+			}
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = 1u;
+			td.Height = 1u;
+			td.MipLevels = 1u;
+			td.ArraySize = 1u;
+			td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_IMMUTABLE;
+			td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			D3D11_SUBRESOURCE_DATA init{ rgba, 4u, 4u };
+			winrt::com_ptr<ID3D11Texture2D> tex;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (SUCCEEDED(device->CreateTexture2D(&td, &init, tex.put()))) {
+				Util::SetResourceName(tex.get(), debugName);
+				if (SUCCEEDED(device->CreateShaderResourceView(tex.get(), nullptr, srv.put()))) {
+					Util::SetResourceName(srv.get(), debugName);
+				}
+			}
+			return srv;
+		}
+
+		[[nodiscard]] winrt::com_ptr<ID3D11ShaderResourceView> CreateSolid1x1ArraySRV(
+			ID3D11Device* device,
+			const std::uint8_t rgba[4],
+			const char* debugName)
+		{
+			if (!device) {
+				return nullptr;
+			}
+			D3D11_TEXTURE2D_DESC td{};
+			td.Width = 1u;
+			td.Height = 1u;
+			td.MipLevels = 1u;
+			td.ArraySize = 1u;
+			td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			td.SampleDesc.Count = 1u;
+			td.Usage = D3D11_USAGE_IMMUTABLE;
+			td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			D3D11_SUBRESOURCE_DATA init{ rgba, 4u, 4u };
+			winrt::com_ptr<ID3D11Texture2D> tex;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (SUCCEEDED(device->CreateTexture2D(&td, &init, tex.put()))) {
+				Util::SetResourceName(tex.get(), debugName);
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = td.Format;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+				sd.Texture2DArray.MostDetailedMip = 0u;
+				sd.Texture2DArray.MipLevels = 1u;
+				sd.Texture2DArray.FirstArraySlice = 0u;
+				sd.Texture2DArray.ArraySize = 1u;
+				if (SUCCEEDED(device->CreateShaderResourceView(tex.get(), &sd, srv.put()))) {
+					Util::SetResourceName(srv.get(), debugName);
+				}
+			}
+			return srv;
+		}
+	}  // namespace
+
+	// ============================================================================
+	// StaticMeshAssetBlob DDC Serialization (`StreamLOD/DDC/statics/<hh>/<hash>.s3d`)
+	// ============================================================================
+
+	std::vector<std::uint8_t> StaticMeshAssetBlob::Serialize() const
+	{
+		std::size_t estSize = sizeof(StaticMeshBlobHeader);
+		for (const auto& sm : submeshes) {
+			estSize += sizeof(SerializedStaticSubmeshHeader) +
+			           sm.diffusePath.size() + sm.normalPath.size() + sm.rmaosPath.size() + sm.glowPath.size() +
+			           sm.vertices.size() * sizeof(PackedStaticVertex) +
+			           sm.indices.size() * sizeof(std::uint32_t) +
+			           sm.midIndices.size() * sizeof(std::uint32_t) +
+			           sm.ultraFarIndices.size() * sizeof(std::uint32_t);
+		}
+
+		std::vector<std::uint8_t> out;
+		out.reserve(estSize);
+
+		StaticMeshBlobHeader hdr{};
+		hdr.magic = kMagic;
+		hdr.version = kVersion;
+		hdr.flags = (isTruePbr ? 1u : 0u) |
+		            (usedAuthoredLod ? 2u : 0u) |
+		            (isDirectionalSnow ? 4u : 0u) |
+		            (optimizedForVertexCache ? 8u : 0u);
+		hdr.submeshCount = static_cast<std::uint32_t>(submeshes.size());
+		hdr.sphereCenterX = framingSphere.center.x;
+		hdr.sphereCenterY = framingSphere.center.y;
+		hdr.sphereCenterZ = framingSphere.center.z;
+		hdr.sphereRadius = framingSphere.radius;
+		AppendPod(out, hdr);
+
+		for (const auto& sm : submeshes) {
+			SerializedStaticSubmeshHeader sh{};
+			sh.diffuseLen = static_cast<std::uint32_t>(sm.diffusePath.size());
+			sh.normalLen = static_cast<std::uint32_t>(sm.normalPath.size());
+			sh.rmaosLen = static_cast<std::uint32_t>(sm.rmaosPath.size());
+			sh.glowLen = static_cast<std::uint32_t>(sm.glowPath.size());
+			sh.vertexCount = static_cast<std::uint32_t>(sm.vertices.size());
+			sh.indexCount = static_cast<std::uint32_t>(sm.indices.size());
+			sh.midIndexCount = static_cast<std::uint32_t>(sm.midIndices.size());
+			sh.ultraFarIndexCount = static_cast<std::uint32_t>(sm.ultraFarIndices.size());
+			sh.materialFlags = sm.materialFlags;
+			sh.alphaTestThreshold = sm.alphaTestThreshold;
+			sh.uvMin[0] = sm.uvMin[0];
+			sh.uvMin[1] = sm.uvMin[1];
+			sh.uvRange[0] = sm.uvRange[0];
+			sh.uvRange[1] = sm.uvRange[1];
+			sh.colorScale[0] = sm.colorScale[0];
+			sh.colorScale[1] = sm.colorScale[1];
+			sh.colorScale[2] = sm.colorScale[2];
+			sh.specularLevel = sm.specularLevel;
+			sh.roughnessScale = sm.roughnessScale;
+			sh.roughnessOffset = sm.roughnessOffset;
+			sh.snowCosThreshold = sm.snowCosThreshold;
+			sh.emissiveMultiple = sm.emissiveMultiple;
+			sh.emissiveColor[0] = sm.emissiveColor[0];
+			sh.emissiveColor[1] = sm.emissiveColor[1];
+			sh.emissiveColor[2] = sm.emissiveColor[2];
+			sh.animPivot[0] = sm.animPivot[0];
+			sh.animPivot[1] = sm.animPivot[1];
+			sh.animPivot[2] = sm.animPivot[2];
+			sh.animAxis[0] = sm.animAxis[0];
+			sh.animAxis[1] = sm.animAxis[1];
+			sh.animAxis[2] = sm.animAxis[2];
+			sh.animAngularSpeed = sm.animAngularSpeed;
+			AppendPod(out, sh);
+
+			out.insert(out.end(), sm.diffusePath.begin(), sm.diffusePath.end());
+			out.insert(out.end(), sm.normalPath.begin(), sm.normalPath.end());
+			out.insert(out.end(), sm.rmaosPath.begin(), sm.rmaosPath.end());
+			out.insert(out.end(), sm.glowPath.begin(), sm.glowPath.end());
+
+			if (!sm.vertices.empty()) {
+				const auto* vRaw = reinterpret_cast<const std::uint8_t*>(sm.vertices.data());
+				out.insert(out.end(), vRaw, vRaw + sm.vertices.size() * sizeof(PackedStaticVertex));
+			}
+			if (!sm.indices.empty()) {
+				const auto* iRaw = reinterpret_cast<const std::uint8_t*>(sm.indices.data());
+				out.insert(out.end(), iRaw, iRaw + sm.indices.size() * sizeof(std::uint32_t));
+			}
+			if (!sm.midIndices.empty()) {
+				const auto* mRaw = reinterpret_cast<const std::uint8_t*>(sm.midIndices.data());
+				out.insert(out.end(), mRaw, mRaw + sm.midIndices.size() * sizeof(std::uint32_t));
+			}
+			if (!sm.ultraFarIndices.empty()) {
+				const auto* uRaw = reinterpret_cast<const std::uint8_t*>(sm.ultraFarIndices.data());
+				out.insert(out.end(), uRaw, uRaw + sm.ultraFarIndices.size() * sizeof(std::uint32_t));
+			}
+		}
+
+		return out;
+	}
+
+	std::optional<StaticMeshAssetBlob> StaticMeshAssetBlob::Deserialize(std::span<const std::uint8_t> bytes)
+	{
+		std::size_t off = 0u;
+		StaticMeshBlobHeader hdr{};
+		if (!ReadPod(bytes, off, hdr) ||
+			hdr.magic != kMagic ||
+			hdr.version != kVersion ||
+			hdr.submeshCount > kMaxSubmeshesPerStaticModel) {
+			return std::nullopt;
+		}
+
+		StaticMeshAssetBlob blob{};
+		blob.isTruePbr = (hdr.flags & 1u) != 0u;
+		blob.usedAuthoredLod = (hdr.flags & 2u) != 0u;
+		blob.isDirectionalSnow = (hdr.flags & 4u) != 0u;
+		blob.optimizedForVertexCache = (hdr.flags & 8u) != 0u;
+		blob.framingSphere.center = { hdr.sphereCenterX, hdr.sphereCenterY, hdr.sphereCenterZ };
+		blob.framingSphere.radius = hdr.sphereRadius;
+		blob.submeshes.reserve(hdr.submeshCount);
+
+		for (std::uint32_t s = 0u; s < hdr.submeshCount; ++s) {
+			SerializedStaticSubmeshHeader sh{};
+			if (!ReadPod(bytes, off, sh)) {
+				return std::nullopt;
+			}
+			if (sh.diffuseLen > 4096u || sh.normalLen > 4096u || sh.rmaosLen > 4096u || sh.glowLen > 4096u ||
+				sh.vertexCount > 600000u ||
+				sh.indexCount > 1800000u || sh.midIndexCount > 1800000u || sh.ultraFarIndexCount > 1800000u ||
+				(sh.indexCount % 3u) != 0u || (sh.midIndexCount % 3u) != 0u || (sh.ultraFarIndexCount % 3u) != 0u) {
+				return std::nullopt;
+			}
+
+			const std::size_t vBytes = static_cast<std::size_t>(sh.vertexCount) * sizeof(PackedStaticVertex);
+			const std::size_t iBytes = static_cast<std::size_t>(sh.indexCount) * sizeof(std::uint32_t);
+			const std::size_t midIBytes = static_cast<std::size_t>(sh.midIndexCount) * sizeof(std::uint32_t);
+			const std::size_t ultraIBytes = static_cast<std::size_t>(sh.ultraFarIndexCount) * sizeof(std::uint32_t);
+			const std::size_t pathBytes =
+				static_cast<std::size_t>(sh.diffuseLen) +
+				static_cast<std::size_t>(sh.normalLen) +
+				static_cast<std::size_t>(sh.rmaosLen) +
+				static_cast<std::size_t>(sh.glowLen);
+			if (off + pathBytes + vBytes + iBytes + midIBytes + ultraIBytes > bytes.size()) {
+				return std::nullopt;
+			}
+
+			SimplifiedStaticSubmeshAsset sm{};
+			sm.diffusePath.assign(reinterpret_cast<const char*>(bytes.data() + off), sh.diffuseLen);
+			off += sh.diffuseLen;
+			sm.normalPath.assign(reinterpret_cast<const char*>(bytes.data() + off), sh.normalLen);
+			off += sh.normalLen;
+			sm.rmaosPath.assign(reinterpret_cast<const char*>(bytes.data() + off), sh.rmaosLen);
+			off += sh.rmaosLen;
+			sm.glowPath.assign(reinterpret_cast<const char*>(bytes.data() + off), sh.glowLen);
+			off += sh.glowLen;
+
+			sm.colorScale = { sh.colorScale[0], sh.colorScale[1], sh.colorScale[2] };
+			sm.specularLevel = sh.specularLevel;
+			sm.alphaTestThreshold = sh.alphaTestThreshold;
+			sm.roughnessScale = sh.roughnessScale;
+			sm.roughnessOffset = sh.roughnessOffset;
+			sm.snowCosThreshold = sh.snowCosThreshold;
+			sm.emissiveColor = { sh.emissiveColor[0], sh.emissiveColor[1], sh.emissiveColor[2] };
+			sm.emissiveMultiple = sh.emissiveMultiple;
+			sm.materialFlags = sh.materialFlags;
+			sm.uvMin = { sh.uvMin[0], sh.uvMin[1] };
+			sm.uvRange = { sh.uvRange[0], sh.uvRange[1] };
+			sm.animPivot = { sh.animPivot[0], sh.animPivot[1], sh.animPivot[2] };
+			sm.animAxis = { sh.animAxis[0], sh.animAxis[1], sh.animAxis[2] };
+			sm.animAngularSpeed = sh.animAngularSpeed;
+
+			sm.vertices.resize(sh.vertexCount);
+			if (vBytes > 0u) {
+				std::memcpy(sm.vertices.data(), bytes.data() + off, vBytes);
+				off += vBytes;
+			}
+			sm.indices.resize(sh.indexCount);
+			if (iBytes > 0u) {
+				std::memcpy(sm.indices.data(), bytes.data() + off, iBytes);
+				off += iBytes;
+			}
+			sm.midIndices.resize(sh.midIndexCount);
+			if (midIBytes > 0u) {
+				std::memcpy(sm.midIndices.data(), bytes.data() + off, midIBytes);
+				off += midIBytes;
+			}
+			sm.ultraFarIndices.resize(sh.ultraFarIndexCount);
+			if (ultraIBytes > 0u) {
+				std::memcpy(sm.ultraFarIndices.data(), bytes.data() + off, ultraIBytes);
+				off += ultraIBytes;
+			}
+
+			for (const std::uint32_t idx : sm.indices) {
+				if (idx >= sh.vertexCount) {
+					return std::nullopt;
+				}
+			}
+			for (const std::uint32_t idx : sm.midIndices) {
+				if (idx >= sh.vertexCount) {
+					return std::nullopt;
+				}
+			}
+			for (const std::uint32_t idx : sm.ultraFarIndices) {
+				if (idx >= sh.vertexCount) {
+					return std::nullopt;
+				}
+			}
+
+			blob.submeshes.push_back(std::move(sm));
+		}
+
+		return blob;
+	}
+
+	// ============================================================================
+	// GpuStaticObjectManager Lifecycle & Resource Setup
+	// ============================================================================
+
+	GpuStaticObjectManager::~GpuStaticObjectManager()
+	{
+		lane_.Shutdown();
+	}
+
+	void GpuStaticObjectManager::SetupResources(const StaticObjectConfig& config)
+	{
+		config_ = config;
+		effectiveMaxModels_ = (config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
+		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
+		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 4u);
+		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
+		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
+		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
+		config_.farLodDistance = std::max(0.0f, config_.farLodDistance);
+		config_.farLodTriangleRatio = std::clamp(config_.farLodTriangleRatio, 0.10f, 1.0f);
+		config_.farLodMinTriangles = std::clamp(config_.farLodMinTriangles, 32u, 65536u);
+		config_.ultraFarLodDistance = std::max(0.0f, config_.ultraFarLodDistance);
+		config_.ultraFarLodTriangleRatio = std::clamp(config_.ultraFarLodTriangleRatio, 0.05f, 0.60f);
+		config_.ultraFarLodMinTriangles = std::clamp(config_.ultraFarLodMinTriangles, 16u, 65536u);
+		config_.occluderMinRadius = std::clamp(config_.occluderMinRadius, 64.0f, 4096.0f);
+		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kStaticDdcFormatVersion);
+
+		auto* device = globals::d3d::device;
+		if (!device) {
+			return;
+		}
+
+		D3D11_FEATURE_DATA_D3D11_OPTIONS d3d11Opts{};
+		constantBufferOffsettingSupported_ =
+			SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &d3d11Opts, sizeof(d3d11Opts))) &&
+			(d3d11Opts.ConstantBufferOffsetting != FALSE);
+		drawParamsAppendSupported_ = constantBufferOffsettingSupported_ && d3d11Opts.MapNoOverwriteOnDynamicConstantBuffer;
+		warnedDrawParamsBufFail_ = false;
+
+		staticCullParamsCB_ = std::make_unique<ConstantBuffer>(
+			ConstantBufferDesc<GpuStaticCullParamsCB>(),
+			"StreamLOD::StaticCullParamsCB");
+		staticDrawParamsCB_ = std::make_unique<ConstantBuffer>(
+			ConstantBufferDesc<StaticDrawParamsCB>(),
+			"StreamLOD::StaticDrawParamsCB");
+		staticFrameParamsCB_ = std::make_unique<ConstantBuffer>(
+			ConstantBufferDesc<StaticFrameParamsCB>(),
+			"StreamLOD::StaticFrameParamsCB");
+		finalizeParamsCB_ = std::make_unique<ConstantBuffer>(
+			ConstantBufferDesc<FinalizeParamsCB>(),
+			"StreamLOD::StaticFinalizeParamsCB");
+
+		if (!fallbackDiffuseSRV_) {
+			// Neutral mid-grey fallback (0x808080) so unresolved textures never appear as blinding white walls.
+			static constexpr std::uint8_t kMidGrey[4]{ 0x80u, 0x80u, 0x80u, 0xFFu };
+			fallbackDiffuseSRV_ = CreateSolid1x1SRV(device, kMidGrey, "StreamLOD::StaticFallbackMidGrey");
+		}
+		if (!fallbackFlatNormalSRV_) {
+			// Flat tangent-space normal (0.5, 0.5, 1.0) + matte 0 specular alpha.
+			static constexpr std::uint8_t kFlatNormal[4]{ 0x80u, 0x80u, 0xFFu, 0x00u };
+			fallbackFlatNormalSRV_ = CreateSolid1x1SRV(device, kFlatNormal, "StreamLOD::StaticFallbackFlatNormal");
+		}
+		if (!fallbackFlatNormalArraySRV_) {
+			static constexpr std::uint8_t kFlatNormal[4]{ 0x80u, 0x80u, 0xFFu, 0x00u };
+			fallbackFlatNormalArraySRV_ = CreateSolid1x1ArraySRV(device, kFlatNormal, "StreamLOD::StaticFallbackFlatNormalArray");
+		}
+		if (!fallbackBlackSRV_) {
+			static constexpr std::uint8_t kBlack[4]{ 0x00u, 0x00u, 0x00u, 0xFFu };
+			fallbackBlackSRV_ = CreateSolid1x1SRV(device, kBlack, "StreamLOD::StaticFallbackBlack");
+		}
+
+		meshCompactor_.SetupResources(524288u, "StreamLOD::StaticCompact");
+
+		if (!rsStateSolid_ || !rsStateDoubleSided_) {
+			D3D11_RASTERIZER_DESC rs{};
+			rs.FillMode = D3D11_FILL_SOLID;
+			rs.CullMode = D3D11_CULL_BACK;
+			rs.FrontCounterClockwise = TRUE;
+			rs.DepthClipEnable = TRUE;
+			(void)device->CreateRasterizerState(&rs, rsStateSolid_.put());
+
+			rs.CullMode = D3D11_CULL_NONE;
+			(void)device->CreateRasterizerState(&rs, rsStateDoubleSided_.put());
+		}
+
+		if (!linearSampler_ || !anisoWrapSampler_) {
+			D3D11_SAMPLER_DESC sd{};
+			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.MaxAnisotropy = 1u;
+			sd.MinLOD = 0.0f;
+			sd.MaxLOD = D3D11_FLOAT32_MAX;
+			(void)device->CreateSamplerState(&sd, linearSampler_.put());
+
+			sd.Filter = D3D11_FILTER_ANISOTROPIC;
+			sd.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+			sd.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+			sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+			sd.MipLODBias = -0.5f;
+			sd.MaxAnisotropy = 8u;
+			sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+			(void)device->CreateSamplerState(&sd, anisoWrapSampler_.put());
+		}
+
+		// Create 4-byte total visible counter + 3-slot staging ring for zero-stall 2-frame async readback.
+		if (!totalVisibleBuf_) {
+			try {
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = sizeof(std::uint32_t);
+				bd.Usage = D3D11_USAGE_DEFAULT;
+				bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+				totalVisibleBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticTotalVisible");
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = DXGI_FORMAT_R32_TYPELESS;
+				ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				ud.Buffer.FirstElement = 0u;
+				ud.Buffer.NumElements = 1u;
+				ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+				totalVisibleBuf_->CreateUAV(ud);
+			} catch (...) {
+				logger::error("[StreamLOD] Failed to create StaticTotalVisible counter buffer");
+				totalVisibleBuf_.reset();
+			}
+		}
+
+		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+			visibilityCopied_[i].Create(device);
+			if (!readbackStaging_[i]) {
+				D3D11_BUFFER_DESC sbd{};
+				sbd.ByteWidth = sizeof(std::uint32_t);
+				sbd.Usage = D3D11_USAGE_STAGING;
+				sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				if (SUCCEEDED(device->CreateBuffer(&sbd, nullptr, readbackStaging_[i].put())) && readbackStaging_[i]) {
+					Util::SetResourceName(readbackStaging_[i].get(), "StreamLOD::StaticVisReadbackStaging");
+				}
+			}
+			readbackWritten_[i] = false;
+		}
+		readbackRingIdx_ = 0u;
+
+		initialized_ = (staticCullParamsCB_ != nullptr &&
+						staticDrawParamsCB_ != nullptr &&
+						staticFrameParamsCB_ != nullptr &&
+						finalizeParamsCB_ != nullptr &&
+						totalVisibleBuf_ != nullptr &&
+						fallbackDiffuseSRV_ != nullptr &&
+						fallbackFlatNormalSRV_ != nullptr &&
+						fallbackBlackSRV_ != nullptr);
+	}
+
+	void GpuStaticObjectManager::ClearPixelShaderCache()
+	{
+		if (staticPSDeferred_) {
+			staticPSDeferred_->Release();
+			staticPSDeferred_ = nullptr;
+		}
+		if (staticPSDeferredOpaque_) {
+			staticPSDeferredOpaque_->Release();
+			staticPSDeferredOpaque_ = nullptr;
+		}
+		if (staticPSDeferredBatched_) {
+			staticPSDeferredBatched_->Release();
+			staticPSDeferredBatched_ = nullptr;
+		}
+		if (staticPSForward_) {
+			staticPSForward_->Release();
+			staticPSForward_ = nullptr;
+		}
+		if (staticPSForwardOpaque_) {
+			staticPSForwardOpaque_->Release();
+			staticPSForwardOpaque_ = nullptr;
+		}
+		if (staticPSForwardBatched_) {
+			staticPSForwardBatched_->Release();
+			staticPSForwardBatched_ = nullptr;
+		}
+		if (staticPSDepth_) {
+			staticPSDepth_->Release();
+			staticPSDepth_ = nullptr;
+		}
+	}
+
+	void GpuStaticObjectManager::ClearShaderCache()
+	{
+		meshCompactor_.ClearShaderCache();
+		if (cullCSStandardZ_) {
+			cullCSStandardZ_->Release();
+			cullCSStandardZ_ = nullptr;
+		}
+		if (cullCSReverseZ_) {
+			cullCSReverseZ_->Release();
+			cullCSReverseZ_ = nullptr;
+		}
+		if (finalizeCS_) {
+			finalizeCS_->Release();
+			finalizeCS_ = nullptr;
+		}
+		if (staticVSForward_) {
+			staticVSForward_->Release();
+			staticVSForward_ = nullptr;
+		}
+		if (staticVSDeferred_) {
+			staticVSDeferred_->Release();
+			staticVSDeferred_ = nullptr;
+		}
+		if (staticVSDepthAlpha_) {
+			staticVSDepthAlpha_->Release();
+			staticVSDepthAlpha_ = nullptr;
+		}
+		if (staticVSDepthNull_) {
+			staticVSDepthNull_->Release();
+			staticVSDepthNull_ = nullptr;
+		}
+		if (staticVSDepthCompacted_) {
+			staticVSDepthCompacted_->Release();
+			staticVSDepthCompacted_ = nullptr;
+		}
+		if (staticVSForwardBatched_) {
+			staticVSForwardBatched_->Release();
+			staticVSForwardBatched_ = nullptr;
+		}
+		if (staticVSDeferredBatched_) {
+			staticVSDeferredBatched_->Release();
+			staticVSDeferredBatched_ = nullptr;
+		}
+		ClearPixelShaderCache();
+	}
+
+	void GpuStaticObjectManager::PauseForCacheClear()
+	{
+		generation_.fetch_add(1u, std::memory_order_acq_rel);
+		lane_.PauseAndDrain();
+		std::scoped_lock lk(queueMutex_);
+		prepareQueue_.clear();
+		uploadQueue_.clear();
+		failedQueue_.clear();
+	}
+
+	void GpuStaticObjectManager::ClearMaterialArrays()
+	{
+		materialArrays_.clear();
+		materialArrayKeyToIdx_.clear();
+		srvToMaterialArraySlice_.clear();
+		materialArrayVramBytes_ = 0u;
+		materialArrayBucketsStat_.store(0u, std::memory_order_relaxed);
+		materialArrayVramBytesStat_.store(0u, std::memory_order_relaxed);
+		for (auto& sub : residentSubmeshes_)
+			sub.materialArrayState = 0u;
+	}
+
+	void GpuStaticObjectManager::Release()
+	{
+		lane_.PauseAndDrain();
+		ClearShaderCache();
+
+		{
+			std::scoped_lock lk(queueMutex_);
+			prepareQueue_.clear();
+			uploadQueue_.clear();
+			failedQueue_.clear();
+		}
+
+		variants_.clear();
+		variantClusters_.clear();
+		spatialCells_.clear();
+		cellVariantIds_.clear();
+		inRangeIds_.clear();
+		residentVariantIds_.clear();
+		for (auto& b : drawBuckets_) {
+			b.clear();
+		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
+		freeBuckets_.clear();
+		freeVisibleSpans_.clear();
+		ClearMegaPools();
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		loggedMissingDiffuses_.clear();
+
+		residentSubmeshes_.clear();
+		textureUsage_.Clear();
+		privateTextureCache_.Clear();
+		ClearMaterialArrays();
+		batchedMaterialsBuf_.reset();
+		batchedMaterialsCapacity_ = 0u;
+		batchGroupsScratch_.clear();
+		groupMaxChunksScratch_.clear();
+		noNormalEntriesScratch_.clear();
+		colorGroupsScratch_.clear();
+		colorGroupIndicesScratch_.clear();
+		batchedMaterialsCPU_.clear();
+		compactCandidatesScratch_.clear();
+		compactGroupRangesScratch_.clear();
+		for (auto& fb : fallbackOpaqueScratch_) {
+			fb.clear();
+		}
+		meshCompactor_.Release();
+		bucketsCPU_.clear();
+		submeshDescsCPU_.clear();
+		submeshDrawParamsCPU_.clear();
+		uploadedDrawSlots_ = 0;
+		enableParentLinks_.clear();
+		visibilityBitsCPU_.clear();
+		bucketZeroStreak_.clear();
+		fullDetailZeroStreak_.clear();
+		motionEmpty_.clear();
+		bucketLastVisibleFrame_.clear();
+
+		instancesBuf_.reset();
+		bucketsBuf_.reset();
+		visibleIndicesBuf_.reset();
+		modelCountsBuf_.reset();
+		totalVisibleBuf_.reset();
+		submeshDescsBuf_.reset();
+		indirectArgsBuf_.reset();
+		drawPages_.clear();
+		visibilityBitsBuf_.reset();
+
+		staticCullParamsCB_.reset();
+		staticDrawParamsCB_.reset();
+		staticFrameParamsCB_.reset();
+		finalizeParamsCB_.reset();
+
+		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+			readbackStaging_[i] = nullptr;
+			readbackWritten_[i] = false;
+			visibilityCopied_[i] = {};
+			bucketReadbackStaging_[i] = nullptr;
+			bucketReadbackMeta_[i] = {};
+		}
+		readbackRingIdx_ = 0u;
+		lastPrimaryCullConfigHash_ = 0u;
+		lastReadbackConfigHash_ = 0u;
+		primaryFullDetailHash_ = readbackFullDetailHash_ = 0u;
+		motionCoverageValid_ = false;
+		hasPrevCullPose_ = false;
+		rapidMotionUntilFrame_ = 0u;
+		bucketZeroCacheValid_ = false;
+		enableParentRevision_ = 0u;
+		renderFrame_ = 0u;
+
+		rsStateSolid_ = nullptr;
+		rsStateDoubleSided_ = nullptr;
+		anisoWrapSampler_ = nullptr;
+		linearSampler_ = nullptr;
+		fallbackDiffuseSRV_ = nullptr;
+		fallbackFlatNormalSRV_ = nullptr;
+		fallbackFlatNormalArraySRV_ = nullptr;
+		fallbackBlackSRV_ = nullptr;
+
+		vfs_.reset();
+		pbrCatalog_.reset();
+		textureSets_.reset();
+
+		instanceCount_ = 0u;
+		modelCount_ = 0u;
+		bucketCapacity_ = 0u;
+		visiblePoolCapacity_ = 0u;
+		submeshArgsCapacity_ = 0u;
+		activeSubmeshCount_ = 0u;
+		tickFrame_ = 0u;
+		lastSpatialScanFrame_ = 0u;
+		hasScannedCamera_ = false;
+		hasMoreInRangeToLoad_ = false;
+		drawParamsAppendSupported_ = false;
+		activeSubmeshesDirty_ = false;
+		constantBufferOffsettingSupported_ = false;
+		warnedDrawParamsBufFail_ = false;
+		enableParentPollCursor_ = 0u;
+		enableParentNeedsInitialSync_ = false;
+		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
+		visibleReadbackValid_.store(false, std::memory_order_relaxed);
+		inRangeVariants_.store(0u, std::memory_order_relaxed);
+		evictedModels_.store(0u, std::memory_order_relaxed);
+		missingDiffuseTextures_.store(0u, std::memory_order_relaxed);
+		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
+		lastEmptyDrawsSkipped_.store(0u, std::memory_order_relaxed);
+		lastDepthOpaqueDraws_.store(0u, std::memory_order_relaxed);
+		lastDepthAlphaDraws_.store(0u, std::memory_order_relaxed);
+		lastDepthCompactedSlots_.store(0u, std::memory_order_relaxed);
+		lastColorDraws_.store(0u, std::memory_order_relaxed);
+		lastColorBatchedDraws_.store(0u, std::memory_order_relaxed);
+		lastColorBatchedSlots_.store(0u, std::memory_order_relaxed);
+		initialized_ = false;
+	}
+
+	// ============================================================================
+	// Lazy Shader Compilation
+	// ============================================================================
+
+	ID3D11ComputeShader* GpuStaticObjectManager::GetCullCS(bool reverseZ)
+	{
+		ID3D11ComputeShader*& slot = reverseZ ? cullCSReverseZ_ : cullCSStandardZ_;
+		if (!slot) {
+			std::vector<std::pair<const char*, const char*>> defines;
+			if (reverseZ) {
+				defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
+			}
+			slot = static_cast<ID3D11ComputeShader*>(
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\CullStatics.cs.hlsl", defines, "cs_5_0"));
+			if (!slot) {
+				logger::error("[StreamLOD] Failed to compile CullStatics.cs.hlsl (reverseZ={})", reverseZ);
+			}
+		}
+		return slot;
+	}
+
+	ID3D11ComputeShader* GpuStaticObjectManager::GetFinalizeCS()
+	{
+		if (!finalizeCS_) {
+			finalizeCS_ = static_cast<ID3D11ComputeShader*>(
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\FinalizeMesh3DArgs.cs.hlsl", {}, "cs_5_0"));
+			if (!finalizeCS_) {
+				logger::error("[StreamLOD] Failed to compile FinalizeMesh3DArgs.cs.hlsl for M3 statics");
+			}
+		}
+		return finalizeCS_;
+	}
+
+	ID3D11VertexShader* GpuStaticObjectManager::GetStaticVS(StaticVsKind kind)
+	{
+		ID3D11VertexShader** slotPtr = &staticVSForward_;
+		std::vector<std::pair<const char*, const char*>> defines;
+		const char* label = "forward";
+		switch (kind) {
+		case StaticVsKind::Deferred:
+			slotPtr = &staticVSDeferred_;
+			defines.push_back({ "DEFERRED", "1" });
+			label = "deferred";
+			break;
+		case StaticVsKind::DepthAlpha:
+			slotPtr = &staticVSDepthAlpha_;
+			defines.push_back({ "DEPTH_ONLY", "1" });
+			label = "depth_alpha";
+			break;
+		case StaticVsKind::DepthNull:
+			slotPtr = &staticVSDepthNull_;
+			defines.push_back({ "DEPTH_NULL_VS", "1" });
+			label = "depth_null";
+			break;
+		case StaticVsKind::DepthCompacted:
+			slotPtr = &staticVSDepthCompacted_;
+			defines.push_back({ "DEPTH_COMPACTED_VS", "1" });
+			label = "depth_compacted";
+			break;
+		case StaticVsKind::ForwardBatched:
+			slotPtr = &staticVSForwardBatched_;
+			defines.push_back({ "BATCHED_ARRAY", "1" });
+			defines.push_back({ "STATIC_NO_DISCARD", "1" });
+			label = "forward_batched";
+			break;
+		case StaticVsKind::DeferredBatched:
+			slotPtr = &staticVSDeferredBatched_;
+			defines.push_back({ "DEFERRED", "1" });
+			defines.push_back({ "BATCHED_ARRAY", "1" });
+			defines.push_back({ "STATIC_NO_DISCARD", "1" });
+			label = "deferred_batched";
+			break;
+		case StaticVsKind::Forward:
+		default:
+			break;
+		}
+		if (!*slotPtr) {
+			const bool optional = kind == StaticVsKind::DepthCompacted ||
+			                      kind == StaticVsKind::ForwardBatched || kind == StaticVsKind::DeferredBatched;
+			constexpr auto path = L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl";
+			auto& programs = streamlod::host::ShaderPrograms();
+			*slotPtr = static_cast<ID3D11VertexShader*>(optional ?
+					programs.TryGet(path, defines, "vs_5_0") :
+					programs.Require(path, defines, "vs_5_0"));
+			if (!*slotPtr && !optional) {
+				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl ({} vs_5_0)", label);
+			}
+		}
+		return *slotPtr;
+	}
+
+	ID3D11PixelShader* GpuStaticObjectManager::GetStaticBatchedPS(bool deferredPass, bool reverseZ)
+	{
+		if (cachedPSReverseZ_ != reverseZ) {
+			ClearPixelShaderCache();
+			cachedPSReverseZ_ = reverseZ;
+		}
+		ID3D11PixelShader*& slot = deferredPass ? staticPSDeferredBatched_ : staticPSForwardBatched_;
+		if (!slot) {
+			std::vector<std::pair<const char*, const char*>> defines;
+			streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
+			defines.push_back({ "STATIC_NO_DISCARD", "1" });
+			defines.push_back({ "BATCHED_ARRAY", "1" });
+			slot = static_cast<ID3D11PixelShader*>(
+				streamlod::host::ShaderPrograms().TryGet(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+		}
+		return slot;
+	}
+
+	ID3D11PixelShader* GpuStaticObjectManager::GetStaticPS(bool deferredPass, bool reverseZ, bool opaqueNoDiscard)
+	{
+		if (cachedPSReverseZ_ != reverseZ) {
+			ClearPixelShaderCache();
+			cachedPSReverseZ_ = reverseZ;
+		}
+		ID3D11PixelShader*& slot = deferredPass ? (opaqueNoDiscard ? staticPSDeferredOpaque_ : staticPSDeferred_) : (opaqueNoDiscard ? staticPSForwardOpaque_ : staticPSForward_);
+		if (!slot) {
+			std::vector<std::pair<const char*, const char*>> defines;
+			streamlod::host::AppendHostShaderDefines(defines, deferredPass, reverseZ);
+			if (opaqueNoDiscard) {
+				defines.push_back({ "STATIC_NO_DISCARD", "1" });
+			}
+			slot = static_cast<ID3D11PixelShader*>(
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+			if (!slot) {
+				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (ps_5_0, deferred={}, reverseZ={}, opaque={})",
+					deferredPass, reverseZ, opaqueNoDiscard);
+			}
+		}
+		return slot;
+	}
+
+	ID3D11PixelShader* GpuStaticObjectManager::GetStaticDepthPS(bool reverseZ)
+	{
+		if (cachedPSReverseZ_ != reverseZ) {
+			ClearPixelShaderCache();
+			cachedPSReverseZ_ = reverseZ;
+		}
+		if (!staticPSDepth_) {
+			std::vector<std::pair<const char*, const char*>> defines;
+			defines.push_back({ "DEPTH_ONLY", "1" });
+			if (reverseZ) {
+				defines.push_back({ "STREAMLOD_REVERSE_Z", "1" });
+			}
+			staticPSDepth_ = static_cast<ID3D11PixelShader*>(
+				streamlod::host::ShaderPrograms().Require(L"Data\\Shaders\\StreamLOD\\StaticObject3D.hlsl", defines, "ps_5_0"));
+			if (!staticPSDepth_) {
+				logger::error("[StreamLOD] Failed to compile StaticObject3D.hlsl (DEPTH_ONLY ps_5_0, reverseZ={})", reverseZ);
+			}
+		}
+		return staticPSDepth_;
+	}
+
+	// ============================================================================
+	// GPU Buffer Allocation
+	// ============================================================================
+
+	bool GpuStaticObjectManager::AllocatePerWorldspaceBuffers(
+		ID3D11Device* device,
+		std::span<const GpuStaticInstanceData> instances,
+		std::uint32_t modelCount,
+		std::uint32_t bucketCount,
+		std::uint32_t totalVisibleCapacity,
+		bool allocateVisibilityBits)
+	{
+		if (!device || instances.empty() || modelCount == 0u || bucketCount == 0u || totalVisibleCapacity == 0u) {
+			return false;
+		}
+
+		const std::uint32_t instCount = static_cast<std::uint32_t>(instances.size());
+		bucketsCPU_.assign(modelCount, GpuStaticModelBucket{});
+
+		instancesBuf_.reset();
+		bucketsBuf_.reset();
+		visibleIndicesBuf_.reset();
+		modelCountsBuf_.reset();
+		visibilityBitsBuf_.reset();
+		instanceCount_ = 0u;
+		modelCount_ = 0u;
+		bucketCapacity_ = 0u;
+
+		try {
+			// 1. BuildIndex has already packed each rotation for CullStatics and the VS.
+			{
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = instCount * static_cast<UINT>(sizeof(GpuStaticInstanceData));
+				bd.Usage = D3D11_USAGE_DEFAULT;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.StructureByteStride = sizeof(GpuStaticInstanceData);
+				D3D11_SUBRESOURCE_DATA initData{ instances.data(), 0u, 0u };
+				instancesBuf_ = std::make_unique<Buffer>(bd, &initData, "StreamLOD::StaticInstances");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sd.Buffer.NumElements = instCount;
+				instancesBuf_->CreateSRV(sd);
+			}
+
+			// 2. Per-model 32-byte bucket metadata table (DYNAMIC SRV)
+			{
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = modelCount * static_cast<UINT>(sizeof(GpuStaticModelBucket));
+				bd.Usage = D3D11_USAGE_DYNAMIC;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.StructureByteStride = sizeof(GpuStaticModelBucket);
+				bucketsBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticBuckets");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sd.Buffer.NumElements = modelCount;
+				bucketsBuf_->CreateSRV(sd);
+			}
+
+			// 3. Shared compacted visible-instance index pool across all static buckets (SRV + UAV)
+			{
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = totalVisibleCapacity * static_cast<UINT>(sizeof(std::uint32_t));
+				bd.Usage = D3D11_USAGE_DEFAULT;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.StructureByteStride = sizeof(std::uint32_t);
+				visibleIndicesBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticVisibleIndices");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sd.Buffer.NumElements = totalVisibleCapacity;
+				visibleIndicesBuf_->CreateSRV(sd);
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = DXGI_FORMAT_UNKNOWN;
+				ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				ud.Buffer.NumElements = totalVisibleCapacity;
+				visibleIndicesBuf_->CreateUAV(ud);
+			}
+
+			// 4. Per-bucket 3-tier atomic visible instance counters (raw ByteAddressBuffer SRV + UAV):
+			//    bucketIndex * 3 + 0 = Near LOD0, +1 = Mid LOD1, +2 = Ultra-Far LOD2.
+			{
+				const std::uint32_t counterCount = bucketCount * kStaticLodTierCount;
+				// One additional flag per model and a layout marker. The indirect
+				// draw kernels only consume the original three counts per model.
+				const std::uint32_t bufferWords = counterCount + bucketCount + 1u;
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = bufferWords * static_cast<UINT>(sizeof(std::uint32_t));
+				bd.Usage = D3D11_USAGE_DEFAULT;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+				modelCountsBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticModelCounts");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_R32_TYPELESS;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+				sd.BufferEx.FirstElement = 0u;
+				sd.BufferEx.NumElements = bufferWords;
+				sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+				modelCountsBuf_->CreateSRV(sd);
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = DXGI_FORMAT_R32_TYPELESS;
+				ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				ud.Buffer.FirstElement = 0u;
+				ud.Buffer.NumElements = bufferWords;
+				ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+				modelCountsBuf_->CreateUAV(ud);
+
+				// 4b. 3-slot staging ring for zero-stall per-bucket 3-tier visibility count readback
+				//     (only bucketCount * 3 * 4 bytes = ~12 KB at 1024 models) to eliminate empty indirect draws.
+				D3D11_BUFFER_DESC sbd{};
+				sbd.ByteWidth = bufferWords * static_cast<UINT>(sizeof(std::uint32_t));
+				sbd.Usage = D3D11_USAGE_STAGING;
+				sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+					bucketReadbackStaging_[i] = nullptr;
+					bucketReadbackMeta_[i] = {};
+					if (SUCCEEDED(device->CreateBuffer(&sbd, nullptr, bucketReadbackStaging_[i].put())) && bucketReadbackStaging_[i]) {
+						Util::SetResourceName(bucketReadbackStaging_[i].get(), "StreamLOD::StaticBucketReadbackStaging");
+					}
+				}
+				bucketZeroStreak_.assign(counterCount, 0u);
+				fullDetailZeroStreak_.assign(bucketCount, 0u);
+				motionEmpty_.assign(bucketCount, 0u);
+				motionCoverageValid_ = false;
+				bucketLastVisibleFrame_.assign(counterCount, 0u);
+				bucketZeroCacheValid_ = false;
+			}
+
+			// 5. Optional runtime EnableParent visibility bitset (1 bit per static instance, default all 1)
+			if (allocateVisibilityBits) {
+				const std::uint32_t wordCount = (instCount + 31u) / 32u;
+				visibilityBitsCPU_.assign(wordCount, 0xFFFFFFFFu);
+
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = wordCount * static_cast<UINT>(sizeof(std::uint32_t));
+				bd.Usage = D3D11_USAGE_DYNAMIC;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.StructureByteStride = sizeof(std::uint32_t);
+				D3D11_SUBRESOURCE_DATA initData{ visibilityBitsCPU_.data(), 0u, 0u };
+				visibilityBitsBuf_ = std::make_unique<Buffer>(bd, &initData, "StreamLOD::StaticEnableVisibilityBits");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sd.Buffer.NumElements = wordCount;
+				visibilityBitsBuf_->CreateSRV(sd);
+			} else {
+				visibilityBitsCPU_.clear();
+			}
+		} catch (...) {
+			logger::error("[StreamLOD] Failed to allocate Milestone 3 static object GPU buffers ({} instances)", instCount);
+			instancesBuf_.reset();
+			bucketsBuf_.reset();
+			visibleIndicesBuf_.reset();
+			modelCountsBuf_.reset();
+			visibilityBitsBuf_.reset();
+			return false;
+		}
+
+		instanceCount_ = instCount;
+		modelCount_ = modelCount;
+		bucketCapacity_ = bucketCount;
+		visiblePoolCapacity_ = totalVisibleCapacity;
+		bucketsDirty_ = true;
+		return true;
+	}
+
+	bool GpuStaticObjectManager::GrowVisibleIndicesBuffer(ID3D11Device* device, std::uint32_t newCapacity)
+	{
+		if (!device || newCapacity <= visiblePoolCapacity_) {
+			return visibleIndicesBuf_ != nullptr;
+		}
+
+		const std::uint32_t alignedCap = std::min<std::uint32_t>(
+			16u * 1024u * 1024u,
+			std::max<std::uint32_t>(newCapacity, visiblePoolCapacity_ + visiblePoolCapacity_ / 2u));
+		if (alignedCap <= visiblePoolCapacity_) {
+			return false;
+		}
+
+		try {
+			D3D11_BUFFER_DESC bd{};
+			bd.ByteWidth = alignedCap * static_cast<UINT>(sizeof(std::uint32_t));
+			bd.Usage = D3D11_USAGE_DEFAULT;
+			bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+			bd.StructureByteStride = sizeof(std::uint32_t);
+			auto grown = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticVisibleIndices");
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = DXGI_FORMAT_UNKNOWN;
+			sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+			sd.Buffer.NumElements = alignedCap;
+			grown->CreateSRV(sd);
+
+			D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+			ud.Format = DXGI_FORMAT_UNKNOWN;
+			ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			ud.Buffer.NumElements = alignedCap;
+			grown->CreateUAV(ud);
+
+			const std::uint32_t oldCap = visiblePoolCapacity_;
+			visibleIndicesBuf_ = std::move(grown);
+			visiblePoolCapacity_ = alignedCap;
+			FreeVisibleRange(oldCap, alignedCap - oldCap);
+			return true;
+		} catch (...) {
+			logger::error("[StreamLOD] Failed to grow StaticVisibleIndices pool to {} slots", alignedCap);
+			return false;
+		}
+	}
+
+	bool GpuStaticObjectManager::EnsureSubmeshArgsBuffers(ID3D11Device* device, std::uint32_t neededDrawSlots)
+	{
+		if (!device || neededDrawSlots == 0u) {
+			return false;
+		}
+		if (neededDrawSlots <= submeshArgsCapacity_ && submeshDescsBuf_ && indirectArgsBuf_) {
+			return true;
+		}
+
+		const std::uint32_t minCap = ((neededDrawSlots + 63u) / 64u) * 64u;
+		const std::uint32_t grownCap = (submeshArgsCapacity_ > 0u) ? (((submeshArgsCapacity_ + submeshArgsCapacity_ / 2u) + 63u) / 64u) * 64u : 256u;
+		const std::uint32_t newCap = std::max<std::uint32_t>(minCap, grownCap);
+		submeshDescsBuf_.reset();
+		indirectArgsBuf_.reset();
+		submeshArgsCapacity_ = 0u;
+
+		try {
+			{
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = newCap * static_cast<UINT>(sizeof(SubmeshArgDesc));
+				bd.Usage = D3D11_USAGE_DYNAMIC;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.StructureByteStride = sizeof(SubmeshArgDesc);
+				submeshDescsBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticSubmeshDescs");
+
+				D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+				sd.Format = DXGI_FORMAT_UNKNOWN;
+				sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sd.Buffer.NumElements = newCap;
+				submeshDescsBuf_->CreateSRV(sd);
+			}
+
+			{
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = newCap * 20u;  // 5 uints = 20 bytes per DrawIndexedInstancedIndirect
+				bd.Usage = D3D11_USAGE_DEFAULT;
+				bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+				indirectArgsBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::StaticIndirectArgs");
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+				ud.Format = DXGI_FORMAT_R32_TYPELESS;
+				ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				ud.Buffer.FirstElement = 0u;
+				ud.Buffer.NumElements = newCap * 5u;
+				ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+				indirectArgsBuf_->CreateUAV(ud);
+			}
+		} catch (...) {
+			logger::error("[StreamLOD] Failed to allocate static object indirect-args buffers ({} draw slots)", newCap);
+			submeshDescsBuf_.reset();
+			indirectArgsBuf_.reset();
+			return false;
+		}
+
+		submeshArgsCapacity_ = newCap;
+		submeshDescsDirty_ = true;
+		return true;
+	}
+
+	bool GpuStaticObjectManager::EnsureSubmeshDrawParamsBuffer(ID3D11Device* device, std::uint32_t neededDrawSlots)
+	{
+		if (!constantBufferOffsettingSupported_ || !device || neededDrawSlots == 0u) {
+			return false;
+		}
+		const std::size_t needed = (neededDrawSlots + kDrawPageSlots - 1) / kDrawPageSlots;
+		while (drawPages_.size() < needed) {
+			D3D11_BUFFER_DESC bd{};
+			bd.ByteWidth = static_cast<UINT>(kDrawPageSlots * sizeof(StaticDrawParamsSlot));
+			bd.Usage = D3D11_USAGE_DYNAMIC;
+			bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+			DrawPage page;
+			if (FAILED(device->CreateBuffer(&bd, nullptr, page.buffer.put())) || !page.buffer) {
+				if (!warnedDrawParamsBufFail_) {
+					warnedDrawParamsBufFail_ = true;
+					logger::warn("[StreamLOD] Failed to allocate StaticDrawParams page, falling back to per-draw CB");
+				}
+				return false;
+			}
+			Util::SetResourceName(page.buffer.get(), "StreamLOD::StaticSubmeshDrawParamsTable");
+			drawPages_.push_back(std::move(page));
+		}
+		return true;
+	}
+
+	void GpuStaticObjectManager::InvalidateDrawPages()
+	{
+		uploadedDrawSlots_ = 0;
+		for (auto& page : drawPages_)
+			page.uploaded = 0;
+	}
+
+	void GpuStaticObjectManager::InvalidateSubmesh(std::uint32_t slot)
+	{
+		// Discard both sides of a swap removal, including a popped tail.
+		// The GPU can still be reading those slots when the CPU reuses them.
+		const std::size_t first = slot * kStaticLodTierCount;
+		const std::size_t last = (first + kStaticLodTierCount - 1) / kDrawPageSlots;
+		for (std::size_t p = first / kDrawPageSlots; p <= last && p < drawPages_.size(); ++p)
+			drawPages_[p].uploaded = 0;
+		uploadedDrawSlots_ = 0;
+	}
+
+	void GpuStaticObjectManager::UploadBucketsBuffer(ID3D11DeviceContext* ctx)
+	{
+		if (!bucketsDirty_ || !ctx || !bucketsBuf_ || bucketsCPU_.empty()) {
+			return;
+		}
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(bucketsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+			std::memcpy(mapped.pData, bucketsCPU_.data(), bucketsCPU_.size() * sizeof(GpuStaticModelBucket));
+			ctx->Unmap(bucketsBuf_->resource.get(), 0u);
+			bucketsDirty_ = false;
+		}
+	}
+
+	void GpuStaticObjectManager::UploadSubmeshDescsBuffer(ID3D11DeviceContext* ctx)
+	{
+		if (!submeshDescsDirty_ || !ctx || !submeshDescsBuf_ || submeshDescsCPU_.empty()) {
+			return;
+		}
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (SUCCEEDED(ctx->Map(submeshDescsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+			const std::size_t copyCount = std::min<std::size_t>(submeshDescsCPU_.size(), submeshArgsCapacity_);
+			std::memcpy(mapped.pData, submeshDescsCPU_.data(), copyCount * sizeof(SubmeshArgDesc));
+			ctx->Unmap(submeshDescsBuf_->resource.get(), 0u);
+			submeshDescsDirty_ = false;
+		}
+	}
+
+	void GpuStaticObjectManager::UploadSubmeshDrawParamsBuffer(ID3D11DeviceContext* ctx)
+	{
+		const auto count = submeshDrawParamsCPU_.size();
+		if (count == uploadedDrawSlots_ || !count || !ctx || count > drawPages_.size() * kDrawPageSlots)
+			return;
+
+		// Bounded pages avoid recreating and recopying the whole table when
+		// streaming crosses a capacity boundary. Only append to unused slots.
+		for (std::size_t base = 0; base < count; base += kDrawPageSlots) {
+			auto& page = drawPages_[base / kDrawPageSlots];
+			const auto end = std::min(kDrawPageSlots, count - base);
+			if (page.uploaded == end)
+				continue;
+			std::size_t first = drawParamsAppendSupported_ && page.uploaded < end ? page.uploaded : 0;
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (first && FAILED(ctx->Map(page.buffer.get(), 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
+				drawParamsAppendSupported_ = false;
+				first = 0;
+			}
+			if (!first && FAILED(ctx->Map(page.buffer.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)))
+				return;
+
+			std::memcpy(static_cast<std::byte*>(mapped.pData) + first * sizeof(StaticDrawParamsSlot),
+				submeshDrawParamsCPU_.data() + base + first, (end - first) * sizeof(StaticDrawParamsSlot));
+			ctx->Unmap(page.buffer.get(), 0u);
+			page.uploaded = end;
+		}
+		uploadedDrawSlots_ = count;
+	}
+
+	// ============================================================================
+	// Worldspace Activation & Lightweight Spatial Index Construction
+	// ============================================================================
+
+	struct GpuStaticObjectManager::PreparedWorld
+	{
+		std::vector<GpuStaticInstanceData> placements;
+		std::vector<StaticEnableParentLink> links;
+		std::vector<WorldPlacement> hybridFires;
+		BosApplyStats bosStats{};
+		std::vector<StaticVariantRecord> variants;
+		std::vector<VariantCluster> variantClusters;
+		std::vector<SpatialCellEntry> spatialCells;
+		std::vector<std::uint32_t> cellVariantIds;
+
+		void BuildIndex(const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+			std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+			const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId);
+	};
+
+	GpuStaticObjectManager::NamedLods GpuStaticObjectManager::NamedLodsFor(
+		const VirtualFileSystem& vfs, const StaticObjectConfig& config)
+	{
+		if (!config.preferAuthoredLodMesh)
+			return {};
+		// Index DynDOLOD-style named LOD meshes once per VFS; models whose record names no LOD mesh look themselves up in it.
+		if (!namedLodIndex_ || namedLodIndexVfs_ != &vfs) {
+			const auto indexStart = std::chrono::steady_clock::now();
+			namedLodIndex_ = std::make_shared<const StreamLODNamedLod::NamedLodMeshIndex>(StreamLODNamedLod::NamedLodMeshIndex::Build(vfs));
+			namedLodIndexVfs_ = &vfs;
+			const double indexMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - indexStart).count();
+			logger::info("[StreamLOD] Named LOD index: {} models with name_lod meshes in the LOD folders ({:.1f} ms)", namedLodIndex_->Size(), indexMs);
+		}
+
+		return namedLodIndex_;
+	}
+
+	void GpuStaticObjectManager::PreparedWorld::BuildIndex(const std::vector<IndexedBaseModel>& allModels, const std::vector<StaticModelExtra>& staticExtras,
+		std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+		const RuleCatalog* rules, const NamedLods& namedLods, std::string_view worldspaceEditorId)
+	{
+		auto& instances = placements;
+		// Count placements and scale-weighted max radius per modelIndex across all active instances.
+		struct ModelTally
+		{
+			std::uint32_t count = 0;
+			float maxRadius = 0.0f;
+		};
+		std::unordered_map<std::uint32_t, ModelTally> modelCounts;
+		modelCounts.reserve(2048u);
+
+		for (const GpuStaticInstanceData& inst : instances) {
+			const std::uint32_t mIdx = inst.meta[0];
+			if (mIdx >= allModels.size()) {
+				continue;
+			}
+			auto& tally = modelCounts[mIdx];
+			++tally.count;
+			const float scaledRad = std::max(inst.rotXyzAndRadius[3] * std::max(inst.posAndScale[3], 0.01f), 32.0f);
+			auto& curMax = tally.maxRadius;
+			if (scaledRad > curMax) {
+				curMax = scaledRad;
+			}
+		}
+
+		// Deduplicate ALL qualifying unique variants in the worldspace (NO 2048 global cap!)
+		// by canonical variant key (modelPath + authored LOD + MODS alternate textures + snow).
+		variants.clear();
+		variants.reserve(modelCounts.size());
+		std::unordered_map<std::string, std::uint32_t> keyToVariantId;
+		keyToVariantId.reserve(modelCounts.size());
+		std::vector<std::uint32_t> modelIndexToVariantId(allModels.size(), kInvalidVariantId);
+
+		static const StaticModelExtra kEmptyExtra{};
+
+		for (const auto& [mIdx, tally] : modelCounts) {
+			const auto cnt = tally.count;
+			const IndexedBaseModel& m = allModels[mIdx];
+			if (m.modelPath.empty()) {
+				continue;
+			}
+			const StaticModelExtra& extra = (mIdx < staticExtras.size()) ? staticExtras[mIdx] : kEmptyExtra;
+			ResolvedRule resolvedRule{};
+			const ResolvedRule* rulePtr = nullptr;
+			if (rules && !rules->Empty()) {
+				RuleQuery rq{};
+				rq.modelPath = m.modelPath;
+				rq.editorId = m.editorId;
+				rq.worldspace = worldspaceEditorId;
+				rq.formId = m.baseFormId;
+				rq.kind = m.kind;
+				resolvedRule = rules->Evaluate(rq);
+				if (resolvedRule.matchedRuleCount > 0u) {
+					rulePtr = &resolvedRule;
+				}
+			}
+			if (!modelInfo[mIdx].Qualifies(m, extra, config.minStaticSpan, rulePtr)) {
+				continue;
+			}
+
+			float rad = tally.maxRadius;
+			if (m.localBounds.IsValid()) {
+				rad = std::max(rad, Length(m.localBounds.Extents()));
+			}
+
+			// The record's own LOD mesh (MNAM) wins; a DynDOLOD-style named one fills in where the record names none.
+			std::string namedLodMeshPath;
+			if (config.preferAuthoredLodMesh && extra.lodMeshPath.empty() && namedLods)
+				namedLodMeshPath = namedLods->Find(m.modelPath);
+			std::string varKey = BuildStaticVariantKey(m.modelPath, extra, config.preferAuthoredLodMesh, namedLodMeshPath);
+			auto [it, inserted] = keyToVariantId.emplace(std::move(varKey), static_cast<std::uint32_t>(variants.size()));
+			if (inserted) {
+				StaticVariantRecord vr{};
+				vr.variantId = it->second;
+				vr.modelPath = m.modelPath;
+				vr.extra = extra;
+				vr.namedLodMeshPath = std::move(namedLodMeshPath);
+				vr.targetModelIndices.push_back(mIdx);
+				vr.approxBoundRadius = std::max(rad, 32.0f);
+				vr.placementCount = cnt;
+				vr.hasDistantLod = extra.hasDistantLodFlag || !extra.lodMeshPath.empty();
+				if (rulePtr) {
+					vr.ruleForceInclude = rulePtr->forceInclude.value_or(false);
+					vr.ruleIsOccluder = rulePtr->isOccluder;
+					vr.ruleEmissiveScale = rulePtr->emissiveScale.value_or(1.0f);
+					vr.ruleDisableAnimation = rulePtr->disableAnimation.value_or(false);
+					vr.ruleSpinSpeed = rulePtr->spinSpeedRadPerSec;
+					vr.ruleSpinAxis = rulePtr->spinAxis;
+					vr.ruleSpinPivot = rulePtr->spinPivot;
+				}
+				variants.push_back(std::move(vr));
+			} else {
+				StaticVariantRecord& existing = variants[it->second];
+				existing.targetModelIndices.push_back(mIdx);
+				existing.approxBoundRadius = std::max(existing.approxBoundRadius, rad);
+				existing.placementCount += cnt;
+				existing.hasDistantLod = existing.hasDistantLod || extra.hasDistantLodFlag || !extra.lodMeshPath.empty();
+				if (rulePtr) {
+					existing.ruleForceInclude = existing.ruleForceInclude || rulePtr->forceInclude.value_or(false);
+					if (rulePtr->isOccluder.has_value())
+						existing.ruleIsOccluder = rulePtr->isOccluder;
+					if (rulePtr->emissiveScale.has_value())
+						existing.ruleEmissiveScale = *rulePtr->emissiveScale;
+					if (rulePtr->disableAnimation.has_value())
+						existing.ruleDisableAnimation = *rulePtr->disableAnimation;
+					if (rulePtr->spinSpeedRadPerSec.has_value())
+						existing.ruleSpinSpeed = rulePtr->spinSpeedRadPerSec;
+					if (rulePtr->spinAxis.has_value())
+						existing.ruleSpinAxis = rulePtr->spinAxis;
+					if (rulePtr->spinPivot.has_value())
+						existing.ruleSpinPivot = rulePtr->spinPivot;
+				}
+			}
+			modelIndexToVariantId[mIdx] = it->second;
+		}
+
+		if (variants.empty()) {
+			return;
+		}
+
+		for (auto& v : variants) {
+			v.desiredCapacity = std::clamp(v.placementCount, 4u, 32768u);
+			v.minInstanceScale = 1.0e6f;
+			v.maxInstanceScale = 0.01f;
+		}
+
+		// Build lightweight cache-friendly spatial index: sorted (cellY, cellX) -> contiguous variantId slice,
+		// tight per-variant 2x2-cell spatial clusters for zero-lag CPU frustum/active-cell/tier/pixel-size
+		// culling, and conservative per-variant world-space AABB + max world reach across all placements.
+		struct ClusterSample
+		{
+			std::uint64_t sortKey = 0u;
+			Aabb box{};
+			std::int16_t cx = 0;
+			std::int16_t cy = 0;
+		};
+
+		std::vector<std::pair<std::uint64_t, std::uint32_t>> cellVarPairs;
+		cellVarPairs.reserve(instances.size());
+		std::vector<ClusterSample> clusterSamples;
+		clusterSamples.reserve(instances.size());
+		for (const GpuStaticInstanceData& inst : instances) {
+			const std::uint32_t mIdx = inst.meta[0];
+			if (mIdx >= modelIndexToVariantId.size()) {
+				continue;
+			}
+			const std::uint32_t varId = modelIndexToVariantId[mIdx];
+			if (varId == kInvalidVariantId) {
+				continue;
+			}
+			StaticVariantRecord& vr = variants[varId];
+			const float scale = std::max(inst.posAndScale[3], 0.01f);
+			if (scale < vr.minInstanceScale) {
+				vr.minInstanceScale = scale;
+			}
+			if (scale > vr.maxInstanceScale) {
+				vr.maxInstanceScale = scale;
+			}
+			const float localReach = std::max(modelInfo[mIdx].cornerReach, std::max(inst.rotXyzAndRadius[3], 32.0f));
+			const float instReach = localReach * scale;
+			if (instReach > vr.maxWorldReach) {
+				vr.maxWorldReach = instReach;
+			}
+			if (instReach > vr.maxBoundRadius) {
+				vr.maxBoundRadius = instReach;
+			}
+			const float px = inst.posAndScale[0];
+			const float py = inst.posAndScale[1];
+			const float pz = inst.posAndScale[2];
+			if (!vr.hasFirstInst) {
+				vr.firstInstPos[0] = px;
+				vr.firstInstPos[1] = py;
+				vr.firstInstPos[2] = pz;
+				vr.firstInstRot[0] = inst.rotXyzAndRadius[0];
+				vr.firstInstRot[1] = inst.rotXyzAndRadius[1];
+				vr.firstInstRot[2] = inst.rotXyzAndRadius[2];
+				vr.firstInstScale = scale;
+				vr.hasFirstInst = true;
+			}
+			const Vec3 bMin{ px - instReach, py - instReach, pz - instReach };
+			const Vec3 bMax{ px + instReach, py + instReach, pz + instReach };
+			if (!vr.worldBoxValid) {
+				vr.worldBox.min = bMin;
+				vr.worldBox.max = bMax;
+				vr.worldBoxValid = true;
+			} else {
+				vr.worldBox.Expand(bMin);
+				vr.worldBox.Expand(bMax);
+			}
+
+			const std::int32_t cx = static_cast<std::int32_t>(std::floor(px * (1.0f / 4096.0f)));
+			const std::int32_t cy = static_cast<std::int32_t>(std::floor(py * (1.0f / 4096.0f)));
+			cellVarPairs.emplace_back(PackCellKey(cx, cy), varId);
+
+			ClusterSample cs{};
+			cs.sortKey = PackVariantTileKey(varId, FloorDiv2(cx), FloorDiv2(cy));
+			cs.box.min = bMin;
+			cs.box.max = bMax;
+			cs.cx = static_cast<std::int16_t>(std::clamp(cx, -32767, 32767));
+			cs.cy = static_cast<std::int16_t>(std::clamp(cy, -32767, 32767));
+			clusterSamples.push_back(cs);
+		}
+		SortPlacements(cellVarPairs, std::less<>{},
+			[](const auto& p) { return static_cast<std::uint32_t>(p.first >> 32u); },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.first); },
+			[](const auto& p) { return p.second; });
+		cellVarPairs.erase(std::unique(cellVarPairs.begin(), cellVarPairs.end()), cellVarPairs.end());
+
+		// Merge per-variant 2x2-cell samples into contiguous VariantCluster spans.
+		SortPlacements(clusterSamples,
+			[](const ClusterSample& a, const ClusterSample& b) { return a.sortKey < b.sortKey; },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 32u); },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey >> 16u) & 0xFFFFu; },
+			[](const auto& p) { return static_cast<std::uint32_t>(p.sortKey) & 0xFFFFu; });
+		variantClusters.clear();
+		variantClusters.reserve(std::min<std::size_t>(clusterSamples.size(), variants.size() * 16u + 256u));
+		std::size_t cIdx = 0u;
+		while (cIdx < clusterSamples.size()) {
+			const std::uint32_t varId = static_cast<std::uint32_t>(clusterSamples[cIdx].sortKey >> 32u);
+			const std::uint32_t firstCluster = static_cast<std::uint32_t>(variantClusters.size());
+			while (cIdx < clusterSamples.size() &&
+				   static_cast<std::uint32_t>(clusterSamples[cIdx].sortKey >> 32u) == varId) {
+				const std::uint64_t tileKey = clusterSamples[cIdx].sortKey;
+				VariantCluster vc{};
+				vc.box = clusterSamples[cIdx].box;
+				vc.minCellX = clusterSamples[cIdx].cx;
+				vc.maxCellX = clusterSamples[cIdx].cx;
+				vc.minCellY = clusterSamples[cIdx].cy;
+				vc.maxCellY = clusterSamples[cIdx].cy;
+				++cIdx;
+				while (cIdx < clusterSamples.size() && clusterSamples[cIdx].sortKey == tileKey) {
+					const ClusterSample& s = clusterSamples[cIdx];
+					vc.box.Expand(s.box.min);
+					vc.box.Expand(s.box.max);
+					if (s.cx < vc.minCellX)
+						vc.minCellX = s.cx;
+					if (s.cx > vc.maxCellX)
+						vc.maxCellX = s.cx;
+					if (s.cy < vc.minCellY)
+						vc.minCellY = s.cy;
+					if (s.cy > vc.maxCellY)
+						vc.maxCellY = s.cy;
+					++cIdx;
+				}
+				variantClusters.push_back(vc);
+			}
+			if (varId < variants.size()) {
+				variants[varId].firstCluster = firstCluster;
+				variants[varId].clusterCount = static_cast<std::uint32_t>(variantClusters.size()) - firstCluster;
+			}
+		}
+		clusterSamples.clear();
+		clusterSamples.shrink_to_fit();
+
+		spatialCells.clear();
+		cellVariantIds.clear();
+		cellVariantIds.reserve(cellVarPairs.size());
+		std::size_t idx = 0u;
+		while (idx < cellVarPairs.size()) {
+			const std::uint64_t key = cellVarPairs[idx].first;
+			const std::uint32_t firstVar = static_cast<std::uint32_t>(cellVariantIds.size());
+			while (idx < cellVarPairs.size() && cellVarPairs[idx].first == key) {
+				cellVariantIds.push_back(cellVarPairs[idx].second);
+				++idx;
+			}
+			SpatialCellEntry cell{};
+			cell.cellX = UnpackCellX(key);
+			cell.cellY = UnpackCellY(key);
+			cell.firstVariant = firstVar;
+			cell.variantCount = static_cast<std::uint32_t>(cellVariantIds.size()) - firstVar;
+			spatialCells.push_back(cell);
+		}
+
+		for (auto& v : variants)
+			v.isLandmark = IsLandmarkStaticModel(v.modelPath, v.extra, v.maxBoundRadius, v.ruleForceInclude);
+
+		// CPU bounds and reference transforms above need the original Euler
+		// angles and radius. The GPU needs only the quaternion from here on.
+		for (auto& instance : instances) {
+			auto& rot = instance.rotXyzAndRadius;
+			const auto q = EulerXyzToQuat(rot[0], rot[1], rot[2]);
+			std::copy(q.begin(), q.end(), std::begin(rot));
+		}
+	}
+
+	std::shared_ptr<GpuStaticObjectManager::PreparedWorld> GpuStaticObjectManager::PrepareWorldspace(
+		const WorldIndex& worldIndex, const WorldspaceSection& world,
+		std::span<const StaticModelInfo> modelInfo, const StaticObjectConfig& config,
+		SeasonalModels& seasonalModels, const BosWorldspaceEvaluator* bosEval,
+		const RuleCatalog* rules, const NamedLods& namedLods)
+	{
+		auto prepared = std::make_shared<PreparedWorld>();
+		const bool applyWinterDynamicSnow = seasonalModels.ApplyWinterSnow();
+		std::uint32_t seasonSwappedStatics = 0u;
+		std::uint32_t seasonRemovedStatics = 0u;
+		std::uint32_t winterDynamicSnowStatics = 0u;
+
+		auto& instances = prepared->placements;
+		instances.reserve(world.staticPlacements.size());
+		auto& epLinks = prepared->links;
+
+		for (const WorldPlacement& rawPl : world.staticPlacements) {
+			WorldPlacement pl = rawPl;
+			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+			if (IsParkedOutOfWorldPlacement(world, pl.position)) {
+				continue;
+			}
+			if (bosEval && !bosEval->Empty() && pl.modelIndex < worldIndex.models.size()) {
+				const FormId origBaseId = worldIndex.models[pl.modelIndex].baseFormId;
+				if (bosEval->Apply(pl, origBaseId, &prepared->bosStats) == BosPlacementOutcome::Removed) {
+					continue;
+				}
+			}
+			const auto target = seasonalModels.Resolve(pl.modelIndex);
+			if (!target) {
+				++seasonRemovedStatics;
+				continue;
+			}
+			const bool seasonalSwapped = *target != pl.modelIndex;
+			if (seasonalSwapped) {
+				pl.modelIndex = *target;
+				++seasonSwappedStatics;
+			}
+			if ((pl.flags & static_cast<std::uint16_t>(PlacementFlags::Deleted)) != 0u) {
+				continue;
+			}
+
+			const bool initDisabled =
+				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::InitiallyDisabled)) != 0u;
+			const bool isPersistent =
+				(pl.flags & static_cast<std::uint16_t>(PlacementFlags::Persistent)) != 0u;
+			if (initDisabled && pl.enableParentFormId == kInvalidFormId && !isPersistent) {
+				continue;
+			}
+			if (pl.modelIndex >= modelInfo.size()) {
+				continue;
+			}
+			const auto& info = modelInfo[pl.modelIndex];
+			if (info.hybridFire)
+				prepared->hybridFires.push_back(pl);
+			const bool isDoor = info.door || (pl.flags & static_cast<std::uint16_t>(PlacementFlags::IsDoor)) != 0u;
+			std::uint32_t instFlags = info.flags;
+			if (applyWinterDynamicSnow && !seasonalSwapped &&
+				(instFlags & static_cast<std::uint32_t>(InstanceFlags::DirectionalSnow)) == 0u &&
+				!isDoor && !info.excludeWinterSnow) {
+				instFlags |= InstanceFlags::DirectionalSnow;
+				++winterDynamicSnowStatics;
+			}
+
+			const std::uint32_t instIdx = static_cast<std::uint32_t>(instances.size());
+			const bool needsLivePoll =
+				pl.enableParentFormId != kInvalidFormId ||
+				(isPersistent && (initDisabled || isDoor));
+			if (needsLivePoll) {
+				instFlags |= InstanceFlags::HasEnableParent;
+				StaticEnableParentLink link{};
+				link.instanceIndex = instIdx;
+				link.refFormId = pl.refFormId;
+				link.enableParentFormId = pl.enableParentFormId;
+				link.opposite =
+					(pl.flags & static_cast<std::uint16_t>(PlacementFlags::EnableParentOpposite)) != 0u;
+				link.initiallyDisabled = initDisabled;
+				epLinks.push_back(link);
+			}
+
+			GpuStaticInstanceData gpu{};
+			gpu.posAndScale[0] = pl.position.x;
+			gpu.posAndScale[1] = pl.position.y;
+			gpu.posAndScale[2] = pl.position.z;
+			gpu.posAndScale[3] = std::max(pl.scale, 0.01f);
+
+			// Store RAW Skyrim REFR Euler XYZ radians for NiMatrix3::SetEulerAnglesXYZ (StreamLODRotateXYZ).
+			gpu.rotXyzAndRadius[0] = pl.rotation.x;
+			gpu.rotXyzAndRadius[1] = pl.rotation.y;
+			gpu.rotXyzAndRadius[2] = pl.rotation.z;
+			gpu.rotXyzAndRadius[3] = info.radius;
+
+			gpu.meta[0] = pl.modelIndex;
+			gpu.meta[1] = instFlags;
+			gpu.meta[2] = pl.modelIndex;
+			gpu.meta[3] = 0u;
+
+			gpu.colorAndFade[0] = 1.0f;
+			gpu.colorAndFade[1] = 1.0f;
+			gpu.colorAndFade[2] = 1.0f;
+			gpu.colorAndFade[3] = 1.0f;
+			instances.push_back(gpu);
+		}
+
+		if (seasonSwappedStatics > 0u || seasonRemovedStatics > 0u || winterDynamicSnowStatics > 0u) {
+			logger::info(
+				"[StreamLOD] M6 Seasons ({}): static objects swapped={}, removed={}, winterDynamicSnow={}",
+				SeasonDisplayName(seasonalModels.GetSeason()),
+				seasonSwappedStatics,
+				seasonRemovedStatics,
+				winterDynamicSnowStatics);
+		}
+
+		if (!instances.empty())
+			prepared->BuildIndex(worldIndex.models, worldIndex.staticExtras, modelInfo,
+				config, rules, namedLods, world.editorId);
+		return prepared;
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspace(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		const WorldIndex& worldIndex,
+		std::span<const StaticModelInfo> modelInfo,
+		WorldspaceId worldspaceId,
+		const StaticObjectConfig& config,
+		SeasonalModels& seasonalModels,
+		const BosWorldspaceEvaluator* bosEval,
+		BosApplyStats* outBosStats,
+		std::shared_ptr<const RuleCatalog> ruleCatalog,
+		const WorldspaceSection* worldspaceOverride,
+		std::vector<WorldPlacement>* hybridFires,
+		std::shared_ptr<PreparedWorld> prepared)
+	{
+		lane_.PauseAndDrain();
+		instanceCount_ = 0u;
+		bucketCapacity_ = 0u;
+		visiblePoolCapacity_ = 0u;
+		variants_.clear();
+		spatialCells_.clear();
+		cellVariantIds_.clear();
+		inRangeIds_.clear();
+		residentVariantIds_.clear();
+		for (auto& b : drawBuckets_) {
+			b.clear();
+		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
+		activeSubmeshCount_ = 0u;
+		freeBuckets_.clear();
+		freeVisibleSpans_.clear();
+		ClearMegaPools();
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		residentSubmeshes_.clear();
+		textureUsage_.Clear();
+		submeshDescsCPU_.clear();
+		submeshDrawParamsCPU_.clear();
+		InvalidateDrawPages();
+		enableParentLinks_.clear();
+		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
+		visibleReadbackValid_.store(false, std::memory_order_relaxed);
+		inRangeVariants_.store(0u, std::memory_order_relaxed);
+		evictedModels_.store(0u, std::memory_order_relaxed);
+		lastSubmittedDraws_.store(0u, std::memory_order_relaxed);
+
+		const WorldspaceSection* ws = worldspaceOverride ? worldspaceOverride : worldIndex.FindWorldspace(worldspaceId);
+		if (modelInfo.size() != worldIndex.models.size())
+			return false;
+		if (!ws || ws->staticPlacements.empty()) {
+			logger::info("[StreamLOD] Worldspace 0x{:08X} has no indexed M3 static objects", worldspaceId);
+			return false;
+		}
+
+		if (!device || !vfs)
+			return false;
+		if (!prepared)
+			prepared = PrepareWorldspace(worldIndex, *ws, modelInfo, config, seasonalModels, bosEval,
+				ruleCatalog.get(), NamedLodsFor(*vfs, config));
+		if (outBosStats)
+			*outBosStats = prepared->bosStats;
+		if (hybridFires)
+			*hybridFires = std::move(prepared->hybridFires);
+
+		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog), worldIndex.models.size(),
+			worldIndex.textureSets, *prepared, config, std::move(ruleCatalog));
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspaceInstances(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		const std::vector<IndexedBaseModel>& allModels,
+		const std::vector<StaticModelExtra>& staticExtras,
+		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
+		std::span<const GpuStaticInstanceData> instances,
+		const StaticObjectConfig& config)
+	{
+		if (!device || !vfs || allModels.empty() || instances.empty())
+			return false;
+		PreparedWorld prepared;
+		prepared.placements.assign(instances.begin(), instances.end());
+		prepared.BuildIndex(allModels, staticExtras, ClassifyStaticModels(allModels, staticExtras),
+			config, nullptr, NamedLodsFor(*vfs, config), {});
+		return BeginWorldspaceCommon(device, std::move(vfs), std::move(pbrCatalog),
+			allModels.size(), textureSets, prepared, config, nullptr);
+	}
+
+	bool GpuStaticObjectManager::BeginWorldspaceCommon(
+		ID3D11Device* device,
+		std::shared_ptr<const VirtualFileSystem> vfs,
+		std::shared_ptr<const TruePbrCatalog> pbrCatalog,
+		std::size_t modelCount,
+		const std::unordered_map<FormId, IndexedTextureSet>& textureSets,
+		PreparedWorld& prepared,
+		const StaticObjectConfig& config,
+		std::shared_ptr<const RuleCatalog> ruleCatalog)
+	{
+		const auto& instances = prepared.placements;
+		if (instances.empty() || prepared.variants.empty())
+			return false;
+
+		lane_.PauseAndDrain();
+		ruleCatalog_ = std::move(ruleCatalog);
+
+		config_ = config;
+		// 0 = Unlimited (up to 4096 resident static model variants); default 1024.
+		const std::uint32_t requestedMaxModels =
+			(config_.maxModels == 0u) ? 4096u : std::clamp(config_.maxModels, 16u, 4096u);
+		config_.maxUploadsPerFrame = std::clamp(config_.maxUploadsPerFrame, 1u, 16u);
+		config_.workerThreads = std::clamp(config_.workerThreads, 1u, 4u);
+		config_.targetTriangleRatio = std::clamp(config_.targetTriangleRatio, 0.10f, 1.0f);
+		config_.maxSubmeshTriangles = std::clamp(config_.maxSubmeshTriangles, 256u, 65536u);
+		config_.maxTextureDim = std::clamp(config_.maxTextureDim, 64u, 2048u);
+		config_.farLodDistance = std::max(0.0f, config_.farLodDistance);
+		config_.farLodTriangleRatio = std::clamp(config_.farLodTriangleRatio, 0.10f, 1.0f);
+		config_.farLodMinTriangles = std::clamp(config_.farLodMinTriangles, 32u, 65536u);
+		config_.ultraFarLodDistance = std::max(0.0f, config_.ultraFarLodDistance);
+		config_.ultraFarLodTriangleRatio = std::clamp(config_.ultraFarLodTriangleRatio, 0.05f, 0.60f);
+		config_.ultraFarLodMinTriangles = std::clamp(config_.ultraFarLodMinTriangles, 16u, 65536u);
+		config_.occluderMinRadius = std::clamp(config_.occluderMinRadius, 64.0f, 4096.0f);
+		diskCache_ = std::make_unique<DiskCache>(config_.ddcRoot, kStaticDdcFormatVersion);
+
+		if (!initialized_) {
+			SetupResources(config_);
+			if (!initialized_) {
+				return false;
+			}
+		}
+
+		const std::uint64_t newGen = generation_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+
+		variants_ = std::move(prepared.variants);
+		variantClusters_ = std::move(prepared.variantClusters);
+		spatialCells_ = std::move(prepared.spatialCells);
+		cellVariantIds_ = std::move(prepared.cellVariantIds);
+		handoffVariants_.resize(variants_.size());
+		effectiveMaxModels_ = std::min<std::uint32_t>(
+			requestedMaxModels,
+			static_cast<std::uint32_t>(variants_.size()));
+
+		// Compute generous 3-tier visible-instance pool capacity so LRU eviction + slot reuse never starve.
+		// Each variant reserves `desiredCapacity * kStaticLodTierCount` contiguous slots (Near/Mid/Ultra-Far).
+		std::uint64_t totalAllSlots = 0u;
+		std::vector<std::uint32_t> caps;
+		caps.reserve(variants_.size());
+		for (auto& v : variants_) {
+			if (v.minInstanceScale > v.maxInstanceScale || v.minInstanceScale > 1.0e5f) {
+				v.minInstanceScale = 1.0f;
+				v.maxInstanceScale = std::max(v.maxInstanceScale, 1.0f);
+			}
+			v.minBoundRadius = std::max(1.0f, v.approxBoundRadius * v.minInstanceScale);
+			v.isOccluder = v.ruleIsOccluder.has_value() ? *v.ruleIsOccluder : (v.maxBoundRadius >= config_.occluderMinRadius);
+			const std::uint32_t tierSlots = v.desiredCapacity * kStaticLodTierCount;
+			totalAllSlots += tierSlots;
+			caps.push_back(tierSlots);
+		}
+		std::uint64_t topSlots = 0u;
+		if (caps.size() > effectiveMaxModels_) {
+			std::nth_element(
+				caps.begin(),
+				caps.begin() + static_cast<std::ptrdiff_t>(effectiveMaxModels_),
+				caps.end(),
+				std::greater<std::uint32_t>{});
+			for (std::uint32_t i = 0u; i < effectiveMaxModels_; ++i) {
+				topSlots += caps[i];
+			}
+		} else {
+			topSlots = totalAllSlots;
+		}
+		const std::uint64_t targetSlots = std::min<std::uint64_t>(
+			totalAllSlots,
+			std::max<std::uint64_t>(topSlots + 131072u, 1048576u));
+		const std::uint32_t visiblePoolCap = static_cast<std::uint32_t>(
+			std::clamp<std::uint64_t>(targetSlots, 768u, 16u * 1024u * 1024u));
+
+		residentSubmeshes_.clear();
+		textureUsage_.Clear();
+		ClearMegaPools();
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		submeshDescsCPU_.clear();
+		submeshDrawParamsCPU_.clear();
+		residentVariantIds_.clear();
+		residentVariantIds_.reserve(effectiveMaxModels_);
+		inRangeIds_.clear();
+		inRangeIds_.reserve(std::min<std::size_t>(variants_.size(), 2048u));
+		for (auto& b : drawBuckets_) {
+			b.clear();
+		}
+		for (auto& pass : sortedDraws_)
+			for (auto& bucket : pass)
+				bucket.clear();
+		activeSubmeshCount_ = 0u;
+		loggedMissingDiffuses_.clear();
+
+		freeBuckets_.clear();
+		freeBuckets_.reserve(effectiveMaxModels_);
+		for (std::uint32_t b = effectiveMaxModels_; b > 0u; --b) {
+			freeBuckets_.push_back(b - 1u);
+		}
+		freeVisibleSpans_.clear();
+		freeVisibleSpans_.push_back({ 0u, visiblePoolCap });
+
+		tickFrame_ = 0u;
+		lastSpatialScanFrame_ = 0u;
+		hasScannedCamera_ = false;
+		hasMoreInRangeToLoad_ = false;
+		lastCamCellX_ = 0;
+		lastCamCellY_ = 0;
+		lastScanMaxRenderDist_ = 0.0f;
+		submeshDescsDirty_ = true;
+		InvalidateDrawPages();
+		activeSubmeshesDirty_ = true;
+		enableParentLinks_ = std::move(prepared.links);
+		enableParentPollCursor_ = 0u;
+		enableParentNeedsInitialSync_ = !enableParentLinks_.empty();
+
+		for (std::uint32_t i = 0u; i < kReadbackRingSize; ++i) {
+			readbackWritten_[i] = false;
+			bucketReadbackMeta_[i] = {};
+		}
+		readbackRingIdx_ = 0u;
+		lastPrimaryCullConfigHash_ = 0u;
+		lastReadbackConfigHash_ = 0u;
+		primaryFullDetailHash_ = readbackFullDetailHash_ = 0u;
+		motionCoverageValid_ = false;
+		hasPrevCullPose_ = false;
+		rapidMotionUntilFrame_ = 0u;
+		bucketZeroCacheValid_ = false;
+		enableParentRevision_ = 0u;
+		renderFrame_ = 0u;
+		lastVisibleInstances_.store(0u, std::memory_order_relaxed);
+		visibleReadbackValid_.store(false, std::memory_order_relaxed);
+		lastEmptyDrawsSkipped_.store(0u, std::memory_order_relaxed);
+		lastDepthOpaqueDraws_.store(0u, std::memory_order_relaxed);
+		lastDepthAlphaDraws_.store(0u, std::memory_order_relaxed);
+		lastDepthCompactedSlots_.store(0u, std::memory_order_relaxed);
+		lastColorDraws_.store(0u, std::memory_order_relaxed);
+		lastColorBatchedDraws_.store(0u, std::memory_order_relaxed);
+		lastColorBatchedSlots_.store(0u, std::memory_order_relaxed);
+
+		if (!AllocatePerWorldspaceBuffers(
+				device,
+				instances,
+				static_cast<std::uint32_t>(modelCount),
+				effectiveMaxModels_,
+				visiblePoolCap,
+				!enableParentLinks_.empty())) {
+			return false;
+		}
+
+		vfs_ = std::move(vfs);
+		pbrCatalog_ = std::move(pbrCatalog);
+		textureSets_ = std::make_shared<const std::unordered_map<FormId, IndexedTextureSet>>(textureSets);
+
+		{
+			std::scoped_lock lk(queueMutex_);
+			prepareQueue_.clear();
+			uploadQueue_.clear();
+			failedQueue_.clear();
+		}
+
+		totalModelsQueued_.store(effectiveMaxModels_, std::memory_order_relaxed);
+		residentModels_.store(0u, std::memory_order_relaxed);
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		totalTriangles_.store(0u, std::memory_order_relaxed);
+		cacheHits_.store(0u, std::memory_order_relaxed);
+		authoredLodHits_.store(0u, std::memory_order_relaxed);
+		simplifiedOnCpu_.store(0u, std::memory_order_relaxed);
+		skippedOrFailed_.store(0u, std::memory_order_relaxed);
+		inRangeVariants_.store(0u, std::memory_order_relaxed);
+		evictedModels_.store(0u, std::memory_order_relaxed);
+		missingDiffuseTextures_.store(0u, std::memory_order_relaxed);
+
+		lane_.ResumeEmpty(config_.workerThreads);
+
+		logger::info(
+			"[StreamLOD] Milestone 4 static LRU ready: {} total variants across {} cells for {} instances (LRU cap={}, pool={} slots, {} concurrent prepares, near={:.0f}%, mid={:.0f}% @ {:.0f}u, ultraFar={:.0f}% @ {:.0f}u, occluder>={:.0f}u, cb1={}, authoredLod={}, gen={})",
+			variants_.size(),
+			spatialCells_.size(),
+			instances.size(),
+			effectiveMaxModels_,
+			visiblePoolCap,
+			config_.workerThreads,
+			config_.targetTriangleRatio * 100.0f,
+			config_.farLodTriangleRatio * 100.0f,
+			config_.farLodDistance,
+			config_.ultraFarLodTriangleRatio * 100.0f,
+			config_.ultraFarLodDistance,
+			config_.occluderMinRadius,
+			constantBufferOffsettingSupported_,
+			config_.preferAuthoredLodMesh,
+			newGen);
+		return true;
+	}
+
+	// ============================================================================
+	// Camera-Proximity Spatial LRU Streaming, Mega-VB/IB Slab Pool & Allocators
+	// ============================================================================
+
+	void GpuStaticObjectManager::ClearMegaPools()
+	{
+		megaVertSlabs_.Clear();
+		megaIdxSlabs_.Clear();
+	}
+
+	void GpuStaticObjectManager::FreeVisibleRange(std::uint32_t offset, std::uint32_t count)
+	{
+		if (count == 0u) {
+			return;
+		}
+		FreeVisibleSpan span{ offset, count };
+		auto it = std::lower_bound(
+			freeVisibleSpans_.begin(),
+			freeVisibleSpans_.end(),
+			span.offset,
+			[](const FreeVisibleSpan& a, std::uint32_t off) { return a.offset < off; });
+
+		it = freeVisibleSpans_.insert(it, span);
+
+		// Coalesce with next span if adjacent
+		auto next = std::next(it);
+		if (next != freeVisibleSpans_.end() && it->offset + it->count == next->offset) {
+			it->count += next->count;
+			freeVisibleSpans_.erase(next);
+		}
+		// Coalesce with previous span if adjacent
+		if (it != freeVisibleSpans_.begin()) {
+			auto prev = std::prev(it);
+			if (prev->offset + prev->count == it->offset) {
+				prev->count += it->count;
+				freeVisibleSpans_.erase(it);
+			}
+		}
+	}
+
+	void GpuStaticObjectManager::CompactVisibleRanges()
+	{
+		// StaticVisibleIndices is ephemeral scratch written fresh on every CullStatics dispatch,
+		// so we can compact all resident variant ranges contiguously from offset 0 between frames!
+		std::uint32_t runningOffset = 0u;
+		for (const std::uint32_t varId : residentVariantIds_) {
+			if (varId >= variants_.size()) {
+				continue;
+			}
+			StaticVariantRecord& v = variants_[varId];
+			if (v.state != VariantResidency::Resident) {
+				continue;
+			}
+			v.instanceOffset = runningOffset;
+			for (const std::uint32_t mIdx : v.targetModelIndices) {
+				if (mIdx < bucketsCPU_.size()) {
+					bucketsCPU_[mIdx].instanceOffset = runningOffset;
+				}
+			}
+			for (const std::uint32_t slot : v.submeshSlots) {
+				if (slot < residentSubmeshes_.size()) {
+					residentSubmeshes_[slot].instanceOffset = runningOffset;
+					const std::uint32_t cap = residentSubmeshes_[slot].instanceCapacity;
+					const std::uint32_t baseDraw = slot * kStaticLodTierCount;
+					if (baseDraw + (kStaticLodTierCount - 1u) < submeshDrawParamsCPU_.size()) {
+						for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+							submeshDrawParamsCPU_[baseDraw + t].params.instanceOffset = runningOffset + t * cap;
+						}
+					}
+				}
+			}
+			runningOffset += v.instanceCapacity * kStaticLodTierCount;
+		}
+
+		freeVisibleSpans_.clear();
+		if (runningOffset < visiblePoolCapacity_) {
+			freeVisibleSpans_.push_back({ runningOffset, visiblePoolCapacity_ - runningOffset });
+		}
+		bucketsDirty_ = true;
+		InvalidateDrawPages();
+	}
+
+	bool GpuStaticObjectManager::AllocateVisibleRange(
+		ID3D11Device* device,
+		std::uint32_t needed,
+		std::uint32_t& outOffset)
+	{
+		if (needed == 0u) {
+			outOffset = 0u;
+			return true;
+		}
+
+		const auto tryFirstFit = [&]() -> bool {
+			for (auto it = freeVisibleSpans_.begin(); it != freeVisibleSpans_.end(); ++it) {
+				if (it->count >= needed) {
+					outOffset = it->offset;
+					if (it->count == needed) {
+						freeVisibleSpans_.erase(it);
+					} else {
+						it->offset += needed;
+						it->count -= needed;
+					}
+					return true;
+				}
+			}
+			return false;
+		};
+
+		if (tryFirstFit()) {
+			return true;
+		}
+
+		// Fragmented: compact resident spans contiguously and retry.
+		CompactVisibleRanges();
+		if (tryFirstFit()) {
+			return true;
+		}
+
+		// Still insufficient: grow visibleIndicesBuf_ to accommodate the incoming variant.
+		const std::uint32_t freeTail = freeVisibleSpans_.empty() ? 0u : freeVisibleSpans_.back().count;
+		const std::uint32_t deficit = (needed > freeTail) ? (needed - freeTail) : needed;
+		if (!GrowVisibleIndicesBuffer(device, visiblePoolCapacity_ + deficit)) {
+			return false;
+		}
+		return tryFirstFit();
+	}
+
+	void GpuStaticObjectManager::EvictVariantById(std::uint32_t variantId)
+	{
+		if (variantId >= variants_.size()) {
+			return;
+		}
+		StaticVariantRecord& victim = variants_[variantId];
+		if (victim.state != VariantResidency::Resident) {
+			return;
+		}
+
+		// 1. Invalidate all targetModelIndices in GPU bucket table immediately.
+		for (const std::uint32_t mIdx : victim.targetModelIndices) {
+			if (mIdx < bucketsCPU_.size()) {
+				bucketsCPU_[mIdx] = GpuStaticModelBucket{};
+			}
+		}
+		bucketsDirty_ = true;
+
+		// 2. Remove all resident submeshes belonging to victim via strictly-descending swap-and-pop.
+		//    Sorting descending guarantees every moved `last` slot belongs to a different variant!
+		//    Each submesh owns 3 consecutive entries (Near/Mid/Ultra-Far = slot*3 + {0,1,2}) in both
+		//    `submeshDescsCPU_` and `submeshDrawParamsCPU_`, plus Mega-VB and owned Mega-IB slices.
+		std::sort(victim.submeshSlots.begin(), victim.submeshSlots.end(), std::greater<std::uint32_t>{});
+		for (const std::uint32_t slot : victim.submeshSlots) {
+			if (slot >= residentSubmeshes_.size()) {
+				continue;
+			}
+			{
+				const ResidentStaticSubmesh& dying = residentSubmeshes_[slot];
+				textureUsage_.Remove({ dying.diffuseSRV.get(), dying.normalSRV.get(), dying.rmaosSRV.get(), dying.glowSRV.get() });
+				if (dying.vertSlabIdx != 0xFFFFFFFFu && dying.vertexCount > 0u) {
+					megaVertSlabs_.Free(dying.vertSlabIdx, dying.baseVertex, dying.vertexCount);
+				}
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					if (dying.ownsIdxSlice[t] && dying.idxSlabIdx[t] != 0xFFFFFFFFu && dying.indexCount[t] > 0u) {
+						megaIdxSlabs_.Free(dying.idxSlabIdx[t], dying.startIndex[t], dying.indexCount[t]);
+					}
+				}
+			}
+
+			const std::uint32_t lastSlot = static_cast<std::uint32_t>(residentSubmeshes_.size() - 1u);
+			InvalidateSubmesh(lastSlot);
+			if (slot != lastSlot) {
+				InvalidateSubmesh(slot);
+				residentSubmeshes_[slot] = std::move(residentSubmeshes_[lastSlot]);
+				const std::uint32_t dstBase = slot * kStaticLodTierCount;
+				const std::uint32_t srcBase = lastSlot * kStaticLodTierCount;
+				if (srcBase + (kStaticLodTierCount - 1u) < submeshDescsCPU_.size()) {
+					for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+						submeshDescsCPU_[dstBase + t] = submeshDescsCPU_[srcBase + t];
+					}
+				}
+				if (srcBase + (kStaticLodTierCount - 1u) < submeshDrawParamsCPU_.size()) {
+					for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+						submeshDrawParamsCPU_[dstBase + t] = submeshDrawParamsCPU_[srcBase + t];
+					}
+				}
+				const std::uint32_t movedVarId = residentSubmeshes_[slot].variantId;
+				if (movedVarId < variants_.size()) {
+					for (std::uint32_t& s : variants_[movedVarId].submeshSlots) {
+						if (s == lastSlot) {
+							s = slot;
+							break;
+						}
+					}
+				}
+			}
+			residentSubmeshes_.pop_back();
+			if (submeshDescsCPU_.size() >= kStaticLodTierCount) {
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					submeshDescsCPU_.pop_back();
+				}
+			} else {
+				submeshDescsCPU_.clear();
+			}
+			if (submeshDrawParamsCPU_.size() >= kStaticLodTierCount) {
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					submeshDrawParamsCPU_.pop_back();
+				}
+			} else {
+				submeshDrawParamsCPU_.clear();
+			}
+		}
+		victim.submeshSlots.clear();
+
+		// 3. Recycle pooled bucketIndex and 3-tier visible-indices slot range.
+		if (victim.bucketIndex < bucketCapacity_) {
+			freeBuckets_.push_back(victim.bucketIndex);
+			if (victim.bucketIndex < motionEmpty_.size())
+				motionEmpty_[victim.bucketIndex] = 0u;
+			if (victim.bucketIndex < fullDetailZeroStreak_.size())
+				fullDetailZeroStreak_[victim.bucketIndex] = 0u;
+			const std::uint32_t cBase = victim.bucketIndex * kStaticLodTierCount;
+			if (cBase + (kStaticLodTierCount - 1u) < bucketZeroStreak_.size()) {
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					bucketZeroStreak_[cBase + t] = 0u;
+					if (cBase + t < bucketLastVisibleFrame_.size()) {
+						bucketLastVisibleFrame_[cBase + t] = renderFrame_;
+					}
+				}
+			}
+		}
+		FreeVisibleRange(victim.instanceOffset, victim.instanceCapacity * kStaticLodTierCount);
+
+		// 4. Update stats and remove from residentVariantIds_.
+		const std::uint32_t curTris = totalTriangles_.load(std::memory_order_relaxed);
+		totalTriangles_.store(
+			(curTris > victim.triangleCount) ? (curTris - victim.triangleCount) : 0u,
+			std::memory_order_relaxed);
+		const std::uint32_t curRes = residentModels_.load(std::memory_order_relaxed);
+		if (curRes > 0u) {
+			residentModels_.store(curRes - 1u, std::memory_order_relaxed);
+		}
+		evictedModels_.fetch_add(1u, std::memory_order_relaxed);
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+
+		victim.state = VariantResidency::NotLoaded;
+		victim.bucketIndex = kInvalidBucketIndex;
+		victim.instanceOffset = 0u;
+		victim.instanceCapacity = 0u;
+		victim.triangleCount = 0u;
+		victim.readyTime = 0.0f;
+		victim.hasMidLod = false;
+		victim.hasUltraFarLod = false;
+
+		for (std::size_t i = 0u; i < residentVariantIds_.size(); ++i) {
+			if (residentVariantIds_[i] == variantId) {
+				residentVariantIds_[i] = residentVariantIds_.back();
+				residentVariantIds_.pop_back();
+				break;
+			}
+		}
+
+		submeshDescsDirty_ = true;
+		activeSubmeshesDirty_ = true;
+	}
+
+	bool GpuStaticObjectManager::EvictOneVariantFor(const StaticVariantRecord& incoming)
+	{
+		if (residentVariantIds_.empty()) {
+			return false;
+		}
+
+		// Tier 1: Prefer evicting any out-of-range resident variant (oldest lastNearFrame, then farthest).
+		std::uint32_t bestOutId = kInvalidVariantId;
+		std::uint64_t bestOutFrame = UINT64_MAX;
+		float bestOutDistSq = -1.0f;
+		double bestOutPrio = 1e300;
+
+		// Tier 2: Otherwise evict lowest-priority in-range resident strictly below incoming / hysteresis.
+		std::uint32_t bestInId = kInvalidVariantId;
+		double bestInPrio = 1e300;
+		float bestInDistSq = -1.0f;
+
+		for (const std::uint32_t varId : residentVariantIds_) {
+			if (varId >= variants_.size()) {
+				continue;
+			}
+			const StaticVariantRecord& cand = variants_[varId];
+			if (cand.state != VariantResidency::Resident) {
+				continue;
+			}
+
+			if (cand.lastNearFrame < lastSpatialScanFrame_) {
+				const bool better =
+					(bestOutId == kInvalidVariantId) ||
+					(cand.lastNearFrame < bestOutFrame) ||
+					(cand.lastNearFrame == bestOutFrame && cand.lastDistCellsSq > bestOutDistSq) ||
+					(cand.lastNearFrame == bestOutFrame && cand.lastDistCellsSq == bestOutDistSq && cand.lastPriority < bestOutPrio);
+				if (better) {
+					bestOutId = varId;
+					bestOutFrame = cand.lastNearFrame;
+					bestOutDistSq = cand.lastDistCellsSq;
+					bestOutPrio = cand.lastPriority;
+				}
+			} else if (cand.lastPriority * kEvictHysteresisFactor < incoming.lastPriority) {
+				const bool better =
+					(bestInId == kInvalidVariantId) ||
+					(cand.lastPriority < bestInPrio) ||
+					(cand.lastPriority == bestInPrio && cand.lastDistCellsSq > bestInDistSq);
+				if (better) {
+					bestInId = varId;
+					bestInPrio = cand.lastPriority;
+					bestInDistSq = cand.lastDistCellsSq;
+				}
+			}
+		}
+
+		const std::uint32_t victimId = (bestOutId != kInvalidVariantId) ? bestOutId : bestInId;
+		if (victimId == kInvalidVariantId) {
+			return false;
+		}
+
+		EvictVariantById(victimId);
+		return true;
+	}
+
+	void GpuStaticObjectManager::RebuildActiveSubmeshList()
+	{
+		std::uint32_t count = 0u;
+		for (const std::uint32_t varId : residentVariantIds_) {
+			if (varId < variants_.size() &&
+				variants_[varId].state == VariantResidency::Resident &&
+				(!hasScannedCamera_ || variants_[varId].lastNearFrame == lastSpatialScanFrame_)) {
+				count += static_cast<std::uint32_t>(variants_[varId].submeshSlots.size());
+			}
+		}
+		activeSubmeshCount_ = count;
+		activeSubmeshesDirty_ = false;
+	}
+
+	void GpuStaticObjectManager::EnqueueInRangeVariants()
+	{
+		if (inRangeIds_.empty()) {
+			hasMoreInRangeToLoad_ = false;
+			return;
+		}
+
+		// Determine whether any eviction headroom exists when pool is full so we avoid queuing unwinnable jobs.
+		bool hasOutOfRangeResident = false;
+		double minInRangeResidentPrio = 1e300;
+		for (const std::uint32_t varId : residentVariantIds_) {
+			if (varId >= variants_.size()) {
+				continue;
+			}
+			const auto& rv = variants_[varId];
+			if (rv.state != VariantResidency::Resident) {
+				continue;
+			}
+			if (rv.lastNearFrame < lastSpatialScanFrame_) {
+				hasOutOfRangeResident = true;
+				break;
+			}
+			if (rv.lastPriority < minInRangeResidentPrio) {
+				minInRangeResidentPrio = rv.lastPriority;
+			}
+		}
+
+		const std::uint64_t curGen = generation_.load(std::memory_order_acquire);
+		const bool poolFull = (residentVariantIds_.size() >= effectiveMaxModels_);
+
+		bool addedAny = false;
+		bool remainingUnqueued = false;
+		{
+			std::scoped_lock lk(queueMutex_);
+
+			// Prune out-of-range queued jobs on fast-travel / camera movement and refresh priorities.
+			for (auto it = prepareQueue_.begin(); it != prepareQueue_.end();) {
+				if (it->variantId >= variants_.size() ||
+					variants_[it->variantId].lastNearFrame != lastSpatialScanFrame_) {
+					if (it->variantId < variants_.size() &&
+						variants_[it->variantId].state == VariantResidency::Queued) {
+						variants_[it->variantId].state = VariantResidency::NotLoaded;
+					}
+					it = prepareQueue_.erase(it);
+				} else {
+					it->priority = variants_[it->variantId].lastPriority;
+					++it;
+				}
+			}
+
+			// Enqueue highest-priority NotLoaded variants within top effectiveMaxModels_ in-range candidates.
+			std::uint32_t consideredValid = 0u;
+			for (const std::uint32_t varId : inRangeIds_) {
+				StaticVariantRecord& v = variants_[varId];
+				if (v.state == VariantResidency::Failed) {
+					continue;
+				}
+				if (consideredValid >= effectiveMaxModels_) {
+					break;
+				}
+				++consideredValid;
+
+				if (v.state != VariantResidency::NotLoaded) {
+					continue;
+				}
+				if (poolFull && !hasOutOfRangeResident &&
+					v.lastPriority <= minInRangeResidentPrio * kEvictHysteresisFactor) {
+					// All remaining candidates are sorted by descending priority, so none can beat the pool.
+					break;
+				}
+				if (prepareQueue_.size() >= kMaxPrepareQueueDepth) {
+					remainingUnqueued = true;
+					break;
+				}
+
+				PrepareJob pj{};
+				pj.generation = curGen;
+				pj.variantId = varId;
+				pj.priority = v.lastPriority;
+				pj.modelPath = v.modelPath;
+				pj.extra = v.extra;
+				pj.namedLodMeshPath = v.namedLodMeshPath;
+				pj.isLandmark = v.isLandmark;
+				pj.forceInclude = v.ruleForceInclude;
+				pj.emissiveScale = v.ruleEmissiveScale;
+				pj.disableAnimation = v.ruleDisableAnimation;
+				pj.spinSpeedOverride = v.ruleSpinSpeed;
+				pj.spinAxisOverride = v.ruleSpinAxis;
+				pj.spinPivotOverride = v.ruleSpinPivot;
+				v.state = VariantResidency::Queued;
+				prepareQueue_.push_back(std::move(pj));
+				addedAny = true;
+			}
+
+			if (prepareQueue_.size() > 1u) {
+				std::sort(prepareQueue_.begin(), prepareQueue_.end(), [](const PrepareJob& a, const PrepareJob& b) {
+					if (a.priority != b.priority) {
+						return a.priority > b.priority;
+					}
+					return a.variantId < b.variantId;
+				});
+			}
+		}
+
+		hasMoreInRangeToLoad_ = remainingUnqueued;
+		if (addedAny) {
+			lane_.Kick();
+		}
+	}
+
+	void GpuStaticObjectManager::UpdateSpatialResidency(const Vec3& cameraPos, float maxRenderDistance)
+	{
+		const float effDist = (maxRenderDistance > 1.0f) ? maxRenderDistance : 200000.0f;
+		const std::int32_t camCellX = static_cast<std::int32_t>(std::floor(cameraPos.x * (1.0f / 4096.0f)));
+		const std::int32_t camCellY = static_cast<std::int32_t>(std::floor(cameraPos.y * (1.0f / 4096.0f)));
+		const std::int32_t cellRadius = std::clamp(
+			static_cast<std::int32_t>(std::ceil(effDist * (1.0f / 4096.0f))) + 2,
+			4,
+			256);
+
+		lastSpatialScanFrame_ = tickFrame_;
+		lastCamCellX_ = camCellX;
+		lastCamCellY_ = camCellY;
+		lastScanMaxRenderDist_ = effDist;
+		hasScannedCamera_ = true;
+
+		inRangeIds_.clear();
+
+		const std::int32_t minY = camCellY - cellRadius;
+		const std::int32_t maxY = camCellY + cellRadius;
+		const std::int32_t minX = camCellX - cellRadius;
+		const std::int32_t maxX = camCellX + cellRadius;
+		const float camCellFx = cameraPos.x * (1.0f / 4096.0f);
+		const float camCellFy = cameraPos.y * (1.0f / 4096.0f);
+		const float maxCellDistSq = static_cast<float>(cellRadius * cellRadius);
+
+		// Binary search first cell row >= minY, then linearly scan contiguous cache-friendly slice.
+		auto it = std::lower_bound(
+			spatialCells_.begin(),
+			spatialCells_.end(),
+			minY,
+			[](const SpatialCellEntry& cell, std::int32_t y) { return cell.cellY < y; });
+
+		for (; it != spatialCells_.end() && it->cellY <= maxY; ++it) {
+			if (it->cellX < minX || it->cellX > maxX) {
+				continue;
+			}
+			const float dx = (static_cast<float>(it->cellX) + 0.5f) - camCellFx;
+			const float dy = (static_cast<float>(it->cellY) + 0.5f) - camCellFy;
+			const float distCellsSq = dx * dx + dy * dy;
+			if (distCellsSq > maxCellDistSq) {
+				continue;
+			}
+
+			const std::uint32_t endVar = it->firstVariant + it->variantCount;
+			for (std::uint32_t k = it->firstVariant; k < endVar; ++k) {
+				const std::uint32_t varId = cellVariantIds_[k];
+				StaticVariantRecord& v = variants_[varId];
+				if (v.lastNearFrame != tickFrame_) {
+					v.lastNearFrame = tickFrame_;
+					v.lastDistCellsSq = distCellsSq;
+					v.inRangeMinCellX = it->cellX;
+					v.inRangeMaxCellX = it->cellX;
+					v.inRangeMinCellY = it->cellY;
+					v.inRangeMaxCellY = it->cellY;
+					inRangeIds_.push_back(varId);
+				} else {
+					if (distCellsSq < v.lastDistCellsSq) {
+						v.lastDistCellsSq = distCellsSq;
+					}
+					if (it->cellX < v.inRangeMinCellX)
+						v.inRangeMinCellX = it->cellX;
+					if (it->cellX > v.inRangeMaxCellX)
+						v.inRangeMaxCellX = it->cellX;
+					if (it->cellY < v.inRangeMinCellY)
+						v.inRangeMinCellY = it->cellY;
+					if (it->cellY > v.inRangeMaxCellY)
+						v.inRangeMaxCellY = it->cellY;
+				}
+			}
+		}
+
+		std::uint32_t validInRangeCount = 0u;
+		for (const std::uint32_t varId : inRangeIds_) {
+			StaticVariantRecord& v = variants_[varId];
+			const float pad = std::max(v.maxWorldReach, v.approxBoundRadius) + 64.0f;
+			float boxMinX = static_cast<float>(v.inRangeMinCellX) * 4096.0f - pad;
+			float boxMaxX = static_cast<float>(v.inRangeMaxCellX + 1) * 4096.0f + pad;
+			float boxMinY = static_cast<float>(v.inRangeMinCellY) * 4096.0f - pad;
+			float boxMaxY = static_cast<float>(v.inRangeMaxCellY + 1) * 4096.0f + pad;
+			float boxMinZ = -65536.0f;
+			float boxMaxZ = 65536.0f;
+			if (v.worldBoxValid) {
+				boxMinX = std::max(boxMinX, v.worldBox.min.x);
+				boxMaxX = std::min(boxMaxX, v.worldBox.max.x);
+				boxMinY = std::max(boxMinY, v.worldBox.min.y);
+				boxMaxY = std::min(boxMaxY, v.worldBox.max.y);
+				boxMinZ = v.worldBox.min.z;
+				boxMaxZ = v.worldBox.max.z;
+				if (boxMinX > boxMaxX) {
+					boxMinX = v.worldBox.min.x;
+					boxMaxX = v.worldBox.max.x;
+				}
+				if (boxMinY > boxMaxY) {
+					boxMinY = v.worldBox.min.y;
+					boxMaxY = v.worldBox.max.y;
+				}
+			}
+			v.inRangeBox.min = { boxMinX, boxMinY, boxMinZ };
+			v.inRangeBox.max = { boxMaxX, boxMaxY, boxMaxZ };
+			v.inRangeBoxValid = true;
+
+			const double radius = std::max(32.0, static_cast<double>(v.approxBoundRadius));
+			const double denom = std::max(1.0, static_cast<double>(v.lastDistCellsSq));
+			double score = (radius * radius) / denom;
+			if (v.hasDistantLod) {
+				score *= 2.5;
+			}
+			if (v.isLandmark) {
+				score *= 6.0;
+			}
+			if (radius >= 1024.0) {
+				score *= 4.0;
+			}
+			v.lastPriority = score;
+			if (v.state != VariantResidency::Failed) {
+				++validInRangeCount;
+			}
+		}
+
+		std::sort(inRangeIds_.begin(), inRangeIds_.end(), [&](std::uint32_t a, std::uint32_t b) {
+			const double pa = variants_[a].lastPriority;
+			const double pb = variants_[b].lastPriority;
+			if (pa != pb) {
+				return pa > pb;
+			}
+			return a < b;
+		});
+
+		inRangeVariants_.store(validInRangeCount, std::memory_order_relaxed);
+		const std::uint32_t curRes = residentModels_.load(std::memory_order_relaxed);
+		totalModelsQueued_.store(
+			std::min<std::uint32_t>(effectiveMaxModels_, std::max<std::uint32_t>(validInRangeCount, curRes)),
+			std::memory_order_relaxed);
+
+		EnqueueInRangeVariants();
+		activeSubmeshesDirty_ = true;
+	}
+
+	void GpuStaticObjectManager::PushFailedJob(std::uint64_t generation, std::uint32_t variantId)
+	{
+		skippedOrFailed_.fetch_add(1u, std::memory_order_relaxed);
+		std::scoped_lock lk(queueMutex_);
+		failedQueue_.push_back({ generation, variantId });
+	}
+
+	// ============================================================================
+	// Background Worker Pool (Authored `_lod_0.nif` -> QEM Fallback -> DDC Cache)
+	// ============================================================================
+
+	bool GpuStaticObjectManager::RunOne()
+	{
+		PrepareJob job{};
+		{
+			std::scoped_lock lk(queueMutex_);
+			if (prepareQueue_.empty() || uploadQueue_.size() + pendingPrepares_ >= kMaxUploadQueueDepth)
+				return false;
+			job = std::move(prepareQueue_.front());
+			prepareQueue_.pop_front();
+			++pendingPrepares_;
+		}
+		const SKSE::stl::scope_exit releaseSlot([this]() noexcept {
+			std::scoped_lock lk(queueMutex_);
+			--pendingPrepares_;
+		});
+		if (job.generation == generation_.load(std::memory_order_acquire))
+			ProcessPrepareJob(std::move(job));
+		return true;
+	}
+
+	void GpuStaticObjectManager::ProcessPrepareJob(PrepareJob&& job)
+	{
+		if (!vfs_ || !diskCache_) {
+			PushFailedJob(job.generation, job.variantId);
+			return;
+		}
+
+		NifLoader loader;
+		std::optional<std::vector<std::uint8_t>> nifBytes;
+		std::optional<NifModel> modelOpt;
+		std::string activeMeshPath;
+		bool usedAuthoredLod = false;
+
+		// 1. Prefer authored STAT MNAM `_lod_0.nif` when enabled and valid in VFS.
+		if (config_.preferAuthoredLodMesh && !job.extra.lodMeshPath.empty()) {
+			if (auto lodBytes = vfs_->ReadFile(job.extra.lodMeshPath); lodBytes && !lodBytes->empty()) {
+				auto lodModel = loader.LoadFromMemory(*lodBytes, job.extra.lodMeshPath, pbrCatalog_.get());
+				if (lodModel && !lodModel->submeshes.empty() && lodModel->bounds.IsValid()) {
+					nifBytes = std::move(lodBytes);
+					modelOpt = std::move(lodModel);
+					activeMeshPath = job.extra.lodMeshPath;
+					usedAuthoredLod = true;
+				}
+			}
+		}
+
+		// 1b. Then a DynDOLOD-style named LOD mesh (`name_lod_0.nif`) from the LOD folders. Unlike the record's MNAM
+		// mesh it does not exempt the model from the small-clutter guard below: the record never asked for LOD.
+		bool usedNamedLod = false;
+		if (!modelOpt && config_.preferAuthoredLodMesh && !job.namedLodMeshPath.empty()) {
+			if (auto lodBytes = vfs_->ReadFile(job.namedLodMeshPath); lodBytes && !lodBytes->empty()) {
+				auto lodModel = loader.LoadFromMemory(*lodBytes, job.namedLodMeshPath, pbrCatalog_.get());
+				if (lodModel && !lodModel->submeshes.empty() && lodModel->bounds.IsValid()) {
+					nifBytes = std::move(lodBytes);
+					modelOpt = std::move(lodModel);
+					activeMeshPath = job.namedLodMeshPath;
+					usedNamedLod = true;
+				}
+			}
+		}
+
+		// 2. Fallback to full `.nif` + MODS -> TXST alternate texture overrides + TruePbrCatalog.
+		if (!modelOpt) {
+			nifBytes = vfs_->ReadFile(job.modelPath);
+			if (!nifBytes || nifBytes->empty()) {
+				PushFailedJob(job.generation, job.variantId);
+				return;
+			}
+			modelOpt = loader.LoadFromMemory(*nifBytes, job.modelPath, pbrCatalog_.get());
+			if (!modelOpt || modelOpt->submeshes.empty() || !modelOpt->bounds.IsValid()) {
+				PushFailedJob(job.generation, job.variantId);
+				return;
+			}
+			activeMeshPath = job.modelPath;
+			if (textureSets_ && !job.extra.alternateTextures.empty()) {
+				(void)ApplyTextureSetOverrides(*modelOpt, job.extra, *textureSets_, pbrCatalog_.get());
+			}
+		}
+
+		// Guard against tiny clutter unless explicitly flagged HasDistantLOD / authored LOD / rule forceInclude.
+		if (!usedAuthoredLod && !job.extra.hasDistantLodFlag && !job.forceInclude) {
+			const Vec3 size = modelOpt->bounds.max - modelOpt->bounds.min;
+			const float maxSpan = std::max({ size.x, size.y, size.z });
+			if (maxSpan < config_.minStaticSpan) {
+				PushFailedJob(job.generation, job.variantId);
+				return;
+			}
+		}
+		// Past the guard a named LOD mesh is cached, hashed, counted and simplified exactly like a record's LOD mesh.
+		usedAuthoredLod = usedAuthoredLod || usedNamedLod;
+
+		// 3. Compute content-addressed DDC key covering mesh bytes, LOD mode, 3-tier QEM settings,
+		//    resolved MODS/PBR/glow textures, emissive parameters, directional snow, and M5A rule overrides.
+		const std::uint32_t ratioPct = static_cast<std::uint32_t>(std::lround(config_.targetTriangleRatio * 100.0f));
+		const std::uint32_t farRatioPct = static_cast<std::uint32_t>(std::lround(config_.farLodTriangleRatio * 100.0f));
+		const std::uint32_t ultraFarRatioPct = static_cast<std::uint32_t>(std::lround(config_.ultraFarLodTriangleRatio * 100.0f));
+		const float snowCosThreshold = ComputeSnowCosThreshold(job.extra);
+
+		const bool isPreAuthoredLod = usedAuthoredLod || IsPreAuthoredLodMeshPath(activeMeshPath);
+		const bool isLandmarkMesh = job.isLandmark;
+
+		ContentHasher hasher;
+		hasher.UpdateU32(kStaticDdcFormatVersion);
+		hasher.UpdateU32(StaticMeshAssetBlob::kVersion);
+		hasher.UpdateU32((usedAuthoredLod ? 1u : 0u) | (isPreAuthoredLod ? 2u : 0u) | (isLandmarkMesh ? 4u : 0u));
+		hasher.UpdateU32(ratioPct);
+		hasher.UpdateU32(config_.maxSubmeshTriangles);
+		hasher.UpdateU32(farRatioPct);
+		hasher.UpdateU32(config_.farLodMinTriangles);
+		hasher.UpdateU32(ultraFarRatioPct);
+		hasher.UpdateU32(config_.ultraFarLodMinTriangles);
+		hasher.UpdateU32(job.extra.isDirectionalSnow ? 1u : 0u);
+		hasher.UpdateU32(static_cast<std::uint32_t>(std::lround(snowCosThreshold * 10000.0f)));
+		hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.emissiveScale)));
+		hasher.UpdateU32(job.disableAnimation ? 1u : 0u);
+		hasher.UpdateU32(job.spinSpeedOverride.has_value() ? static_cast<std::uint32_t>(QuantizeFloat1e4(*job.spinSpeedOverride)) : 0x80000000u);
+		if (job.spinAxisOverride.has_value()) {
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinAxisOverride->x)));
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinAxisOverride->y)));
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinAxisOverride->z)));
+		}
+		if (job.spinPivotOverride.has_value()) {
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinPivotOverride->x)));
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinPivotOverride->y)));
+			hasher.UpdateU32(static_cast<std::uint32_t>(QuantizeFloat1e4(job.spinPivotOverride->z)));
+		}
+		hasher.Update(activeMeshPath);
+		hasher.Update(*nifBytes);
+
+		bool isTruePbr = false;
+		for (const NifSubmesh& sm : modelOpt->submeshes) {
+			const std::string& normPath = !sm.material.pbr.normalOverridePath.empty() ? sm.material.pbr.normalOverridePath : sm.material.textureSlots[1];
+			hasher.Update(sm.material.textureSlots[0]);
+			hasher.Update(normPath);
+			hasher.Update(sm.material.pbr.rmaosPath);
+			hasher.Update(sm.material.textureSlots[2]);
+			hasher.UpdateU32(
+				(sm.material.pbr.isTruePbr ? 1u : 0u) |
+				(sm.material.hasGlowMap ? 2u : 0u) |
+				(sm.material.externalEmittance ? 4u : 0u) |
+				(sm.material.alphaBlendEnabled ? 8u : 0u) |
+				(sm.material.alphaTestEnabled ? 16u : 0u) |
+				(sm.material.isDecal ? 32u : 0u) |
+				(sm.material.isRefraction ? 64u : 0u) |
+				(sm.material.isBillboard ? 128u : 0u));
+			if (sm.material.pbr.isTruePbr) {
+				isTruePbr = true;
+			}
+		}
+		const ContentHash key = hasher.Finalize();
+
+		// 4. Check DDC cache (`StreamLOD/DDC/statics/<hh>/<hash>.s3d`).
+		StaticMeshAssetBlob blob{};
+		bool fromCache = false;
+		if (auto cachedBytes = diskCache_->Get("statics", key, "s3d")) {
+			if (auto decoded = StaticMeshAssetBlob::Deserialize(*cachedBytes)) {
+				if (!decoded->submeshes.empty()) {
+					blob = std::move(*decoded);
+					fromCache = true;
+					usedAuthoredLod = blob.usedAuthoredLod;
+				}
+			}
+		}
+
+		// 5. On DDC miss: filter translucent/decal shells, simplify only if requested or oversized,
+		//    merge identical-material submeshes within the NIF (2.5x-3x fewer draw calls!), generate
+		//    shared-vertex border-locked Mid LOD1 + Ultra-Far LOD2 index buffers, pack vertices to
+		//    24-byte PackedStaticVertex, and persist the optimized tiers.
+		if (!fromCache) {
+			blob.framingSphere = ComputeTightModelSphere(*modelOpt);
+			blob.isTruePbr = isTruePbr;
+			blob.usedAuthoredLod = usedAuthoredLod;
+			blob.isDirectionalSnow = job.extra.isDirectionalSnow;
+			blob.submeshes.reserve(std::min<std::size_t>(modelOpt->submeshes.size(), kMaxSubmeshesPerStaticModel));
+			std::vector<std::vector<NifVertex>> unpackedVerts;
+			unpackedVerts.reserve(std::min<std::size_t>(modelOpt->submeshes.size(), kMaxSubmeshesPerStaticModel));
+
+			std::unordered_map<StaticMaterialMergeKey, std::size_t, StaticMaterialMergeKeyHash> mergeGroups;
+			mergeGroups.reserve(modelOpt->submeshes.size());
+
+			bool ranSimplifier = false;
+			for (const NifSubmesh& sm : modelOpt->submeshes) {
+				if (sm.vertices.empty() || sm.indices.size() < 3u) {
+					continue;
+				}
+
+				// Never feed BSEffectShaderProperty shapes (waterwheel spray emitters, fire/smoke/waterfalls),
+				// refraction/heat-shimmer distortion planes (`SLSF1_Refraction` / `SLSF1_Fire_Refraction` such
+				// as `Heat:0` / `Warp` on campfires), `NiBillboardNode` sprite cards, additive blends,
+				// translucent alpha-blended submeshes, or coplanar soft/vertex-alpha decals.
+				// Exception: solid glow-mapped burning logs/embers (`Wood:2`, `L2_Wood`, `EmbersBase`) author
+				// `NiAlphaProperty(4333)` (`blend=True, test=False, thresh>=128`) only for charred ends —
+				// promote them to alpha-tested opaque geometry so they render with depth, normals, and glow!
+				if (sm.material.isEffectShader || sm.material.isRefraction || sm.material.isBillboard) {
+					continue;
+				}
+				if (sm.material.isAdditiveBlend) {
+					continue;
+				}
+				const std::string& slot2 = sm.material.textureSlots[2];
+				const bool hasTruePbrGlowTex =
+					sm.material.ownEmit &&
+					!slot2.empty() &&
+					EndsWithIgnoreCaseAscii(slot2, "_g.dds");
+				const bool hasValidGlowTex =
+					(sm.material.hasGlowMap || hasTruePbrGlowTex) &&
+					!slot2.empty() &&
+					!EndsWithIgnoreCaseAscii(slot2, "_rmaos.dds");
+				const bool keepSolidGlowingLogs =
+					sm.material.alphaBlendEnabled &&
+					!sm.material.alphaTestEnabled &&
+					!sm.material.isDecal &&
+					hasValidGlowTex &&
+					sm.material.alpha >= 0.99f &&
+					sm.material.alphaTestThreshold >= 0.25f;
+				if (sm.material.alphaBlendEnabled && !sm.material.alphaTestEnabled && !keepSolidGlowingLogs) {
+					continue;
+				}
+				if (sm.material.isDecal && (!sm.material.alphaTestEnabled || sm.material.vertexAlphaEnabled)) {
+					continue;
+				}
+				if (sm.material.alpha < 0.1f) {
+					continue;
+				}
+				if (sm.material.externalEmittance && sm.material.alpha < 0.99f) {
+					continue;
+				}
+				const bool effectiveAlphaTest = sm.material.alphaTestEnabled || keepSolidGlowingLogs;
+
+				const std::size_t inputTris = sm.indices.size() / 3u;
+				float effectiveRatio = isPreAuthoredLod ? 1.0f : config_.targetTriangleRatio;
+				if (isLandmarkMesh && !isPreAuthoredLod) {
+					effectiveRatio = std::max(effectiveRatio, 0.70f);
+				}
+				if (config_.maxSubmeshTriangles > 0u && inputTris > config_.maxSubmeshTriangles) {
+					const float clampRatio =
+						static_cast<float>(config_.maxSubmeshTriangles) / static_cast<float>(inputTris);
+					effectiveRatio = std::min(effectiveRatio, clampRatio);
+				}
+				effectiveRatio = std::clamp(effectiveRatio, 0.05f, 1.0f);
+
+				std::vector<NifVertex> subVerts;
+				std::vector<std::uint32_t> subIndices;
+				if (effectiveRatio < 0.999f && inputTris > 12u) {
+					MeshSimplifyOptions opts{};
+					opts.targetIndexRatio = effectiveRatio;
+					opts.maxGeometricError = (inputTris > config_.maxSubmeshTriangles) ? 0.12f : 0.06f;
+					opts.lockBorders = true;
+					opts.preserveFoliageSilhouette = effectiveAlphaTest;
+
+					SimplifiedSubmesh simp = MeshSimplifier::Simplify(sm.vertices, sm.indices, opts);
+					if (simp.vertices.empty() || simp.indices.size() < 3u) {
+						continue;
+					}
+					subVerts = std::move(simp.vertices);
+					subIndices = std::move(simp.indices);
+					ranSimplifier = true;
+				} else {
+					subVerts = sm.vertices;
+					const std::size_t vCount = subVerts.size();
+					const std::size_t triCount = sm.indices.size() / 3u;
+					subIndices.reserve(triCount * 3u);
+					for (std::size_t t = 0u; t < triCount; ++t) {
+						const std::uint32_t i0 = sm.indices[t * 3u + 0u];
+						const std::uint32_t i1 = sm.indices[t * 3u + 1u];
+						const std::uint32_t i2 = sm.indices[t * 3u + 2u];
+						if (i0 < vCount && i1 < vCount && i2 < vCount) {
+							subIndices.push_back(i0);
+							subIndices.push_back(i1);
+							subIndices.push_back(i2);
+						}
+					}
+					if (subIndices.size() < 3u) {
+						continue;
+					}
+				}
+
+				const std::string& resolvedNormal = !sm.material.pbr.normalOverridePath.empty() ? sm.material.pbr.normalOverridePath : sm.material.textureSlots[1];
+
+				std::string diffusePath = sm.material.textureSlots[0];
+				std::string normalPath = sm.material.isModelSpaceNormals ? std::string{} : resolvedNormal;
+				std::string rmaosPath = sm.material.pbr.rmaosPath;
+				std::string glowPath;
+				const std::array<float, 3> colorScale = sm.material.pbr.colorScale;
+				const float specularLevel = sm.material.pbr.specularLevel;
+				const float alphaTestThreshold = effectiveAlphaTest ? sm.material.alphaTestThreshold : 0.5f;
+				const float roughnessScale = sm.material.pbr.roughnessScale;
+				const float roughnessOffset = sm.material.pbr.roughnessOffset;
+
+				// Real opaque GlowMap / OwnEmit support (including TruePBR `_g.dds` slot 2 while guarding against `_rmaos.dds`).
+				if (hasValidGlowTex) {
+					glowPath = slot2;
+				}
+
+				std::array<float, 3> emitCol{
+					std::isfinite(sm.material.emissiveColor[0]) ? std::clamp(sm.material.emissiveColor[0], 0.0f, 4.0f) : 0.0f,
+					std::isfinite(sm.material.emissiveColor[1]) ? std::clamp(sm.material.emissiveColor[1], 0.0f, 4.0f) : 0.0f,
+					std::isfinite(sm.material.emissiveColor[2]) ? std::clamp(sm.material.emissiveColor[2], 0.0f, 4.0f) : 0.0f
+				};
+				float emitMult = std::isfinite(sm.material.emissiveMultiple) ? std::clamp(sm.material.emissiveMultiple, 0.0f, 8.0f) : 0.0f;
+				const float maxEmitCol = std::max({ emitCol[0], emitCol[1], emitCol[2] });
+
+				std::array<float, 3> finalEmitCol{ 0.0f, 0.0f, 0.0f };
+				float finalEmitMult = 0.0f;
+				if (hasValidGlowTex) {
+					if (maxEmitCol <= 1e-4f && sm.material.externalEmittance) {
+						// Skyrim external-emittance windows with (0,0,0) NIF color receive warm weather window glow.
+						emitCol = { 1.0f, 0.78f, 0.48f };
+						emitMult = std::max(emitMult, 1.0f);
+					}
+					if (std::max({ emitCol[0], emitCol[1], emitCol[2] }) > 1e-4f && emitMult > 1e-4f) {
+						finalEmitCol = emitCol;
+						finalEmitMult = emitMult;
+					}
+				} else if (sm.material.ownEmit && !sm.material.hasGlowMap && maxEmitCol > 1e-4f && emitMult > 1e-4f) {
+					finalEmitCol = emitCol;
+					finalEmitMult = emitMult;
+				}
+
+				if (finalEmitMult > 1e-4f && std::isfinite(job.emissiveScale)) {
+					finalEmitMult = std::clamp(finalEmitMult * std::max(job.emissiveScale, 0.0f), 0.0f, 16.0f);
+				}
+
+				// Resolve M5A rigid spin animation (NIF controller + optional RuleCatalog overrides).
+				std::array<float, 3> animPivot{ 0.0f, 0.0f, 0.0f };
+				std::array<float, 3> animAxis{ 0.0f, 0.0f, 1.0f };
+				float animAngularSpeed = 0.0f;
+				if (!job.disableAnimation) {
+					if (sm.spinAnim.active) {
+						animPivot = { sm.spinAnim.pivot.x, sm.spinAnim.pivot.y, sm.spinAnim.pivot.z };
+						animAxis = { sm.spinAnim.axis.x, sm.spinAnim.axis.y, sm.spinAnim.axis.z };
+						animAngularSpeed = sm.spinAnim.angularSpeedRadPerSec;
+					}
+					if (job.spinSpeedOverride.has_value()) {
+						animAngularSpeed = *job.spinSpeedOverride;
+					}
+					if (job.spinAxisOverride.has_value()) {
+						const Vec3 n = Normalize(*job.spinAxisOverride, { 0.0f, 0.0f, 1.0f });
+						animAxis = { n.x, n.y, n.z };
+					}
+					if (job.spinPivotOverride.has_value()) {
+						animPivot = { job.spinPivotOverride->x, job.spinPivotOverride->y, job.spinPivotOverride->z };
+					}
+					if (!std::isfinite(animAngularSpeed) || std::abs(animAngularSpeed) <= 1e-4f) {
+						animAngularSpeed = 0.0f;
+						animPivot = { 0.0f, 0.0f, 0.0f };
+						animAxis = { 0.0f, 0.0f, 1.0f };
+					}
+				}
+
+				std::uint32_t mFlags = StaticMeshMaterialFlags::None;
+				if (effectiveAlphaTest)
+					mFlags |= StaticMeshMaterialFlags::AlphaTest;
+				if (sm.material.vertexColorsEnabled)
+					mFlags |= StaticMeshMaterialFlags::VertexColors;
+				if (sm.material.doubleSided)
+					mFlags |= StaticMeshMaterialFlags::DoubleSided;
+				if (sm.material.pbr.isTruePbr)
+					mFlags |= StaticMeshMaterialFlags::TruePbr;
+				if (sm.material.pbr.isFoliage)
+					mFlags |= StaticMeshMaterialFlags::Foliage;
+				if (sm.material.isModelSpaceNormals)
+					mFlags |= StaticMeshMaterialFlags::ModelSpaceNormals;
+				if (!normalPath.empty() && !sm.material.isModelSpaceNormals) {
+					mFlags |= StaticMeshMaterialFlags::HasNormalMap;
+				}
+				if (job.extra.isDirectionalSnow) {
+					mFlags |= StaticMeshMaterialFlags::DirectionalSnow;
+				}
+				if (!glowPath.empty() && finalEmitMult > 1e-4f) {
+					mFlags |= StaticMeshMaterialFlags::HasGlowMap;
+				}
+				if (sm.material.externalEmittance && finalEmitMult > 1e-4f) {
+					mFlags |= StaticMeshMaterialFlags::ExternalEmittance;
+				}
+				if (sm.material.vertexAlphaEnabled && sm.material.vertexColorsEnabled) {
+					mFlags |= StaticMeshMaterialFlags::HasVertexAlpha;
+				}
+
+				StaticMaterialMergeKey mKey{};
+				mKey.diffusePath = diffusePath;
+				mKey.normalPath = normalPath;
+				mKey.rmaosPath = rmaosPath;
+				mKey.glowPath = glowPath;
+				mKey.materialFlags = mFlags;
+				mKey.alphaTestThresholdQ = QuantizeFloat1e4(alphaTestThreshold);
+				mKey.colorScaleQ = {
+					QuantizeFloat1e4(colorScale[0]),
+					QuantizeFloat1e4(colorScale[1]),
+					QuantizeFloat1e4(colorScale[2])
+				};
+				mKey.specularLevelQ = QuantizeFloat1e4(specularLevel);
+				mKey.roughnessScaleQ = QuantizeFloat1e4(roughnessScale);
+				mKey.roughnessOffsetQ = QuantizeFloat1e4(roughnessOffset);
+				mKey.snowCosThresholdQ = QuantizeFloat1e4(snowCosThreshold);
+				mKey.emissiveColorQ = {
+					QuantizeFloat1e4(finalEmitCol[0]),
+					QuantizeFloat1e4(finalEmitCol[1]),
+					QuantizeFloat1e4(finalEmitCol[2])
+				};
+				mKey.emissiveMultipleQ = QuantizeFloat1e4(finalEmitMult);
+				mKey.animPivotQ = {
+					QuantizeFloat1e4(animPivot[0]),
+					QuantizeFloat1e4(animPivot[1]),
+					QuantizeFloat1e4(animPivot[2])
+				};
+				mKey.animAxisQ = {
+					QuantizeFloat1e4(animAxis[0]),
+					QuantizeFloat1e4(animAxis[1]),
+					QuantizeFloat1e4(animAxis[2])
+				};
+				mKey.animSpeedQ = QuantizeFloat1e4(animAngularSpeed);
+
+				auto grpIt = mergeGroups.find(mKey);
+				bool canMerge = false;
+				if (grpIt != mergeGroups.end()) {
+					const auto& dst = blob.submeshes[grpIt->second];
+					const auto& dstVerts = unpackedVerts[grpIt->second];
+					const std::size_t mergedTris = (dst.indices.size() + subIndices.size()) / 3u;
+					const std::size_t mergedVerts = dstVerts.size() + subVerts.size();
+					if (mergedTris <= kMaxMergedSubmeshTriangles && mergedVerts <= kMaxMergedSubmeshVertices) {
+						canMerge = true;
+					}
+				}
+
+				if (canMerge) {
+					SimplifiedStaticSubmeshAsset& dst = blob.submeshes[grpIt->second];
+					auto& dstVerts = unpackedVerts[grpIt->second];
+					const std::uint32_t baseVertex = static_cast<std::uint32_t>(dstVerts.size());
+					dstVerts.insert(dstVerts.end(), subVerts.begin(), subVerts.end());
+					dst.indices.reserve(dst.indices.size() + subIndices.size());
+					for (const std::uint32_t idx : subIndices) {
+						dst.indices.push_back(baseVertex + idx);
+					}
+				} else {
+					if (blob.submeshes.size() >= kMaxSubmeshesPerStaticModel) {
+						continue;
+					}
+					SimplifiedStaticSubmeshAsset asset{};
+					asset.diffusePath = std::move(diffusePath);
+					asset.normalPath = std::move(normalPath);
+					asset.rmaosPath = std::move(rmaosPath);
+					asset.glowPath = std::move(glowPath);
+					asset.colorScale = colorScale;
+					asset.specularLevel = specularLevel;
+					asset.alphaTestThreshold = alphaTestThreshold;
+					asset.roughnessScale = roughnessScale;
+					asset.roughnessOffset = roughnessOffset;
+					asset.snowCosThreshold = snowCosThreshold;
+					asset.emissiveColor = finalEmitCol;
+					asset.emissiveMultiple = finalEmitMult;
+					asset.materialFlags = mFlags;
+					asset.animPivot = animPivot;
+					asset.animAxis = animAxis;
+					asset.animAngularSpeed = animAngularSpeed;
+					asset.indices = std::move(subIndices);
+
+					const std::size_t newIdx = blob.submeshes.size();
+					blob.submeshes.push_back(std::move(asset));
+					unpackedVerts.push_back(std::move(subVerts));
+					mergeGroups[std::move(mKey)] = newIdx;
+				}
+			}
+
+			if (blob.submeshes.empty()) {
+				PushFailedJob(job.generation, job.variantId);
+				return;
+			}
+
+			// Recompute tight framing sphere from the surviving opaque/alpha-tested submeshes only
+			// (excludes stripped heat-refraction billboards & BSEffectShader flame/smoke cones).
+			{
+				Aabb survivingBounds{};
+				for (const auto& verts : unpackedVerts) {
+					for (const NifVertex& v : verts) {
+						survivingBounds.Expand(v.position);
+					}
+				}
+				if (survivingBounds.IsValid()) {
+					const Vec3 center = survivingBounds.Center();
+					float maxDistSq = 0.0f;
+					for (const auto& verts : unpackedVerts) {
+						for (const NifVertex& v : verts) {
+							const Vec3 d = v.position - center;
+							maxDistSq = std::max(maxDistSq, d.x * d.x + d.y * d.y + d.z * d.z);
+						}
+					}
+					const float radius = maxDistSq > 1e-4f ? (std::sqrt(maxDistSq) * 1.02f) : ComputeFramingSphere(survivingBounds).radius;
+					blob.framingSphere = { center, std::max(radius, 1.0f) };
+				}
+			}
+
+			// Generate shared-vertex border-locked Mid LOD1 & Ultra-Far LOD2 index buffers (zero extra vertex VRAM!)
+			// BEFORE packing NifVertex -> 24-byte PackedStaticVertex.
+			// Pre-authored `_lod.nif` castle/palace base meshes (e.g. wrcastlemainbuilding01lod.nif, sbluepalace_lod.nif)
+			// are already artist-decimated and must NOT be further crushed into broken silhouettes unless huge (>4000 tris).
+			// Major landmarks use higher triangle floors, gentler ratios, and never allow sloppy topology-breaking collapses.
+			const float effMidRatio = isLandmarkMesh ? std::max(config_.farLodTriangleRatio, 0.50f) : config_.farLodTriangleRatio;
+			const float effUltraRatio = isLandmarkMesh ? std::max(config_.ultraFarLodTriangleRatio, 0.30f) : config_.ultraFarLodTriangleRatio;
+			const std::uint32_t effMidMinTris = isPreAuthoredLod ? std::max(config_.farLodMinTriangles, 4000u) : (isLandmarkMesh ? std::max(config_.farLodMinTriangles, 900u) : config_.farLodMinTriangles);
+			const std::uint32_t effUltraMinTris = isPreAuthoredLod ? std::max(config_.ultraFarLodMinTriangles, 6000u) : (isLandmarkMesh ? std::max(config_.ultraFarLodMinTriangles, 2400u) : std::max(config_.ultraFarLodMinTriangles, 320u));
+
+			for (std::size_t si = 0u; si < blob.submeshes.size(); ++si) {
+				SimplifiedStaticSubmeshAsset& asset = blob.submeshes[si];
+				auto& verts = unpackedVerts[si];
+				const std::size_t lod0Tris = asset.indices.size() / 3u;
+				const bool wantMid =
+					(effMidRatio < 0.99f) &&
+					(lod0Tris > effMidMinTris) &&
+					!verts.empty();
+				const bool wantUltraFar =
+					(effUltraRatio < 0.99f) &&
+					(lod0Tris > effUltraMinTris) &&
+					!verts.empty();
+
+				if (wantMid || wantUltraFar) {
+					NifSubmesh tmpSub{};
+					tmpSub.vertices.swap(verts);
+					tmpSub.indices.swap(asset.indices);
+					tmpSub.material.alphaTestEnabled =
+						(asset.materialFlags & StaticMeshMaterialFlags::AlphaTest) != 0u;
+
+					const std::size_t vCount = tmpSub.vertices.size();
+					const auto validateTierIndices = [vCount](const std::vector<std::uint32_t>& cand, std::size_t refSize) -> bool {
+						if (cand.size() < 3u || (cand.size() % 3u) != 0u || cand.size() * 100u >= refSize * 85u) {
+							return false;
+						}
+						for (const std::uint32_t idx : cand) {
+							if (idx >= vCount) {
+								return false;
+							}
+						}
+						return true;
+					};
+
+					if (wantMid) {
+						std::vector<std::uint32_t> midIdx = MeshSimplifier::SimplifyIndicesInPlace(
+							tmpSub,
+							effMidRatio,
+							isLandmarkMesh ? 96u : 24u,
+							config_.maxSubmeshTriangles,
+							/*allowUnlockedFallback=*/!isLandmarkMesh,
+							/*allowSloppyFallback=*/false);
+						if (validateTierIndices(midIdx, tmpSub.indices.size())) {
+							asset.midIndices = std::move(midIdx);
+							ranSimplifier = true;
+						}
+					}
+
+					if (wantUltraFar) {
+						const bool allowSloppyUltra =
+							!isLandmarkMesh && !isPreAuthoredLod && !tmpSub.material.alphaTestEnabled && (lod0Tris > 512u);
+						std::vector<std::uint32_t> ultraIdx = MeshSimplifier::SimplifyIndicesInPlace(
+							tmpSub,
+							effUltraRatio,
+							isLandmarkMesh ? 64u : 12u,
+							config_.maxSubmeshTriangles,
+							/*allowUnlockedFallback=*/!isLandmarkMesh,
+							/*allowSloppyFallback=*/allowSloppyUltra);
+						const std::size_t refSize = !asset.midIndices.empty() ? asset.midIndices.size() : tmpSub.indices.size();
+						if (validateTierIndices(ultraIdx, refSize)) {
+							asset.ultraFarIndices = std::move(ultraIdx);
+							ranSimplifier = true;
+						}
+					}
+
+					verts.swap(tmpSub.vertices);
+					asset.indices.swap(tmpSub.indices);
+				}
+
+				PackStaticVertices(verts, asset.vertices, asset.uvMin, asset.uvRange);
+			}
+
+			if (ranSimplifier) {
+				simplifiedOnCpu_.fetch_add(1u, std::memory_order_relaxed);
+			}
+		}
+
+		// Optimize on the streaming worker after simplification. The ordering
+		// bit also lets us upgrade existing cache hits without rebuilding NIFs
+		// or changing the blob layout for older readers.
+		if (!blob.optimizedForVertexCache) {
+			for (auto& sm : blob.submeshes) {
+				MeshSimplifier::OptimizeVertexCache(sm.indices, sm.vertices.size());
+				MeshSimplifier::OptimizeVertexCache(sm.midIndices, sm.vertices.size());
+				MeshSimplifier::OptimizeVertexCache(sm.ultraFarIndices, sm.vertices.size());
+			}
+			blob.optimizedForVertexCache = true;
+			const auto serialized = blob.Serialize();
+			if (!diskCache_->Put("statics", key, serialized, "s3d")) {
+				if (!warnedDdcWriteFail_.exchange(true, std::memory_order_relaxed)) {
+					logger::warn("[StreamLOD] Failed to persist M3 static mesh DDC blob to '{}'", PathToUtf8(config_.ddcRoot));
+				}
+			}
+		}
+
+		if (job.generation != generation_.load(std::memory_order_acquire)) {
+			return;
+		}
+
+		// 6. Prepare retained mips for each nonresident texture.
+		ReadyUploadJob upload{};
+		upload.generation = job.generation;
+		upload.variantId = job.variantId;
+		upload.modelPath = std::move(job.modelPath);
+		upload.fromCache = fromCache;
+		upload.usedAuthoredLod = usedAuthoredLod;
+		upload.textures.resize(blob.submeshes.size());
+
+		const auto maxDim = config_.maxTextureDim;
+		for (std::size_t i = 0; i < blob.submeshes.size(); ++i) {
+			const auto& sm = blob.submeshes[i];
+			upload.textures[i].diffusePath = sm.diffusePath;
+			upload.textures[i].normalPath = sm.normalPath;
+			upload.textures[i].rmaosPath = sm.rmaosPath;
+			upload.textures[i].glowPath = sm.glowPath;
+
+			upload.textures[i].diffuseDds = textureCache_->Prepare(*vfs_, sm.diffusePath, maxDim);
+			upload.textures[i].normalDds = textureCache_->Prepare(*vfs_, sm.normalPath, maxDim);
+			upload.textures[i].rmaosDds = textureCache_->Prepare(*vfs_, sm.rmaosPath, maxDim);
+			upload.textures[i].glowDds = textureCache_->Prepare(*vfs_, sm.glowPath, maxDim);
+		}
+		upload.blob = std::move(blob);
+
+		{
+			std::scoped_lock lk(queueMutex_);
+			uploadQueue_.push_back(std::move(upload));
+		}
+	}
+
+	// ============================================================================
+	// Render-Thread Texture Cache & Model Upload
+	// ============================================================================
+
+	GpuStaticObjectManager::MaterialArraySliceRef GpuStaticObjectManager::AcquireMaterialArraySlice(
+		ID3D11Device* device,
+		ID3D11DeviceContext* ctx,
+		ID3D11ShaderResourceView* srcSRV)
+	{
+		MaterialArraySliceRef invalid{};
+		if (!device || !ctx || !srcSRV) {
+			return invalid;
+		}
+		if (auto it = srvToMaterialArraySlice_.find(srcSRV); it != srvToMaterialArraySlice_.end()) {
+			return it->second;
+		}
+
+		winrt::com_ptr<ID3D11Resource> res;
+		srcSRV->GetResource(res.put());
+		if (!res) {
+			srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+			return invalid;
+		}
+		winrt::com_ptr<ID3D11Texture2D> srcTex;
+		if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), srcTex.put_void())) || !srcTex) {
+			srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+			return invalid;
+		}
+
+		D3D11_TEXTURE2D_DESC td{};
+		srcTex->GetDesc(&td);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srcSRV->GetDesc(&srvDesc);
+		// Shared sRGB sources use typeless storage. Copy the same bits into
+		// an array typed for the material shader's linear view.
+		if (td.Format == DirectX::MakeTypeless(srvDesc.Format))
+			td.Format = srvDesc.Format;
+		if (td.ArraySize != 1u || td.SampleDesc.Count != 1u || td.MipLevels == 0u ||
+			(td.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) != 0u ||
+			srvDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
+			srvDesc.Texture2D.MostDetailedMip != 0u ||
+			(srvDesc.Texture2D.MipLevels != td.MipLevels && srvDesc.Texture2D.MipLevels != static_cast<UINT>(-1)) ||
+			srvDesc.Format != td.Format ||
+			td.Width < 32u || td.Width > 1024u || td.Height < 32u || td.Height > 1024u ||
+			!IsBatchableMaterialArrayFormat(td.Format)) {
+			srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+			return invalid;
+		}
+		if (IsBlockCompressedFormat(td.Format) && ((td.Width & 3u) != 0u || (td.Height & 3u) != 0u)) {
+			srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+			return invalid;
+		}
+
+		MaterialArrayKey key{ td.Width, td.Height, td.MipLevels, td.Format };
+		const std::uint64_t sliceBytes = EstimateTextureSliceBytes(key.width, key.height, key.mipLevels, key.format);
+		if (sliceBytes == 0u) {
+			srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+			return invalid;
+		}
+
+		std::uint32_t arrayIdx = kInvalidMaterialArrayIdx;
+		if (auto kit = materialArrayKeyToIdx_.find(key); kit != materialArrayKeyToIdx_.end()) {
+			arrayIdx = kit->second;
+		}
+
+		if (arrayIdx == kInvalidMaterialArrayIdx) {
+			const std::uint64_t remaining = (materialArrayVramBytes_ < kMaxMaterialArrayVramBytes) ? (kMaxMaterialArrayVramBytes - materialArrayVramBytes_) : 0u;
+			const std::uint32_t maxAfford = static_cast<std::uint32_t>(
+				std::min<std::uint64_t>(kInitialMaterialArraySlices, remaining / sliceBytes));
+			if (maxAfford < 2u) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+
+			D3D11_TEXTURE2D_DESC atd{};
+			atd.Width = key.width;
+			atd.Height = key.height;
+			atd.MipLevels = key.mipLevels;
+			atd.ArraySize = maxAfford;
+			atd.Format = key.format;
+			atd.SampleDesc.Count = 1u;
+			atd.Usage = D3D11_USAGE_DEFAULT;
+			atd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+			MaterialArrayBucket bucket{};
+			bucket.key = key;
+			if (FAILED(device->CreateTexture2D(&atd, nullptr, bucket.tex.put())) || !bucket.tex) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			Util::SetResourceName(bucket.tex.get(), "StreamLOD::StaticMatArrayTex");
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC asd{};
+			asd.Format = key.format;
+			asd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			asd.Texture2DArray.MostDetailedMip = 0u;
+			asd.Texture2DArray.MipLevels = key.mipLevels;
+			asd.Texture2DArray.FirstArraySlice = 0u;
+			asd.Texture2DArray.ArraySize = maxAfford;
+			if (FAILED(device->CreateShaderResourceView(bucket.tex.get(), &asd, bucket.srv.put())) || !bucket.srv) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			Util::SetResourceName(bucket.srv.get(), "StreamLOD::StaticMatArraySRV");
+
+			bucket.capacity = maxAfford;
+			bucket.usedCount = 0u;
+			bucket.bytesAllocated = sliceBytes * maxAfford;
+			materialArrayVramBytes_ += bucket.bytesAllocated;
+			arrayIdx = static_cast<std::uint32_t>(materialArrays_.size());
+			materialArrays_.push_back(std::move(bucket));
+			materialArrayKeyToIdx_.emplace(key, arrayIdx);
+			materialArrayBucketsStat_.store(static_cast<std::uint32_t>(materialArrays_.size()), std::memory_order_relaxed);
+			materialArrayVramBytesStat_.store(materialArrayVramBytes_, std::memory_order_relaxed);
+		}
+
+		MaterialArrayBucket& bucket = materialArrays_[arrayIdx];
+		if (bucket.usedCount >= bucket.capacity) {
+			if (bucket.capacity >= kMaxMaterialArraySlices) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			const std::uint64_t remaining = (materialArrayVramBytes_ < kMaxMaterialArrayVramBytes) ? (kMaxMaterialArrayVramBytes - materialArrayVramBytes_) : 0u;
+			const std::uint32_t extraAfford = static_cast<std::uint32_t>(remaining / sliceBytes);
+			if (extraAfford == 0u) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			const std::uint32_t targetCap = std::min<std::uint32_t>(
+				kMaxMaterialArraySlices,
+				std::min<std::uint32_t>(bucket.capacity * 2u, bucket.capacity + extraAfford));
+			if (targetCap <= bucket.capacity) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+
+			D3D11_TEXTURE2D_DESC atd{};
+			atd.Width = key.width;
+			atd.Height = key.height;
+			atd.MipLevels = key.mipLevels;
+			atd.ArraySize = targetCap;
+			atd.Format = key.format;
+			atd.SampleDesc.Count = 1u;
+			atd.Usage = D3D11_USAGE_DEFAULT;
+			atd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+			winrt::com_ptr<ID3D11Texture2D> newTex;
+			if (FAILED(device->CreateTexture2D(&atd, nullptr, newTex.put())) || !newTex) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			Util::SetResourceName(newTex.get(), "StreamLOD::StaticMatArrayTex");
+
+			for (std::uint32_t s = 0u; s < bucket.usedCount; ++s) {
+				for (std::uint32_t m = 0u; m < key.mipLevels; ++m) {
+					const UINT sub = D3D11CalcSubresource(m, s, key.mipLevels);
+					ctx->CopySubresourceRegion(newTex.get(), sub, 0u, 0u, 0u, bucket.tex.get(), sub, nullptr);
+				}
+			}
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC asd{};
+			asd.Format = key.format;
+			asd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			asd.Texture2DArray.MostDetailedMip = 0u;
+			asd.Texture2DArray.MipLevels = key.mipLevels;
+			asd.Texture2DArray.FirstArraySlice = 0u;
+			asd.Texture2DArray.ArraySize = targetCap;
+			winrt::com_ptr<ID3D11ShaderResourceView> newSRV;
+			if (FAILED(device->CreateShaderResourceView(newTex.get(), &asd, newSRV.put())) || !newSRV) {
+				srvToMaterialArraySlice_.emplace(srcSRV, invalid);
+				return invalid;
+			}
+			Util::SetResourceName(newSRV.get(), "StreamLOD::StaticMatArraySRV");
+
+			const std::uint64_t newBytes = sliceBytes * targetCap;
+			materialArrayVramBytes_ = (materialArrayVramBytes_ >= bucket.bytesAllocated) ? (materialArrayVramBytes_ - bucket.bytesAllocated + newBytes) : newBytes;
+			bucket.tex = std::move(newTex);
+			bucket.srv = std::move(newSRV);
+			bucket.capacity = targetCap;
+			bucket.bytesAllocated = newBytes;
+			materialArrayVramBytesStat_.store(materialArrayVramBytes_, std::memory_order_relaxed);
+		}
+
+		const std::uint32_t sliceIdx = bucket.usedCount++;
+		for (std::uint32_t m = 0u; m < key.mipLevels; ++m) {
+			const UINT dstSub = D3D11CalcSubresource(m, sliceIdx, key.mipLevels);
+			const UINT srcSub = D3D11CalcSubresource(m, 0u, key.mipLevels);
+			ctx->CopySubresourceRegion(bucket.tex.get(), dstSub, 0u, 0u, 0u, srcTex.get(), srcSub, nullptr);
+		}
+
+		MaterialArraySliceRef ref{ arrayIdx, sliceIdx, true };
+		srvToMaterialArraySlice_.emplace(srcSRV, ref);
+		return ref;
+	}
+
+	void GpuStaticObjectManager::AssignMaterialArrayForSubmesh(
+		ID3D11Device* device,
+		ID3D11DeviceContext* ctx,
+		ResidentStaticSubmesh& rs)
+	{
+		rs.diffuseArrayIdx = kInvalidMaterialArrayIdx;
+		rs.diffuseArraySlice = 0u;
+		rs.normalArrayIdx = kInvalidMaterialArrayIdx;
+		rs.normalArraySlice = 0xFFFFFFFFu;
+
+		const bool incompatible =
+			((rs.materialFlags & StaticMeshMaterialFlags::AlphaTest) != 0u) ||
+			((rs.materialFlags & StaticMeshMaterialFlags::HasGlowMap) != 0u) ||
+			(rs.emissiveMultiple > 1e-4f) ||
+			(rs.rmaosSRV != nullptr) ||
+			(std::abs(rs.animAngularSpeed) > 1e-4f) ||
+			!rs.diffuseSRV ||
+			(rs.diffuseSRV.get() == fallbackDiffuseSRV_.get());
+		if (incompatible) {
+			rs.materialArrayState = 2u;
+			return;
+		}
+
+		const MaterialArraySliceRef diffRef = AcquireMaterialArraySlice(device, ctx, rs.diffuseSRV.get());
+		if (!diffRef.valid) {
+			rs.materialArrayState = 2u;
+			return;
+		}
+
+		const bool needsNormal =
+			((rs.materialFlags & StaticMeshMaterialFlags::HasNormalMap) != 0u) &&
+			((rs.materialFlags & StaticMeshMaterialFlags::ModelSpaceNormals) == 0u) &&
+			rs.normalSRV &&
+			(rs.normalSRV.get() != fallbackFlatNormalSRV_.get());
+		if (needsNormal) {
+			const MaterialArraySliceRef normRef = AcquireMaterialArraySlice(device, ctx, rs.normalSRV.get());
+			if (!normRef.valid) {
+				rs.materialArrayState = 2u;
+				return;
+			}
+			rs.normalArrayIdx = normRef.arrayIdx;
+			rs.normalArraySlice = normRef.sliceIdx;
+		}
+
+		rs.diffuseArrayIdx = diffRef.arrayIdx;
+		rs.diffuseArraySlice = diffRef.sliceIdx;
+		rs.materialArrayState = 1u;
+	}
+
+	bool GpuStaticObjectManager::EnsureBatchedMaterialsBuffer(ID3D11Device* device, std::uint32_t neededMaterials)
+	{
+		if (!device || neededMaterials == 0u) {
+			return false;
+		}
+		if (neededMaterials <= batchedMaterialsCapacity_ && batchedMaterialsBuf_) {
+			return true;
+		}
+
+		const std::uint32_t newCap = std::max<std::uint32_t>(256u, ((neededMaterials + 255u) / 256u) * 256u);
+		batchedMaterialsBuf_.reset();
+		batchedMaterialsCapacity_ = 0u;
+
+		try {
+			D3D11_BUFFER_DESC bd{};
+			bd.ByteWidth = newCap * static_cast<UINT>(sizeof(BatchedStaticMaterial));
+			bd.Usage = D3D11_USAGE_DYNAMIC;
+			bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+			bd.StructureByteStride = sizeof(BatchedStaticMaterial);
+			batchedMaterialsBuf_ = std::make_unique<Buffer>(bd, nullptr, "StreamLOD::BatchedStaticMaterials");
+
+			D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+			sd.Format = DXGI_FORMAT_UNKNOWN;
+			sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+			sd.Buffer.NumElements = newCap;
+			batchedMaterialsBuf_->CreateSRV(sd);
+		} catch (...) {
+			logger::error("[StreamLOD] Failed to allocate BatchedStaticMaterials buffer ({} entries)", newCap);
+			batchedMaterialsBuf_.reset();
+			return false;
+		}
+
+		batchedMaterialsCapacity_ = newCap;
+		return true;
+	}
+
+	bool GpuStaticObjectManager::UploadReadyModel(
+		ID3D11Device* device,
+		ID3D11DeviceContext* ctx,
+		const ReadyUploadJob& job,
+		float currentTimer)
+	{
+		if (!device || !ctx || job.variantId >= variants_.size() || job.blob.submeshes.empty() || freeBuckets_.empty()) {
+			return false;
+		}
+
+		StaticVariantRecord& variant = variants_[job.variantId];
+		const std::uint32_t bucketIndex = freeBuckets_.back();
+		freeBuckets_.pop_back();
+
+		const std::uint32_t instanceCapacity = variant.desiredCapacity;
+		std::uint32_t instanceOffset = 0u;
+		if (!AllocateVisibleRange(device, instanceCapacity * kStaticLodTierCount, instanceOffset)) {
+			freeBuckets_.push_back(bucketIndex);
+			return false;
+		}
+
+		const float readyTime = std::max(0.001f, currentTimer);
+		std::uint32_t uploadedSubs = 0u;
+		std::uint32_t addedTris = 0u;
+		bool anyMidLod = false;
+		bool anyUltraFarLod = false;
+		std::vector<std::uint32_t> newSlots;
+		newSlots.reserve(job.blob.submeshes.size());
+
+		for (std::size_t i = 0; i < job.blob.submeshes.size(); ++i) {
+			const SimplifiedStaticSubmeshAsset& sm = job.blob.submeshes[i];
+			if (sm.vertices.empty() || sm.indices.size() < 3u) {
+				continue;
+			}
+
+			ResidentStaticSubmesh rs{};
+			rs.vertexCount = static_cast<std::uint32_t>(sm.vertices.size());
+			rs.uvMin = sm.uvMin;
+			rs.uvRange = sm.uvRange;
+			rs.variantId = job.variantId;
+			rs.bucketIndex = bucketIndex;
+			rs.instanceOffset = instanceOffset;
+			rs.instanceCapacity = instanceCapacity;
+			rs.readyTime = readyTime;
+			rs.colorScale = sm.colorScale;
+			rs.specularLevel = sm.specularLevel;
+			rs.alphaTestThreshold = sm.alphaTestThreshold;
+			rs.roughnessScale = sm.roughnessScale;
+			rs.roughnessOffset = sm.roughnessOffset;
+			rs.snowCosThreshold = sm.snowCosThreshold;
+			rs.emissiveColor = sm.emissiveColor;
+			rs.emissiveMultiple = sm.emissiveMultiple;
+			rs.materialFlags = sm.materialFlags;
+			rs.animPivot = sm.animPivot;
+			rs.animAxis = sm.animAxis;
+			rs.animAngularSpeed = sm.animAngularSpeed;
+
+			if (!megaVertSlabs_.Upload(device, ctx, sm.vertices, rs.vertSlabIdx, rs.baseVertex)) {
+				continue;
+			}
+
+			// Tier 0 (Near LOD0) index slice (required)
+			if (!megaIdxSlabs_.Upload(device, ctx, sm.indices, rs.idxSlabIdx[0], rs.startIndex[0])) {
+				megaVertSlabs_.Free(rs.vertSlabIdx, rs.baseVertex, rs.vertexCount);
+				continue;
+			}
+			rs.indexCount[0] = static_cast<std::uint32_t>(sm.indices.size());
+			rs.ownsIdxSlice[0] = true;
+
+			// Tier 1 (Mid LOD1) index slice (optional; aliases Tier 0 if omitted)
+			if (sm.midIndices.size() >= 3u &&
+				megaIdxSlabs_.Upload(device, ctx, sm.midIndices, rs.idxSlabIdx[1], rs.startIndex[1])) {
+				rs.indexCount[1] = static_cast<std::uint32_t>(sm.midIndices.size());
+				rs.ownsIdxSlice[1] = true;
+			} else {
+				rs.idxSlabIdx[1] = rs.idxSlabIdx[0];
+				rs.startIndex[1] = rs.startIndex[0];
+				rs.indexCount[1] = rs.indexCount[0];
+				rs.ownsIdxSlice[1] = false;
+			}
+
+			// Tier 2 (Ultra-Far LOD2) index slice (optional; aliases Tier 1 -> Tier 0 if omitted)
+			if (sm.ultraFarIndices.size() >= 3u &&
+				megaIdxSlabs_.Upload(device, ctx, sm.ultraFarIndices, rs.idxSlabIdx[2], rs.startIndex[2])) {
+				rs.indexCount[2] = static_cast<std::uint32_t>(sm.ultraFarIndices.size());
+				rs.ownsIdxSlice[2] = true;
+			} else {
+				rs.idxSlabIdx[2] = rs.idxSlabIdx[1];
+				rs.startIndex[2] = rs.startIndex[1];
+				rs.indexCount[2] = rs.indexCount[1];
+				rs.ownsIdxSlice[2] = false;
+			}
+
+			if (i < job.textures.size()) {
+				rs.diffuseSRV = textureCache_->Acquire(
+					device, job.textures[i].diffusePath, job.textures[i].diffuseDds, config_.maxTextureDim);
+				rs.normalSRV = textureCache_->Acquire(
+					device, job.textures[i].normalPath, job.textures[i].normalDds, config_.maxTextureDim);
+				rs.rmaosSRV = textureCache_->Acquire(
+					device, job.textures[i].rmaosPath, job.textures[i].rmaosDds, config_.maxTextureDim);
+				rs.glowSRV = textureCache_->Acquire(
+					device, job.textures[i].glowPath, job.textures[i].glowDds, config_.maxTextureDim);
+			}
+			textureUsage_.Add({ rs.diffuseSRV.get(), rs.normalSRV.get(), rs.rmaosSRV.get(), rs.glowSRV.get() });
+			if (!rs.diffuseSRV) {
+				const std::string& missingPath = (i < job.textures.size()) ? job.textures[i].diffusePath : std::string{};
+				const std::string missKey = missingPath.empty() ? ("<empty>@" + job.modelPath) : missingPath;
+				if (loggedMissingDiffuses_.insert(missKey).second) {
+					const std::size_t missCount = loggedMissingDiffuses_.size();
+					missingDiffuseTextures_.store(static_cast<std::uint32_t>(missCount), std::memory_order_relaxed);
+					if (missCount <= kMaxMissingDiffuseLogs) {
+						logger::warn(
+							"[StreamLOD] M3 missing diffuse texture ({}/{}): '{}' (model '{}')",
+							missCount,
+							kMaxMissingDiffuseLogs,
+							missingPath.empty() ? "<empty>" : missingPath,
+							job.modelPath);
+					}
+				}
+				rs.diffuseSRV = fallbackDiffuseSRV_;
+			}
+			if (!rs.normalSRV) {
+				rs.normalSRV = fallbackFlatNormalSRV_;
+				rs.materialFlags &= ~StaticMeshMaterialFlags::HasNormalMap;
+			}
+			if ((rs.materialFlags & StaticMeshMaterialFlags::HasGlowMap) != 0u && !rs.glowSRV) {
+				rs.materialFlags &= ~StaticMeshMaterialFlags::HasGlowMap;
+				rs.emissiveMultiple = 0.0f;
+			}
+			AssignMaterialArrayForSubmesh(device, ctx, rs);
+
+			// Register 3 consecutive draw slots per submesh:
+			//   slot * 3 + 0 = Near LOD0      (counter = bucketIndex * 3 + 0)
+			//   slot * 3 + 1 = Mid LOD1       (counter = bucketIndex * 3 + 1)
+			//   slot * 3 + 2 = Ultra-Far LOD2 (counter = bucketIndex * 3 + 2)
+			std::array<SubmeshArgDesc, kStaticLodTierCount> descs{};
+			std::array<StaticDrawParamsSlot, kStaticLodTierCount> drawParams{};
+			for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+				descs[t].bucketIndex = rs.bucketIndex * kStaticLodTierCount + t;
+				descs[t].indexCount = rs.indexCount[t];
+				descs[t].instanceCapacity = rs.instanceCapacity;
+				descs[t].startIndexLocation = rs.startIndex[t];
+				drawParams[t] = BuildStaticDrawParamsSlot(rs, t);
+			}
+
+			const std::uint32_t slot = static_cast<std::uint32_t>(residentSubmeshes_.size());
+			anyMidLod = anyMidLod || rs.ownsIdxSlice[1];
+			anyUltraFarLod = anyUltraFarLod || rs.ownsIdxSlice[2];
+			residentSubmeshes_.push_back(std::move(rs));
+			for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+				submeshDescsCPU_.push_back(descs[t]);
+				submeshDrawParamsCPU_.push_back(drawParams[t]);
+			}
+			newSlots.push_back(slot);
+			addedTris += static_cast<std::uint32_t>(sm.indices.size() / 3u);
+			++uploadedSubs;
+		}
+
+		if (uploadedSubs == 0u) {
+			freeBuckets_.push_back(bucketIndex);
+			FreeVisibleRange(instanceOffset, instanceCapacity * kStaticLodTierCount);
+			return false;
+		}
+
+		// Conservatively expand variant world/in-range/cluster AABBs if actual loaded NIF framing sphere exceeds world_index bounds.
+		const float exactLocalRadius = std::max(job.blob.framingSphere.radius, 1.0f);
+		variant.minBoundRadius = std::max(1.0f, exactLocalRadius * variant.minInstanceScale);
+		variant.maxBoundRadius = exactLocalRadius * variant.maxInstanceScale;
+		variant.isLandmark = variant.isLandmark ||
+		                     IsLandmarkStaticModel(variant.modelPath, variant.extra, variant.maxBoundRadius, variant.ruleForceInclude);
+		const std::uint32_t tierAvailFlags =
+			(anyMidLod ? 1u : 0u) |
+			(anyUltraFarLod ? 2u : 0u) |
+			(variant.isLandmark ? 4u : 0u);
+		for (const std::uint32_t slot : newSlots) {
+			if (slot < residentSubmeshes_.size()) {
+				residentSubmeshes_[slot].boundRadius = exactLocalRadius;
+				residentSubmeshes_[slot].tierAvailFlags = tierAvailFlags;
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					const std::size_t drawSlot = static_cast<std::size_t>(slot) * kStaticLodTierCount + t;
+					if (drawSlot < submeshDrawParamsCPU_.size()) {
+						submeshDrawParamsCPU_[drawSlot] = BuildStaticDrawParamsSlot(residentSubmeshes_[slot], t);
+					}
+				}
+			}
+		}
+		variant.isOccluder = variant.ruleIsOccluder.has_value() ? *variant.ruleIsOccluder : (variant.maxBoundRadius >= config_.occluderMinRadius);
+		const float exactLocalReach = Length(job.blob.framingSphere.center) + exactLocalRadius;
+		const float exactWorldReach = exactLocalReach * variant.maxInstanceScale;
+		if (exactWorldReach > variant.maxWorldReach) {
+			const float delta = exactWorldReach - variant.maxWorldReach;
+			variant.maxWorldReach = exactWorldReach;
+			if (variant.worldBoxValid) {
+				variant.worldBox.min.x -= delta;
+				variant.worldBox.min.y -= delta;
+				variant.worldBox.min.z -= delta;
+				variant.worldBox.max.x += delta;
+				variant.worldBox.max.y += delta;
+				variant.worldBox.max.z += delta;
+			}
+			if (variant.inRangeBoxValid) {
+				variant.inRangeBox.min.x -= delta;
+				variant.inRangeBox.min.y -= delta;
+				variant.inRangeBox.min.z -= delta;
+				variant.inRangeBox.max.x += delta;
+				variant.inRangeBox.max.y += delta;
+				variant.inRangeBox.max.z += delta;
+			}
+			const std::uint32_t clusterEnd = std::min<std::uint32_t>(
+				variant.firstCluster + variant.clusterCount,
+				static_cast<std::uint32_t>(variantClusters_.size()));
+			for (std::uint32_t ci = variant.firstCluster; ci < clusterEnd; ++ci) {
+				VariantCluster& vc = variantClusters_[ci];
+				vc.box.min.x -= delta;
+				vc.box.min.y -= delta;
+				vc.box.min.z -= delta;
+				vc.box.max.x += delta;
+				vc.box.max.y += delta;
+				vc.box.max.z += delta;
+			}
+		}
+
+		const std::uint32_t packedBucketIndex =
+			bucketIndex |
+			(anyMidLod ? kStaticBucketHasMid : 0u) |
+			(anyUltraFarLod ? kStaticBucketHasUltra : 0u) |
+			(variant.isLandmark ? kStaticBucketIsLandmark : 0u);
+		for (const std::uint32_t modelIdx : variant.targetModelIndices) {
+			if (modelIdx < bucketsCPU_.size()) {
+				GpuStaticModelBucket& b = bucketsCPU_[modelIdx];
+				b.boundCenterX = job.blob.framingSphere.center.x;
+				b.boundCenterY = job.blob.framingSphere.center.y;
+				b.boundCenterZ = job.blob.framingSphere.center.z;
+				b.boundRadius = exactLocalRadius;
+				b.bucketIndex = packedBucketIndex;
+				b.instanceOffset = instanceOffset;
+				b.instanceCapacity = instanceCapacity;
+				b.readyTime = readyTime;
+			}
+		}
+
+		variant.state = VariantResidency::Resident;
+		variant.bucketIndex = bucketIndex;
+		variant.instanceOffset = instanceOffset;
+		variant.instanceCapacity = instanceCapacity;
+		variant.triangleCount = addedTris;
+		variant.readyTime = readyTime;
+		variant.uploadRenderFrame = renderFrame_;
+		variant.hasMidLod = anyMidLod;
+		variant.hasUltraFarLod = anyUltraFarLod;
+		variant.submeshSlots = std::move(newSlots);
+		residentVariantIds_.push_back(job.variantId);
+		if (bucketIndex < motionEmpty_.size())
+			motionEmpty_[bucketIndex] = 0u;
+		if (bucketIndex < fullDetailZeroStreak_.size())
+			fullDetailZeroStreak_[bucketIndex] = 0u;
+		const std::uint32_t zeroBase = bucketIndex * kStaticLodTierCount;
+		if (zeroBase + (kStaticLodTierCount - 1u) < bucketZeroStreak_.size()) {
+			for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+				bucketZeroStreak_[zeroBase + t] = 0u;
+				if (zeroBase + t < bucketLastVisibleFrame_.size()) {
+					bucketLastVisibleFrame_[zeroBase + t] = renderFrame_;
+				}
+			}
+		}
+
+		bucketsDirty_ = true;
+		submeshDescsDirty_ = true;
+		activeSubmeshesDirty_ = true;
+		residentModels_.fetch_add(1u, std::memory_order_relaxed);
+		geometryRevision_.fetch_add(1u, std::memory_order_release);
+		totalTriangles_.fetch_add(addedTris, std::memory_order_relaxed);
+		if (job.fromCache) {
+			cacheHits_.fetch_add(1u, std::memory_order_relaxed);
+		}
+		if (job.usedAuthoredLod) {
+			authoredLodHits_.fetch_add(1u, std::memory_order_relaxed);
+		}
+		return true;
+	}
+
+	bool GpuStaticObjectManager::Tick(
+		ID3D11Device* device,
+		ID3D11DeviceContext* ctx,
+		const Vec3& cameraPos,
+		float maxRenderDistance,
+		float currentTimer,
+		std::uint32_t maxUploadsThisFrame)
+	{
+		if (!IsReady() || !device || !ctx) {
+			return false;
+		}
+
+		++tickFrame_;
+		lastCameraPos_ = cameraPos;
+		const float effMaxDist = (maxRenderDistance > 1.0f) ? maxRenderDistance : 200000.0f;
+		lastMaxRenderDistance_ = effMaxDist;
+
+		const std::uint64_t curGen = generation_.load(std::memory_order_acquire);
+
+		// 1. Drain failed/skipped worker reports so variant states never stall in Queued.
+		{
+			std::vector<FailedPrepareJob> failedBatch;
+			{
+				std::scoped_lock lk(queueMutex_);
+				if (!failedQueue_.empty()) {
+					failedBatch.swap(failedQueue_);
+				}
+			}
+			for (const auto& f : failedBatch) {
+				if (f.generation == curGen && f.variantId < variants_.size()) {
+					if (variants_[f.variantId].state == VariantResidency::Queued) {
+						variants_[f.variantId].state = VariantResidency::Failed;
+					}
+				}
+			}
+		}
+
+		// 2. Spatial proximity scan when camera enters a new cell, on first tick, every 30 frames, or on distance change.
+		const std::int32_t camCellX = static_cast<std::int32_t>(std::floor(cameraPos.x * (1.0f / 4096.0f)));
+		const std::int32_t camCellY = static_cast<std::int32_t>(std::floor(cameraPos.y * (1.0f / 4096.0f)));
+		const bool needSpatialScan =
+			!hasScannedCamera_ ||
+			camCellX != lastCamCellX_ ||
+			camCellY != lastCamCellY_ ||
+			(tickFrame_ - lastSpatialScanFrame_) >= kSpatialScanIntervalFrames ||
+			std::abs(effMaxDist - lastScanMaxRenderDist_) > 2048.0f;
+
+		if (needSpatialScan) {
+			UpdateSpatialResidency(cameraPos, effMaxDist);
+		} else if (hasMoreInRangeToLoad_) {
+			std::size_t qSize = 0u;
+			{
+				std::scoped_lock lk(queueMutex_);
+				qSize = prepareQueue_.size();
+			}
+			if (qSize < kPrepareRefillThreshold) {
+				EnqueueInRangeVariants();
+			}
+		}
+
+		// 3. Drain budgeted ready static uploads on the render thread with clean LRU eviction when pool is full.
+		const std::uint32_t budget = (maxUploadsThisFrame > 0u) ? maxUploadsThisFrame : config_.maxUploadsPerFrame;
+		const std::uint32_t maxPops = budget * 8u;
+		std::uint32_t uploadedThisFrame = 0u;
+		bool anyUploaded = false;
+
+		bool poppedAnyUpload = false;
+		for (std::uint32_t p = 0u; p < maxPops && uploadedThisFrame < budget; ++p) {
+			ReadyUploadJob job{};
+			{
+				std::scoped_lock lk(queueMutex_);
+				if (uploadQueue_.empty()) {
+					break;
+				}
+				job = std::move(uploadQueue_.front());
+				uploadQueue_.pop_front();
+				poppedAnyUpload = true;
+			}
+			if (job.generation != curGen || job.variantId >= variants_.size()) {
+				continue;
+			}
+
+			StaticVariantRecord& variant = variants_[job.variantId];
+			if (variant.state != VariantResidency::Queued) {
+				continue;
+			}
+			// Drop stale jobs from a region we teleported away from (DDC blob is already cached on disk).
+			if (hasScannedCamera_ && variant.lastNearFrame != lastSpatialScanFrame_) {
+				variant.state = VariantResidency::NotLoaded;
+				continue;
+			}
+
+			if (residentVariantIds_.size() >= effectiveMaxModels_ || freeBuckets_.empty()) {
+				if (!EvictOneVariantFor(variant)) {
+					variant.state = VariantResidency::NotLoaded;
+					continue;
+				}
+			}
+
+			if (UploadReadyModel(device, ctx, job, currentTimer)) {
+				anyUploaded = true;
+				++uploadedThisFrame;
+			} else {
+				variant.state = VariantResidency::Failed;
+				skippedOrFailed_.fetch_add(1u, std::memory_order_relaxed);
+			}
+		}
+		if (poppedAnyUpload) {
+			lane_.Kick();
+		}
+
+		if (!submeshDescsCPU_.empty()) {
+			(void)EnsureSubmeshArgsBuffers(device, static_cast<std::uint32_t>(submeshDescsCPU_.size()));
+		}
+		if (!submeshDrawParamsCPU_.empty()) {
+			(void)EnsureSubmeshDrawParamsBuffer(device, static_cast<std::uint32_t>(submeshDrawParamsCPU_.size()));
+		}
+		if (bucketsDirty_) {
+			UploadBucketsBuffer(ctx);
+		}
+		if (submeshDescsDirty_) {
+			UploadSubmeshDescsBuffer(ctx);
+		}
+		UploadSubmeshDrawParamsBuffer(ctx);
+		if (activeSubmeshesDirty_) {
+			RebuildActiveSubmeshList();
+		}
+
+		if (!enableParentLinks_.empty()) {
+			UpdateEnableParentBitset(ctx, enableParentNeedsInitialSync_);
+			enableParentNeedsInitialSync_ = false;
+		}
+
+		return anyUploaded;
+	}
+
+	bool GpuStaticObjectManager::Tick(
+		ID3D11Device* device,
+		ID3D11DeviceContext* ctx,
+		float currentTimer,
+		std::uint32_t maxUploadsThisFrame)
+	{
+		return Tick(device, ctx, lastCameraPos_, lastMaxRenderDistance_, currentTimer, maxUploadsThisFrame);
+	}
+
+	void GpuStaticObjectManager::UpdateEnableParentBitset(ID3D11DeviceContext* ctx, bool forceAll)
+	{
+		if (!ctx || !visibilityBitsBuf_ || enableParentLinks_.empty() || visibilityBitsCPU_.empty()) {
+			return;
+		}
+
+		const std::size_t totalLinks = enableParentLinks_.size();
+		const std::size_t countToPoll = forceAll ? totalLinks : std::min(totalLinks, kEnableParentChunkSize);
+		std::size_t cursor = forceAll ? 0u : enableParentPollCursor_;
+
+		bool changed = forceAll;
+		for (std::size_t i = 0u; i < countToPoll; ++i) {
+			const StaticEnableParentLink& link = enableParentLinks_[cursor];
+			cursor = (cursor + 1u) % totalLinks;
+
+			bool visible = !link.initiallyDisabled;
+			if (auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(link.refFormId)) {
+				visible = !ref->IsDisabled() && !ref->IsDeleted();
+			} else if (link.enableParentFormId != kInvalidFormId) {
+				if (auto* parentRef = RE::TESForm::LookupByID<RE::TESObjectREFR>(link.enableParentFormId)) {
+					const bool parentEnabled = !parentRef->IsDisabled() && !parentRef->IsDeleted();
+					visible = link.opposite ? !parentEnabled : parentEnabled;
+				}
+			}
+
+			const std::uint32_t wordIdx = link.instanceIndex >> 5u;
+			if (wordIdx >= visibilityBitsCPU_.size()) {
+				continue;
+			}
+			const std::uint32_t bitMask = 1u << (link.instanceIndex & 31u);
+			const bool wasVisible = (visibilityBitsCPU_[wordIdx] & bitMask) != 0u;
+			if (visible != wasVisible) {
+				if (visible) {
+					visibilityBitsCPU_[wordIdx] |= bitMask;
+				} else {
+					visibilityBitsCPU_[wordIdx] &= ~bitMask;
+				}
+				changed = true;
+			}
+		}
+
+		enableParentPollCursor_ = cursor;
+
+		if (changed) {
+			++enableParentRevision_;
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (SUCCEEDED(ctx->Map(visibilityBitsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+				std::memcpy(mapped.pData, visibilityBitsCPU_.data(), visibilityBitsCPU_.size() * sizeof(std::uint32_t));
+				ctx->Unmap(visibilityBitsBuf_->resource.get(), 0u);
+			}
+		}
+	}
+
+	// ============================================================================
+	// GPU Culling, Indirect Args Finalization, Zero-Stall Readback, and Rendering
+	// ============================================================================
+
+	bool GpuStaticObjectManager::FinalizeIndirectArgs(ID3D11DeviceContext* ctx)
+	{
+		const std::uint32_t subCount = static_cast<std::uint32_t>(submeshDescsCPU_.size());
+		if (!ctx || subCount == 0u || !submeshDescsBuf_ || !modelCountsBuf_ || !indirectArgsBuf_ || !finalizeParamsCB_) {
+			return false;
+		}
+
+		ID3D11ComputeShader* cs = GetFinalizeCS();
+		if (!cs) {
+			return false;
+		}
+
+		FinalizeParamsCB cb{};
+		cb.submeshCount = subCount;
+		finalizeParamsCB_->Update(cb);
+
+		ID3D11Buffer* cbs[1]{ finalizeParamsCB_->CB() };
+		ID3D11ShaderResourceView* srvs[2]{ submeshDescsBuf_->srv.get(), modelCountsBuf_->srv.get() };
+		ID3D11UnorderedAccessView* uavs[1]{ indirectArgsBuf_->uav.get() };
+
+		ctx->CSSetShader(cs, nullptr, 0);
+		ctx->CSSetConstantBuffers(0, 1, cbs);
+		ctx->CSSetShaderResources(0, 2, srvs);
+		ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+
+		const std::uint32_t groups = (subCount + kFinalizeGroupSize - 1u) / kFinalizeGroupSize;
+		ctx->Dispatch(groups, 1u, 1u);
+
+		ID3D11UnorderedAccessView* nullUAVs[1]{ nullptr };
+		ID3D11ShaderResourceView* nullSRVs[2]{ nullptr, nullptr };
+		ctx->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+		ctx->CSSetShaderResources(0, 2, nullSRVs);
+		ctx->CSSetShader(nullptr, nullptr, 0);
+		return true;
+	}
+
+	void GpuStaticObjectManager::UpdateVisibilityReadback(
+		ID3D11DeviceContext* ctx,
+		const StaticCullDispatchInput& input,
+		const Vec3& camPos,
+		std::uint64_t cullConfigHash)
+	{
+		motionCoverageValid_ = false;
+		if (!ctx || !totalVisibleBuf_) {
+			return;
+		}
+
+		// Both copies share one completion event. Map(DO_NOT_WAIT) alone may
+		// still wait for the driver to process earlier commands on some backends.
+		const std::uint32_t readSlot = (readbackRingIdx_ + 1u) % kReadbackRingSize;
+		const bool completed = visibilityCopied_[readSlot].Ready(ctx);
+		if (readbackWritten_[readSlot] && completed && readbackStaging_[readSlot]) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT hr = ctx->Map(
+				readbackStaging_[readSlot].get(),
+				0u,
+				D3D11_MAP_READ,
+				D3D11_MAP_FLAG_DO_NOT_WAIT,
+				&mapped);
+			if (SUCCEEDED(hr) && mapped.pData) {
+				std::uint32_t visibleCount = 0u;
+				std::memcpy(&visibleCount, mapped.pData, sizeof(visibleCount));
+				ctx->Unmap(readbackStaging_[readSlot].get(), 0u);
+				lastVisibleInstances_.store(visibleCount, std::memory_order_relaxed);
+				visibleReadbackValid_.store(true, std::memory_order_relaxed);
+				readbackWritten_[readSlot] = false;
+			}
+		}
+
+		// Detect rapid single-frame camera rotation or teleport and immediately suspend zero-instance skip
+		// so newly visible submeshes never pop or miss a frame.
+		if (hasPrevCullPose_ &&
+			!AreCameraPosesCoherent(
+				camPos,
+				input.frustum,
+				prevCullCamPos_,
+				prevCullFrustum_,
+				kRapidMotionPosDeltaSq,
+				kRapidMotionPlaneMinDot)) {
+			std::fill(bucketZeroStreak_.begin(), bucketZeroStreak_.end(), 0u);
+			bucketZeroCacheValid_ = false;
+			rapidMotionUntilFrame_ = renderFrame_ + 2u;
+		}
+		prevCullCamPos_ = camPos;
+		prevCullFrustum_ = input.frustum;
+		hasPrevCullPose_ = true;
+
+		// Read per-bucket 3-tier Near/Mid/Ultra-Far counts (~12 KB at 1024 models) using DO_NOT_WAIT.
+		const std::uint32_t counterCount = bucketCapacity_ * kStaticLodTierCount;
+		auto& readMeta = bucketReadbackMeta_[readSlot];
+		if (readMeta.written && completed && bucketReadbackStaging_[readSlot] && counterCount > 0u &&
+			readMeta.counterCount == counterCount && bucketZeroStreak_.size() == counterCount &&
+			bucketLastVisibleFrame_.size() == counterCount) {
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT hr = ctx->Map(
+				bucketReadbackStaging_[readSlot].get(),
+				0u,
+				D3D11_MAP_READ,
+				D3D11_MAP_FLAG_DO_NOT_WAIT,
+				&mapped);
+			if (SUCCEEDED(hr) && mapped.pData) {
+				const auto* counts = static_cast<const std::uint32_t*>(mapped.pData);
+				// Unmodified shaders do not write the marker. In that case
+				// keep the exact configuration check and discard adaptive history.
+				const auto layout = counts[counterCount + bucketCapacity_];
+				const bool fullDetail = primaryFullDetailHash_ != 0u &&
+					readMeta.fullDetailHash == primaryFullDetailHash_ &&
+					(layout == 1u || layout == 3u) &&
+					fullDetailZeroStreak_.size() == bucketCapacity_;
+				// Limit reuse to this frame. Adaptive and expanded bounds
+				// both veto a geometric skip. Also account for objects hidden
+				// by an attached cell if ownership has changed.
+				const bool sameCells = ActiveCellsEqual(readMeta.activeCells, input.activeCells);
+				if (fullDetail && layout == 3u && input.boundedCullEye && motionEmpty_.size() == bucketCapacity_ &&
+					renderFrame_ - readMeta.frame <= kReadbackRingSize &&
+					CoversCameraMotion(readMeta.camPos, readMeta.frustum, camPos, input.frustum)) {
+					const std::uint32_t mask = sameCells ? 3u : 7u;
+					for (std::uint32_t i = 0; i < bucketCapacity_; ++i) {
+						const auto* tiers = counts + i * kStaticLodTierCount;
+						motionEmpty_[i] = (tiers[0] | tiers[1] | tiers[2] | (counts[counterCount + i] & mask)) == 0u;
+					}
+					motionCoverageValid_ = true;
+				}
+				if ((!fullDetail && readMeta.cullConfigHash != cullConfigHash) ||
+					!sameCells ||
+					renderFrame_ < rapidMotionUntilFrame_) {
+					std::fill(bucketZeroStreak_.begin(), bucketZeroStreak_.end(), 0u);
+					bucketZeroCacheValid_ = false;
+				} else {
+					const bool reset = !bucketZeroCacheValid_ || !ActiveCellsEqual(lastReadbackActiveCells_, readMeta.activeCells);
+					const bool resetTiers = reset || lastReadbackConfigHash_ != readMeta.cullConfigHash;
+					for (std::uint32_t i = 0u; i < counterCount; ++i) {
+						if (counts[i] > 0u) {
+							bucketZeroStreak_[i] = 0u;
+							bucketLastVisibleFrame_[i] = renderFrame_;
+						} else if (resetTiers) {
+							bucketZeroStreak_[i] = 1u;
+						} else if (bucketZeroStreak_[i] < 255u) {
+							++bucketZeroStreak_[i];
+						}
+					}
+					if (fullDetail) {
+						// Six observations must be empty at every tier and at the
+						// original range and pixel threshold before a model can skip.
+						const bool restart = reset || readbackFullDetailHash_ != readMeta.fullDetailHash;
+						static_assert(kStaticLodTierCount == 3u);
+						for (std::uint32_t i = 0u; i < bucketCapacity_; ++i) {
+							const auto* tiers = counts + i * kStaticLodTierCount;
+							auto& zeros = fullDetailZeroStreak_[i];
+							const bool empty = (tiers[0] | tiers[1] | tiers[2] | (counts[counterCount + i] & 9u)) == 0u;
+							zeros = static_cast<std::uint8_t>(!empty ? 0u : restart ? 1u : std::min(255u, zeros + 1u));
+						}
+					}
+					readbackFullDetailHash_ = fullDetail ? readMeta.fullDetailHash : 0u;
+					lastReadbackConfigHash_ = readMeta.cullConfigHash;
+					lastReadbackCamPos_ = readMeta.camPos;
+					lastReadbackFrustum_ = readMeta.frustum;
+					lastReadbackActiveCells_ = readMeta.activeCells;
+					bucketZeroCacheValid_ = true;
+				}
+				ctx->Unmap(bucketReadbackStaging_[readSlot].get(), 0u);
+				readMeta.written = false;
+			}
+		}
+		// Missed the two-frame window. Old zero counts cannot prove
+		// anything about the next frame. Restart conservatively.
+		if (readMeta.written)
+			bucketZeroCacheValid_ = false;
+
+		// Copy current frame's 4-byte total visible counter & per-bucket Near/Far counts into the active staging slot.
+		const std::uint32_t writeSlot = readbackRingIdx_;
+		if (readbackStaging_[writeSlot]) {
+			ctx->CopyResource(readbackStaging_[writeSlot].get(), totalVisibleBuf_->resource.get());
+			readbackWritten_[writeSlot] = true;
+		}
+		if (modelCountsBuf_ && bucketReadbackStaging_[writeSlot] && counterCount > 0u) {
+			ctx->CopyResource(bucketReadbackStaging_[writeSlot].get(), modelCountsBuf_->resource.get());
+			auto& writeMeta = bucketReadbackMeta_[writeSlot];
+			writeMeta.written = true;
+			writeMeta.counterCount = counterCount;
+			writeMeta.frame = renderFrame_;
+			writeMeta.cullConfigHash = cullConfigHash;
+			writeMeta.fullDetailHash = primaryFullDetailHash_;
+			writeMeta.camPos = camPos;
+			writeMeta.frustum = input.frustum;
+			writeMeta.activeCells = input.activeCells;
+		}
+		visibilityCopied_[writeSlot].Signal(ctx);
+		readbackRingIdx_ = (readbackRingIdx_ + 1u) % kReadbackRingSize;
+	}
+
+	bool GpuStaticObjectManager::DispatchCullAndFinalize(
+		ID3D11DeviceContext* ctx,
+		const StaticCullDispatchInput& input)
+	{
+		if (!ctx || !IsReady() || residentSubmeshes_.empty() || !staticCullParamsCB_ || !totalVisibleBuf_) {
+			return false;
+		}
+
+		ID3D11ComputeShader* cs = GetCullCS(input.reverseZ);
+		if (!cs) {
+			return false;
+		}
+
+		ID3D11Buffer* perFrameBuf = input.perFrameCBOverride ? input.perFrameCBOverride : (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
+		if (!perFrameBuf) {
+			return false;
+		}
+
+		const UINT clearZero[4]{ 0u, 0u, 0u, 0u };
+		ctx->ClearUnorderedAccessViewUint(modelCountsBuf_->uav.get(), clearZero);
+		ctx->ClearUnorderedAccessViewUint(totalVisibleBuf_->uav.get(), clearZero);
+
+		GpuStaticCullParamsCB cb{};
+		for (std::size_t i = 0u; i < 6u; ++i) {
+			cb.frustumPlanes[i][0] = input.frustum.planes[i].x;
+			cb.frustumPlanes[i][1] = input.frustum.planes[i].y;
+			cb.frustumPlanes[i][2] = input.frustum.planes[i].z;
+			cb.frustumPlanes[i][3] = input.frustum.planes[i].w;
+		}
+
+		const float maxDist = std::max(1.0f, input.maxRenderDistance);
+		const float minDist = std::max(0.0f, input.minRenderDistance);
+		cb.maxDistSq = maxDist * maxDist;
+		cb.minDistSq = minDist * minDist;
+		cb.projScale = std::max(1.0f, input.projScale);
+		cb.minPixelSize = std::max(0.0f, input.minPixelSize);
+
+		cb.hiZEnabled = input.hiZ.valid ? 1.0f : 0.0f;
+		cb.hiZWidth = input.hiZ.width;
+		cb.hiZHeight = input.hiZ.height;
+		cb.hiZTexelPixels = std::max(1.0f, input.hiZ.texelPixels);
+		cb.hiZMipCount = std::max(1.0f, input.hiZ.mipCount);
+		cb.occlusionBias = std::max(0.0f, input.occlusionBias);
+		cb.hiZUVScaleX = input.hiZ.uvScaleX;
+		cb.hiZUVScaleY = input.hiZ.uvScaleY;
+
+		cb.activeGridOriginX = input.activeCells.originCellX;
+		cb.activeGridOriginY = input.activeCells.originCellY;
+		cb.activeGridLength = input.activeCells.gridLength;
+		cb.activeGridEnabled = (input.enableActiveCellCull && input.activeCells.valid) ? 1u : 0u;
+		cb.activeMaskLo = input.activeCells.MaskLo();
+		cb.activeMaskHi = input.activeCells.MaskHi();
+
+		ID3D11ShaderResourceView* visSRV = input.enableVisibilitySRVOverride ? input.enableVisibilitySRVOverride : (visibilityBitsBuf_ ? visibilityBitsBuf_->srv.get() : nullptr);
+
+		const auto computeTierBands = [forceFar = input.forceFarLod](
+										  float rawMid, float rawFar,
+										  float& outMid, float& outFar, float& outMidHalf, float& outFarHalf) {
+			outMid = std::max(0.0f, rawMid);
+			const float clampedFar = std::max(0.0f, rawFar);
+			outFar = (clampedFar > 1.0f && outMid > 1.0f) ? std::max(clampedFar, outMid) : clampedFar;
+			outMidHalf = (!forceFar && outMid > 1.0f) ? std::clamp(outMid * 0.08f, 800.0f, 3200.0f) : 0.0f;
+			outFarHalf = (!forceFar && outFar > 1.0f) ? std::clamp(outFar * 0.08f, 1200.0f, 5000.0f) : 0.0f;
+			if (outMid > 1.0f && outFar > outMid) {
+				const float maxNonOverlap = std::max(0.0f, (outFar - outMid) * 0.40f);
+				outMidHalf = std::min(outMidHalf, maxNonOverlap);
+				outFarHalf = std::min(outFarHalf, maxNonOverlap);
+			}
+		};
+
+		float farDist = 0.0f, ultraFarDist = 0.0f, midHalfBand = 0.0f, farHalfBand = 0.0f;
+		computeTierBands(input.farLodDistance, input.ultraFarLodDistance, farDist, ultraFarDist, midHalfBand, farHalfBand);
+
+		const float lmMaxDist = (input.landmarkMaxRenderDistance >= 0.0f) ? std::max(1.0f, input.landmarkMaxRenderDistance) : maxDist;
+		const float lmMinPixelSize = (input.landmarkMinPixelSize >= 0.0f) ? std::max(0.0f, input.landmarkMinPixelSize) : cb.minPixelSize;
+		const float lmRawFarDist = (input.landmarkFarLodDistance >= 0.0f) ? input.landmarkFarLodDistance : input.farLodDistance;
+		const float lmRawUltraDist = (input.landmarkUltraFarLodDistance >= 0.0f) ? input.landmarkUltraFarLodDistance : input.ultraFarLodDistance;
+		float lmFarDist = 0.0f, lmUltraDist = 0.0f, lmMidHalfBand = 0.0f, lmFarHalfBand = 0.0f;
+		computeTierBands(lmRawFarDist, lmRawUltraDist, lmFarDist, lmUltraDist, lmMidHalfBand, lmFarHalfBand);
+
+		cb.instanceCount = instanceCount_;
+		cb.flags = (input.enableFrustumCull ? kStaticCullFlagFrustum : 0u) |
+		           (input.reverseZ ? kStaticCullFlagReverseZ : 0u) |
+		           (visSRV ? kStaticCullFlagCheckVisibilityBits : 0u) |
+		           (input.forceFarLod ? kStaticCullFlagForceFarLod : 0u);
+		cb.bucketCount = bucketCapacity_;
+		cb.modelCount = modelCount_;
+		cb.farLodDistSq = (farDist > 1.0f) ? (farDist * farDist) : 0.0f;
+		cb.ultraFarLodDistSq = (ultraFarDist > 1.0f) ? (ultraFarDist * ultraFarDist) : 0.0f;
+		cb.tierCrossFadeHalf[0] = midHalfBand;
+		cb.tierCrossFadeHalf[1] = farHalfBand;
+		cb.tierCrossFadeHalf[2] = farDist;
+		cb.tierCrossFadeHalf[3] = ultraFarDist;
+		cb.landmarkCullParams[0] = lmMaxDist * lmMaxDist;
+		cb.landmarkCullParams[1] = lmMinPixelSize;
+		const bool trackFullDetail = input.updateReadback && input.fullDetailPixels >= 0.0f &&
+			input.fullDetailPixels <= cb.minPixelSize && input.landmarkMaxRenderDistance >= maxDist;
+		if (trackFullDetail && input.boundedCullEye)
+			cb.flags |= kStaticCullFlagMotion;
+		cb.landmarkCullParams[2] = trackFullDetail ? lmMaxDist * lmMaxDist : 0.0f;
+		cb.landmarkCullParams[3] = trackFullDetail ? input.fullDetailPixels : 0.0f;
+		cb.landmarkTierCrossFadeHalf[0] = lmMidHalfBand;
+		cb.landmarkTierCrossFadeHalf[1] = lmFarHalfBand;
+		cb.landmarkTierCrossFadeHalf[2] = lmFarDist;
+		cb.landmarkTierCrossFadeHalf[3] = lmUltraDist;
+
+		staticCullParamsCB_->Update(cb);
+
+		ID3D11Buffer* cbs[1]{ staticCullParamsCB_->CB() };
+		ID3D11Buffer* perFrameCB[1]{ perFrameBuf };
+		ID3D11ShaderResourceView* srvs[4]{
+			instancesBuf_->srv.get(),
+			input.hiZ.valid ? input.hiZ.srv : nullptr,
+			bucketsBuf_->srv.get(),
+			visSRV
+		};
+		ID3D11UnorderedAccessView* uavs[3]{
+			visibleIndicesBuf_->uav.get(),
+			modelCountsBuf_->uav.get(),
+			totalVisibleBuf_->uav.get()
+		};
+
+		ctx->CSSetShader(cs, nullptr, 0);
+		ctx->CSSetConstantBuffers(0, 1, cbs);
+		ctx->CSSetConstantBuffers(12, 1, perFrameCB);
+		ctx->CSSetShaderResources(0, 4, srvs);
+		ctx->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+
+		const std::uint32_t groups = (instanceCount_ + kCullGroupSize - 1u) / kCullGroupSize;
+		ctx->Dispatch(groups, 1u, 1u);
+
+		ID3D11UnorderedAccessView* nullUAVs[3]{ nullptr, nullptr, nullptr };
+		ID3D11ShaderResourceView* nullSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
+		ctx->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
+		ctx->CSSetShaderResources(0, 4, nullSRVs);
+		ctx->CSSetShader(nullptr, nullptr, 0);
+
+		if (input.updateReadback) {
+			++renderFrame_;
+			const bool hasInputCamPos =
+				(input.cameraPos.x != 0.0f || input.cameraPos.y != 0.0f || input.cameraPos.z != 0.0f);
+			const Vec3 camPos = hasInputCamPos ? input.cameraPos : lastCameraPos_;
+			const std::uint64_t cullConfigHash = HashStaticCullConfig(input, enableParentRevision_);
+			lastPrimaryCullConfigHash_ = cullConfigHash;
+			primaryFullDetailHash_ = trackFullDetail ? HashStaticCullConfig(input, enableParentRevision_, true) : 0u;
+			UpdateVisibilityReadback(ctx, input, camPos, cullConfigHash);
+		}
+
+		return FinalizeIndirectArgs(ctx);
+	}
+
+	// Pass-local values shared by CPU visibility tests and the frame constant buffer.
+	struct GpuStaticObjectManager::RenderView
+	{
+		const StaticRenderInput& input;
+		const Vec3& lastCameraPos;
+		bool hasScannedCamera;
+		const bool isDepthPrepass = (input.passKind == StaticPassKind::DepthPrepass);
+		const bool isDeferredColor = (input.passKind == StaticPassKind::DeferredColor);
+		const bool usePrepassDepthEqual = !isDepthPrepass && input.prepassFullStaticDepth && input.dsDepthEqual != nullptr;
+		const bool occluderOnlyDepth = isDepthPrepass && input.depthOccluderOnly;
+		const float occluderMinRad = std::clamp(input.occluderMinRadius, 64.0f, 4096.0f);
+		const float fadeDur = std::max(0.05f, input.fadeInSeconds);
+
+		struct TierDistSet
+		{
+			float farLodDist = 0.0f;
+			float ultraFarLodDist = 0.0f;
+			float midHalfBand = 0.0f;
+			float farHalfBand = 0.0f;
+			float farLodDistSq = 0.0f;
+			float ultraFarLodDistSq = 0.0f;
+			float midMaxDistSq = 1e30f;
+			float nearMaxDistSq = 1e30f;
+		};
+
+		TierDistSet BuildTierSet(float rawMid, float rawFar) const
+		{
+			TierDistSet s{};
+			s.farLodDist = std::max(0.0f, rawMid);
+			const float clampedFar = std::max(0.0f, rawFar);
+			s.ultraFarLodDist = (clampedFar > 1.0f && s.farLodDist > 1.0f) ? std::max(clampedFar, s.farLodDist) : clampedFar;
+			s.midHalfBand = (!input.forceFarLod && s.farLodDist > 1.0f) ? std::clamp(s.farLodDist * 0.08f, 800.0f, 3200.0f) : 0.0f;
+			s.farHalfBand = (!input.forceFarLod && s.ultraFarLodDist > 1.0f) ? std::clamp(s.ultraFarLodDist * 0.08f, 1200.0f, 5000.0f) : 0.0f;
+			if (s.farLodDist > 1.0f && s.ultraFarLodDist > s.farLodDist) {
+				const float maxNonOverlap = std::max(0.0f, (s.ultraFarLodDist - s.farLodDist) * 0.40f);
+				s.midHalfBand = std::min(s.midHalfBand, maxNonOverlap);
+				s.farHalfBand = std::min(s.farHalfBand, maxNonOverlap);
+			}
+			const float farLodMin = std::max(0.0f, s.farLodDist - s.midHalfBand);
+			const float farLodMax = s.farLodDist + s.midHalfBand;
+			const float ultraFarMin = std::max(0.0f, s.ultraFarLodDist - s.farHalfBand);
+			const float ultraFarMax = s.ultraFarLodDist + s.farHalfBand;
+			s.farLodDistSq = (s.farLodDist > 1.0f) ? (farLodMin * farLodMin) : 0.0f;
+			s.ultraFarLodDistSq = (s.ultraFarLodDist > 1.0f) ? (ultraFarMin * ultraFarMin) : 0.0f;
+			s.midMaxDistSq = (s.ultraFarLodDist > 1.0f) ? (ultraFarMax * ultraFarMax) : 1e30f;
+			s.nearMaxDistSq = (s.farLodDist > 1.0f) ? (farLodMax * farLodMax) : ((s.ultraFarLodDist > 1.0f) ? (ultraFarMax * ultraFarMax) : 1e30f);
+			return s;
+		}
+
+		const TierDistSet regTiers = BuildTierSet(input.farLodDistance, input.ultraFarLodDistance);
+		const TierDistSet lmTiers = BuildTierSet(
+			(input.landmarkFarLodDistance >= 0.0f) ? input.landmarkFarLodDistance : input.farLodDistance,
+			(input.landmarkUltraFarLodDistance >= 0.0f) ? input.landmarkUltraFarLodDistance : input.ultraFarLodDistance);
+
+		const bool callerProvidedCamPos =
+			(input.cameraPos.x != 0.0f || input.cameraPos.y != 0.0f || input.cameraPos.z != 0.0f);
+		const Vec3 camPos = callerProvidedCamPos ? input.cameraPos : lastCameraPos;
+		const bool hasValidCamPos = callerProvidedCamPos || hasScannedCamera;
+
+		// The pass grid already omits cells whose objects are fading in
+		// color. Opacity affects rasterization, never the GPU instance count.
+		const bool doActiveCellCull =
+			input.enableActiveCellCull &&
+			input.activeCells.valid &&
+			input.activeCells.gridLength > 0u &&
+			hasScannedCamera;
+		const std::int32_t activeGridMinX = input.activeCells.originCellX;
+		const std::int32_t activeGridMinY = input.activeCells.originCellY;
+		const std::int32_t activeGridMaxX = activeGridMinX + static_cast<std::int32_t>(input.activeCells.gridLength) - 1;
+		const std::int32_t activeGridMaxY = activeGridMinY + static_cast<std::int32_t>(input.activeCells.gridLength) - 1;
+
+		const float maxRenderDist = std::max(0.0f, input.maxRenderDistance);
+		const float maxRenderDistSq = (maxRenderDist > 1.0f) ? (maxRenderDist * maxRenderDist) : 0.0f;
+		const float lmMaxRenderDist = (input.landmarkMaxRenderDistance >= 0.0f) ? std::max(0.0f, input.landmarkMaxRenderDistance) : maxRenderDist;
+		const float lmMaxRenderDistSq = (lmMaxRenderDist > 1.0f) ? (lmMaxRenderDist * lmMaxRenderDist) : 0.0f;
+		const float regMinPx = std::max(0.0f, input.minPixelSize);
+		const float lmMinPx = (input.landmarkMinPixelSize >= 0.0f) ? std::max(0.0f, input.landmarkMinPixelSize) : regMinPx;
+		const bool hasProjScale = (input.projScale > 1.0f && hasValidCamPos);
+		const BoxFrustum boundsFrustum{ input.frustum };
+
+		bool AllCellsAttached(std::int32_t minX, std::int32_t maxX, std::int32_t minY, std::int32_t maxY) const
+		{
+			if (!doActiveCellCull || minX < activeGridMinX || maxX > activeGridMaxX ||
+				minY < activeGridMinY || maxY > activeGridMaxY)
+				return false;
+			for (auto cy = minY; cy <= maxY; ++cy)
+				for (auto cx = minX; cx <= maxX; ++cx)
+					if (!input.activeCells.IsCellAttached(cx, cy))
+						return false;
+			return true;
+		}
+	};
+
+	struct GpuStaticObjectManager::DrawCounts
+	{
+		std::uint32_t totalCandidateSlots = 0u;
+		bool hasPendingMaterialAssignments = false;
+		std::uint32_t emptyDrawsSkipped = 0u;
+#ifdef ENABLE_LOOPBACK_SERVER
+		bool traceBuckets = false;
+		std::uint32_t cutoutSlots = 0u;
+		std::uint32_t fadingSlots = 0u;
+		std::uint32_t arrayReady = 0u;
+		std::uint32_t emptyModels = 0u;
+#endif
+	};
+
+	struct GpuStaticObjectManager::RenderBatches
+	{
+		std::vector<BatchGroup>& groups;
+		ID3D11VertexShader* vs = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		std::uint32_t compactedSlots = 0u;
+	};
+
+	struct GpuStaticObjectManager::RenderBindings
+	{
+		ID3D11VertexShader* vsDepthNull = nullptr;
+		ID3D11VertexShader* vsDepthAlpha = nullptr;
+		ID3D11VertexShader* vsColor = nullptr;
+		ID3D11PixelShader* ps = nullptr;
+		ID3D11PixelShader* psOpaque = nullptr;
+		winrt::com_ptr<ID3D11DeviceContext1> ctx1;
+		bool useOffsetCB = false;
+		ID3D11RasterizerState* rsSolid = nullptr;
+		ID3D11RasterizerState* rsDouble = nullptr;
+		ID3D11Buffer* fallbackDrawCB[1]{};
+		ID3D11ShaderResourceView* sharedVsSRVs[2]{};
+		int lastDoubleSided = -1;
+
+		void SetRasterizer(ID3D11DeviceContext* ctx, int doubleSided)
+		{
+			if (doubleSided != lastDoubleSided) {
+				ctx->RSSetState(doubleSided ? rsDouble : rsSolid);
+				lastDoubleSided = doubleSided;
+			}
+		}
+	};
+
+	bool GpuStaticObjectManager::SelectVariantTiers(const RenderView& view, const StaticVariantRecord& v,
+		std::array<bool, kStaticLodTierCount>& wantTier, bool& variantDistFading) const
+	{
+		const auto& input = view.input;
+		const bool useInRangeBox = hasScannedCamera_ && v.inRangeBoxValid;
+		const Aabb& box = useInRangeBox ? v.inRangeBox : v.worldBox;
+		const bool boxValid = useInRangeBox || v.worldBoxValid;
+
+		// Quick variant-wide 6-plane Frustum-AABB early-out.
+		if (input.enableFrustumCull && boxValid && !view.boundsFrustum.Intersects(box)) {
+			return false;
+		}
+
+		const auto& tiers = v.isLandmark ? view.lmTiers : view.regTiers;
+		const float vMaxDist = v.isLandmark ? view.lmMaxRenderDist : view.maxRenderDist;
+		const float vMaxDistSq = v.isLandmark ? view.lmMaxRenderDistSq : view.maxRenderDistSq;
+		const float vMinPx = v.isLandmark ? view.lmMinPx : view.regMinPx;
+		const bool vDoPixelCull = view.hasProjScale && (vMinPx > 0.01f);
+
+		// Exact conservative distance cap combining MaxRenderDistance & MinPixelSize (5% safety margin).
+		float effectiveMaxDistSq = vMaxDistSq;
+		if (vDoPixelCull) {
+			const float rawPxDist =
+				(std::max(v.maxBoundRadius, 1.0f) * input.projScale / vMinPx) * 1.05f;
+			const float clampedPxDist = std::min(rawPxDist, 1.0e7f);
+			const float pxDistSq = clampedPxDist * clampedPxDist;
+			effectiveMaxDistSq = (effectiveMaxDistSq > 0.0f) ? std::min(effectiveMaxDistSq, pxDistSq) : pxDistSq;
+		}
+
+		// Compute conservative distance threshold at which ANY instance of this variant enters
+		// `ComputeStaticDistanceAndTierFade` dither fade (either pixel-size ramp [minPx .. 1.65*minPx]
+		// or the final 8% horizon dissolve). Needed in both DepthPrepass (NullPS vs DepthAlpha)
+		// and Color passes (STATIC_NO_DISCARD Early-Z PS vs Discard PS).
+		const bool needFadeTracking = view.isDepthPrepass || !input.prepassFullStaticDepth;
+		float ditherFadeStartDistSq = 1e30f;
+		if (needFadeTracking) {
+			if (vDoPixelCull) {
+				const float pxFadeWidth = std::max(vMinPx * 0.65f, 1.0f);
+				const float pxFadeTop = (vMinPx + pxFadeWidth) * 1.05f;
+				const float minRad = std::max(std::min(v.minBoundRadius, v.maxBoundRadius), 1.0f);
+				const float pxStart = std::min((minRad * input.projScale) / pxFadeTop, 1.0e7f);
+				ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, pxStart * pxStart);
+			}
+			if (vMaxDist > 1.0f) {
+				const float horizonBand = std::max(vMaxDist * 0.08f, 1024.0f) + 256.0f;
+				const float horizonStart = std::max(0.0f, vMaxDist - horizonBand);
+				ditherFadeStartDistSq = std::min(ditherFadeStartDistSq, horizonStart * horizonStart);
+			}
+		}
+		variantDistFading = needFadeTracking && !view.hasValidCamPos && (ditherFadeStartDistSq < 1e29f);
+
+		if (v.clusterCount > 0u &&
+			(static_cast<std::size_t>(v.firstCluster) + v.clusterCount) <= variantClusters_.size()) {
+			const std::uint32_t clusterEnd = v.firstCluster + v.clusterCount;
+			for (std::uint32_t ci = v.firstCluster; ci < clusterEnd; ++ci) {
+				const VariantCluster& vc = variantClusters_[ci];
+
+				// Per-cluster active 5x5 cell early-out (at most 2x2 = 4 cells per cluster).
+				if (view.AllCellsAttached(vc.minCellX, vc.maxCellX, vc.minCellY, vc.maxCellY))
+					continue;
+
+				float minDistSq = 0.0f;
+				if (view.hasValidCamPos) {
+					const float clx = std::clamp(view.camPos.x, vc.box.min.x, vc.box.max.x) - view.camPos.x;
+					const float cly = std::clamp(view.camPos.y, vc.box.min.y, vc.box.max.y) - view.camPos.y;
+					const float clz = std::clamp(view.camPos.z, vc.box.min.z, vc.box.max.z) - view.camPos.z;
+					minDistSq = clx * clx + cly * cly + clz * clz;
+					if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
+						continue;
+					}
+				}
+
+				if (input.enableFrustumCull && !view.boundsFrustum.Intersects(vc.box)) {
+					continue;
+				}
+
+				if (input.forceFarLod) {
+					wantTier[2] = true;
+					// Conservatively preserve horizon/pixel-size dither fade for reflection passes
+					// instead of checking only the first visible cluster before breaking.
+					if (needFadeTracking && ditherFadeStartDistSq < 1e29f) {
+						variantDistFading = true;
+					}
+					break;
+				}
+				if (!view.hasValidCamPos) {
+					wantTier[0] = true;
+					wantTier[1] = (tiers.farLodDistSq > 1.0f);
+					wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
+					break;
+				}
+
+				if (minDistSq <= tiers.nearMaxDistSq) {
+					wantTier[0] = true;
+				}
+				const bool needMaxDist =
+					(tiers.farLodDistSq > 1.0f && !wantTier[1]) ||
+					(tiers.ultraFarLodDistSq > 1.0f && !wantTier[2]) ||
+					(needFadeTracking && !variantDistFading && ditherFadeStartDistSq < 1e29f);
+				if (needMaxDist) {
+					const float fx = std::max(std::abs(view.camPos.x - vc.box.min.x), std::abs(vc.box.max.x - view.camPos.x));
+					const float fy = std::max(std::abs(view.camPos.y - vc.box.min.y), std::abs(vc.box.max.y - view.camPos.y));
+					const float fz = std::max(std::abs(view.camPos.z - vc.box.min.z), std::abs(vc.box.max.z - view.camPos.z));
+					const float maxDistSq = fx * fx + fy * fy + fz * fz;
+					if (tiers.farLodDistSq > 1.0f && maxDistSq >= tiers.farLodDistSq &&
+						(tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq)) {
+						wantTier[1] = true;
+					}
+					if (tiers.ultraFarLodDistSq > 1.0f && maxDistSq >= tiers.ultraFarLodDistSq) {
+						wantTier[2] = true;
+					}
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
+						variantDistFading = true;
+					}
+				}
+				if (wantTier[0] &&
+					(tiers.farLodDistSq <= 1.0f || wantTier[1]) &&
+					(tiers.ultraFarLodDistSq <= 1.0f || wantTier[2]) &&
+					(!needFadeTracking || variantDistFading || ditherFadeStartDistSq >= 1e29f)) {
+					break;
+				}
+			}
+		} else {
+			// Fallback when cluster table is unavailable (uses variant-wide box).
+			if (input.forceFarLod) {
+				wantTier[2] = true;
+			} else {
+				wantTier[0] = true;
+				wantTier[1] = (tiers.farLodDistSq > 1.0f);
+				wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f);
+			}
+			if (view.hasValidCamPos && boxValid) {
+				const float clx = std::clamp(view.camPos.x, box.min.x, box.max.x) - view.camPos.x;
+				const float cly = std::clamp(view.camPos.y, box.min.y, box.max.y) - view.camPos.y;
+				const float clz = std::clamp(view.camPos.z, box.min.z, box.max.z) - view.camPos.z;
+				const float minDistSq = clx * clx + cly * cly + clz * clz;
+				if (effectiveMaxDistSq > 0.0f && minDistSq > effectiveMaxDistSq) {
+					wantTier = { false, false, false };
+				} else {
+					const float fx = std::max(std::abs(view.camPos.x - box.min.x), std::abs(box.max.x - view.camPos.x));
+					const float fy = std::max(std::abs(view.camPos.y - box.min.y), std::abs(box.max.y - view.camPos.y));
+					const float fz = std::max(std::abs(view.camPos.z - box.min.z), std::abs(box.max.z - view.camPos.z));
+					const float maxDistSq = fx * fx + fy * fy + fz * fz;
+					if (!input.forceFarLod) {
+						wantTier[0] = (minDistSq <= tiers.nearMaxDistSq);
+						wantTier[1] = (tiers.farLodDistSq > 1.0f) && (maxDistSq >= tiers.farLodDistSq) &&
+						              (tiers.ultraFarLodDistSq <= 1.0f || minDistSq <= tiers.midMaxDistSq);
+						wantTier[2] = (tiers.ultraFarLodDistSq > 1.0f) && (maxDistSq >= tiers.ultraFarLodDistSq);
+					}
+					if (needFadeTracking && maxDistSq >= ditherFadeStartDistSq) {
+						variantDistFading = true;
+					}
+				}
+			}
+		}
+
+		if (!wantTier[0] && !wantTier[1] && !wantTier[2]) {
+			return false;
+		}
+
+		// Coalesce absent Mid/Ultra-Far tiers identically to CullStatics.cs.hlsl so small
+		// single-tier meshes emit 1 indirect draw instead of 2-3 redundant split draws!
+		if (!v.hasUltraFarLod && wantTier[2]) {
+			wantTier[2] = false;
+			if (v.hasMidLod) {
+				wantTier[1] = true;
+			} else {
+				wantTier[0] = true;
+			}
+		}
+		if (!v.hasMidLod && wantTier[1]) {
+			wantTier[1] = false;
+			wantTier[0] = true;
+		}
+
+		return true;
+	}
+
+	void GpuStaticObjectManager::BuildDrawBuckets(const RenderView& view, DrawCounts& counts)
+	{
+		const auto& input = view.input;
+#ifdef ENABLE_LOOPBACK_SERVER
+		counts.traceBuckets = view.isDeferredColor && FrameTrace::output && FrameTrace::passes;
+#endif
+		// Nonblocking empty-draw filtering for primary views.
+		// Occlusion history needs six matching frames and a coherent camera.
+		// During faster turns only use the larger geometric bounds. They do
+		// not rely on a previous depth buffer or tier thresholds.
+		const bool exactConfig = lastReadbackConfigHash_ != 0u && lastReadbackConfigHash_ == lastPrimaryCullConfigHash_;
+		const bool fullDetailConfig = readbackFullDetailHash_ != 0u && readbackFullDetailHash_ == primaryFullDetailHash_ &&
+		                              fullDetailZeroStreak_.size() == bucketCapacity_;
+		const bool allowMotionSkip = input.enableZeroInstanceSkip && input.passKind != StaticPassKind::Reflections &&
+		                             view.hasValidCamPos && motionCoverageValid_ && motionEmpty_.size() == bucketCapacity_;
+		const bool allowAsyncZeroSkip =
+			input.enableZeroInstanceSkip &&
+			(input.passKind != StaticPassKind::Reflections) &&
+			view.hasValidCamPos &&
+			bucketZeroCacheValid_ &&
+			(renderFrame_ >= rapidMotionUntilFrame_) &&
+			(exactConfig || fullDetailConfig) &&
+			(bucketZeroStreak_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
+			(bucketLastVisibleFrame_.size() >= static_cast<std::size_t>(bucketCapacity_) * kStaticLodTierCount) &&
+			ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_) &&
+			(!fullDetailConfig || CoversCameraMotion(lastReadbackCamPos_, lastReadbackFrustum_, view.camPos, input.frustum, 0.032f)) &&
+			AreCameraPosesCoherent(
+				view.camPos,
+				input.frustum,
+				lastReadbackCamPos_,
+				lastReadbackFrustum_,
+				kCoherentCameraPosDeltaSq,
+				kCoherentCameraPlaneMinDot);
+
+		// Bucket bit 1 selects the discard shader for alpha tests or fading.
+		// Bit 0 selects the double-sided rasterizer in both passes.
+		for (auto& bucket : drawBuckets_) {
+			bucket.clear();
+		}
+
+		if (input.handoffCells)
+			MarkHandoffVariants(input.activeCells, input.handoffCells, spatialCells_, cellVariantIds_, handoffVariants_);
+
+		for (const std::uint32_t varId : residentVariantIds_) {
+			if (varId >= variants_.size()) {
+				continue;
+			}
+			const StaticVariantRecord& v = variants_[varId];
+			if (v.state != VariantResidency::Resident || v.submeshSlots.empty()) {
+				continue;
+			}
+			const bool inCurrentScan = !hasScannedCamera_ || (v.lastNearFrame == lastSpatialScanFrame_);
+			if (!inCurrentScan) {
+				continue;
+			}
+
+			// Full-detail emptiness applies to the model as a whole, so
+			// avoid scanning its clusters even when tier boundaries move.
+			const bool settled = v.bucketIndex < bucketCapacity_ &&
+			                     renderFrame_ >= v.uploadRenderFrame + kUploadZeroSkipGraceFrames;
+			const bool canSkip = allowAsyncZeroSkip && settled;
+			if ((allowMotionSkip && settled && motionEmpty_[v.bucketIndex]) ||
+				(canSkip && fullDetailConfig && fullDetailZeroStreak_[v.bucketIndex] >= kMinZeroStreakToSkip)) {
+#ifdef ENABLE_LOOPBACK_SERVER
+				// Model rejection precedes cluster tests. The exact number of
+				// avoided draws is unknown, so count models separately.
+				++counts.emptyModels;
+#endif
+				continue;
+			}
+
+			// Occluder-only DepthPrepass renders only large settled solid geometry (mountains, castles,
+			// forts, walls, cliffs) with NullPS — skipping tiny clutter, alpha-test foliage, and fading meshes.
+			if (view.occluderOnlyDepth && (v.maxBoundRadius < view.occluderMinRad || (input.handoffCells && handoffVariants_[varId]))) {
+				continue;
+			}
+			const bool variantSettled = !input.anyActiveCellFading &&
+			                            ((input.currentTimer <= 0.0f) || ((input.currentTimer - v.readyTime) >= view.fadeDur));
+			if (view.occluderOnlyDepth && !variantSettled) {
+				continue;
+			}
+
+			// Variant-wide active 5x5 cell early-out.
+			if (v.inRangeMinCellX <= v.inRangeMaxCellX &&
+				view.AllCellsAttached(v.inRangeMinCellX, v.inRangeMaxCellX, v.inRangeMinCellY, v.inRangeMaxCellY))
+				continue;
+
+			bool variantDistFading = false;
+			std::array<bool, kStaticLodTierCount> wantTier{};
+			if (!SelectVariantTiers(view, v, wantTier, variantDistFading))
+				continue;
+
+			// Camera-coherent async GPU readback zero-instance skip (6-frame grace hysteresis window).
+			if (canSkip && exactConfig && !fullDetailConfig) {
+				const std::uint32_t cBase = v.bucketIndex * kStaticLodTierCount;
+				const std::uint32_t subCount = static_cast<std::uint32_t>(v.submeshSlots.size());
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					const std::uint32_t cIdx = cBase + t;
+					const bool graceElapsed =
+						(bucketZeroStreak_[cIdx] >= kMinZeroStreakToSkip) &&
+						(renderFrame_ >= (bucketLastVisibleFrame_[cIdx] + kMinZeroStreakToSkip));
+					if (wantTier[t] && graceElapsed) {
+						wantTier[t] = false;
+						counts.emptyDrawsSkipped += subCount;
+					}
+				}
+				if (!wantTier[0] && !wantTier[1] && !wantTier[2]) {
+					continue;
+				}
+			}
+
+			const bool variantCrossFading =
+				(wantTier[0] && wantTier[1]) ||
+				(wantTier[1] && wantTier[2]) ||
+				(wantTier[0] && wantTier[2]);
+			const bool variantAnyDitherFade = !variantSettled || variantCrossFading || variantDistFading;
+			if (view.occluderOnlyDepth && variantAnyDitherFade) {
+				// Skip NullPS solid prepass while a large occluder straddles a tier cross-fade, pixel-fade,
+				// or horizon-fade band so dithered color discards never fight against solid prepass depth.
+				continue;
+			}
+
+			for (const std::uint32_t slot : v.submeshSlots) {
+				if (slot >= residentSubmeshes_.size()) {
+					continue;
+				}
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[slot];
+				if (!megaVertSlabs_.Resource(sub.vertSlabIdx) ||
+					sub.indexCount[0] == 0u) {
+					continue;
+				}
+				const bool alphaTest = (sub.materialFlags & StaticMeshMaterialFlags::AlphaTest) != 0u;
+				if (view.occluderOnlyDepth && alphaTest) {
+					continue;  // Pure NullPS solid occluders only
+				}
+				const bool doubleSided = (sub.materialFlags & StaticMeshMaterialFlags::DoubleSided) != 0u;
+				// Under Full Static DepthPrepass (Mode 3) with read-only EQUAL depth state, StaticDepth
+				// already rejected dithered pixels so non-alphaTest statics run the zero-discard Early-Z PS,
+				// while alphaTest submeshes stay on the discard PS so coplanar overlays cannot overwrite a
+				// base surface's G-buffer pixels with transparent texels. Outside Mode 3 EQUAL, route opaque
+				// non-fading submeshes to buckets 0/1 (Early-Z PS) and alphaTest or fading submeshes to 2/3.
+				const bool needsDiscardPs = view.usePrepassDepthEqual ? alphaTest : (alphaTest || variantAnyDitherFade);
+				const std::uint32_t bKey = (needsDiscardPs ? 2u : 0u) | (doubleSided ? 1u : 0u);
+				auto& dstBucket = drawBuckets_[bKey];
+				for (std::uint32_t t = 0u; t < kStaticLodTierCount; ++t) {
+					if (wantTier[t] && sub.indexCount[t] > 0u) {
+						dstBucket.push_back((slot << 2u) | t);
+						// Recompute from this pass's opaque slots, including newly visible or reset meshes.
+						counts.hasPendingMaterialAssignments |= !needsDiscardPs && sub.materialArrayState == 0u;
+#ifdef ENABLE_LOOPBACK_SERVER
+						if (counts.traceBuckets) {
+							counts.cutoutSlots += alphaTest;
+							counts.fadingSlots += needsDiscardPs && !alphaTest;
+							counts.arrayReady += sub.materialArrayState == 1u;
+						}
+#endif
+					}
+				}
+			}
+		}
+
+		counts.totalCandidateSlots = static_cast<std::uint32_t>(
+			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
+#ifdef ENABLE_LOOPBACK_SERVER
+		if (counts.traceBuckets) {
+			FrameTrace::staticCandidates = counts.totalCandidateSlots;
+			FrameTrace::staticSkipped = counts.emptyDrawsSkipped;
+			// Report the first reason the current color pass could not use visibility history.
+			const auto reason = [&]() {
+				if (allowAsyncZeroSkip) {
+					if (input.anyActiveCellFading)
+						return exactConfig ? "fade-ready" : "fade-model";
+					return exactConfig ? "ready" : "model";
+				}
+				if (allowMotionSkip)
+					return "guard";
+				if (!input.enableZeroInstanceSkip)
+					return "disabled";
+				if (input.anyActiveCellFading)
+					return "fade";
+				if (!view.hasValidCamPos)
+					return "camera";
+				if (renderFrame_ < rapidMotionUntilFrame_)
+					return "rapid";
+				if (!bucketZeroCacheValid_)
+					return "unavailable";
+				if (!exactConfig && !fullDetailConfig)
+					return "config";
+				if (!ActiveCellsEqual(input.activeCells, lastReadbackActiveCells_))
+					return "grid";
+				if (!AreCameraPosesCoherent(view.camPos, input.frustum, lastReadbackCamPos_, lastReadbackFrustum_, kCoherentCameraPosDeltaSq, kCoherentCameraPlaneMinDot))
+					return "motion";
+				return "capacity";
+			};
+			FrameTrace::staticReuse = reason();
+		}
+#endif
+	}
+
+	void GpuStaticObjectManager::PartitionGroupRanges(std::span<const std::uint64_t> groupMaxChunks)
+	{
+		const std::uint32_t groupCount = static_cast<std::uint32_t>(groupMaxChunks.size());
+		const std::uint32_t maxPoolChunks = meshCompactor_.GetMaxChunks();
+		compactGroupRangesScratch_.assign(groupCount, CompactGroupRange{});
+		if (groupCount == 0u || maxPoolChunks == 0u) {
+			return;
+		}
+		std::uint64_t totalMaxChunks = 0u;
+		for (const std::uint64_t mc : groupMaxChunks) {
+			totalMaxChunks += mc;
+		}
+		std::uint32_t runningOffset = 0u;
+		if (totalMaxChunks <= maxPoolChunks) {
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				const std::uint32_t cap = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(groupMaxChunks[g]));
+				compactGroupRangesScratch_[g] = { runningOffset, cap, 0u, 0u };
+				runningOffset += cap;
+			}
+		} else {
+			const std::uint32_t floorCap = std::max<std::uint32_t>(1u, std::min<std::uint32_t>(512u, maxPoolChunks / groupCount));
+			std::uint32_t baseAssigned = 0u;
+			std::uint64_t excessWeightSum = 0u;
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				const std::uint32_t base = static_cast<std::uint32_t>(std::min<std::uint64_t>(groupMaxChunks[g], floorCap));
+				compactGroupRangesScratch_[g].dstCapacity = base;
+				baseAssigned += base;
+				if (groupMaxChunks[g] > base) {
+					excessWeightSum += (groupMaxChunks[g] - base);
+				}
+			}
+			const std::uint32_t leftover = (maxPoolChunks > baseAssigned) ? (maxPoolChunks - baseAssigned) : 0u;
+			for (std::uint32_t g = 0u; g < groupCount; ++g) {
+				std::uint32_t cap = compactGroupRangesScratch_[g].dstCapacity;
+				if (leftover > 0u && excessWeightSum > 0u && groupMaxChunks[g] > cap) {
+					const std::uint64_t extra =
+						(static_cast<std::uint64_t>(leftover) * (groupMaxChunks[g] - cap)) / excessWeightSum;
+					cap = static_cast<std::uint32_t>(
+						std::min<std::uint64_t>(groupMaxChunks[g], static_cast<std::uint64_t>(cap) + extra));
+				}
+				compactGroupRangesScratch_[g].dstOffset = runningOffset;
+				compactGroupRangesScratch_[g].dstCapacity = cap;
+				runningOffset += cap;
+			}
+		}
+	}
+
+	std::uint64_t GpuStaticObjectManager::AppendCompactCandidate(const ResidentStaticSubmesh& sub, std::uint32_t tier, std::uint32_t group, std::uint32_t payload)
+	{
+		CompactMeshCandidate cand{};
+		cand.bucketIndex = sub.bucketIndex * kStaticLodTierCount + tier;
+		cand.instanceOffset = sub.instanceOffset + tier * sub.instanceCapacity;
+		cand.instanceCapacity = sub.instanceCapacity;
+		cand.baseVertex = sub.baseVertex;
+		cand.startIndex = sub.startIndex[tier];
+		cand.indexCount = sub.indexCount[tier];
+		cand.groupIndex = group;
+		cand.payloadId = payload;
+		compactCandidatesScratch_.push_back(cand);
+		const std::uint64_t chunksPerInst =
+			(static_cast<std::uint64_t>(cand.indexCount) + (kMeshChunkIndices - 1u)) / kMeshChunkIndices;
+		return chunksPerInst * static_cast<std::uint64_t>(cand.instanceCapacity);
+	}
+
+	void GpuStaticObjectManager::ExecuteCompaction(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch,
+		std::span<const std::uint64_t> groupMaxChunks)
+	{
+		if (compactCandidatesScratch_.empty() || batch.groups.empty())
+			return;
+
+		PartitionGroupRanges(groupMaxChunks);
+		if (!meshCompactor_.Execute(device, ctx, compactCandidatesScratch_, compactGroupRangesScratch_,
+				modelCountsBuf_->srv.get(), visibleIndicesBuf_->srv.get()))
+			return;
+
+		// Keep the original buckets intact until the GPU has accepted the whole batch.
+		batch.compactedSlots = static_cast<std::uint32_t>(compactCandidatesScratch_.size());
+		drawBuckets_[0].swap(fallbackOpaqueScratch_[0]);
+		drawBuckets_[1].swap(fallbackOpaqueScratch_[1]);
+	}
+
+	void GpuStaticObjectManager::PrepareDepthGroups(ID3D11Device* device, ID3D11DeviceContext* ctx, RenderBatches& batch)
+	{
+		batch.vs = GetStaticVS(StaticVsKind::DepthCompacted);
+		if (!batch.vs)
+			return;
+		compactCandidatesScratch_.clear();
+		fallbackOpaqueScratch_[0].clear();
+		fallbackOpaqueScratch_[1].clear();
+		auto& groupMaxChunks = groupMaxChunksScratch_;
+
+		const auto findOrAddDepthGroup = [&](std::uint32_t vSlab, std::uint32_t iSlab, std::uint8_t ds) -> std::uint32_t {
+			for (std::uint32_t g = 0u; g < static_cast<std::uint32_t>(batch.groups.size()); ++g) {
+				const auto& m = batch.groups[g];
+				if (m.vSlab == vSlab && m.iSlab == iSlab && m.doubleSided == ds) {
+					return g;
+				}
+			}
+			if (batch.groups.size() >= kMaxCompactGroups) {
+				return 0xFFFFFFFFu;
+			}
+			batch.groups.push_back({ vSlab, iSlab, ds });
+			groupMaxChunks.push_back(0u);
+			return static_cast<std::uint32_t>(batch.groups.size() - 1u);
+		};
+
+		for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t vSlab = sub.vertSlabIdx;
+				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
+				const bool canCompact =
+					(std::abs(sub.animAngularSpeed) <= 1e-4f) &&
+					megaVertSlabs_.Resource(vSlab) &&
+					megaIdxSlabs_.SRV(iSlab) &&
+					(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
+				if (!canCompact) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				const std::uint32_t gIdx = findOrAddDepthGroup(vSlab, iSlab, static_cast<std::uint8_t>(ds));
+				if (gIdx == 0xFFFFFFFFu) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				groupMaxChunks[gIdx] += AppendCompactCandidate(sub, tier, gIdx, 0u);
+			}
+		}
+		ExecuteCompaction(device, ctx, batch, groupMaxChunks);
+	}
+
+	void GpuStaticObjectManager::BuildColorGroups(RenderBatches& batch, std::vector<std::uint64_t>& groupMaxChunks)
+	{
+		noNormalEntriesScratch_.clear();
+		colorGroupIndicesScratch_.clear();
+		fallbackOpaqueScratch_[0].clear();
+		fallbackOpaqueScratch_[1].clear();
+
+		// Reuse the active prefix, keeping each slot's entry capacity across passes.
+		std::uint32_t groupCount = 0u;
+		const auto findOrAddColorGroup = [&](BatchGroup key) -> std::uint32_t {
+			const auto [it, inserted] = colorGroupIndicesScratch_.try_emplace(key, groupCount);
+			if (!inserted)
+				return it->second;
+
+			const auto index = groupCount++;
+			if (index == colorGroupsScratch_.size())
+				colorGroupsScratch_.emplace_back();
+			auto& group = colorGroupsScratch_[index];
+			group.meta = key;
+			group.packedEntries.clear();
+
+			// The invalid normal index doubles as a four-field lookup. Keep the
+			// first matching group even when later groups use other normal arrays.
+			if (key.normArrayIdx != kInvalidMaterialArrayIdx) {
+				key.normArrayIdx = kInvalidMaterialArrayIdx;
+				colorGroupIndicesScratch_.try_emplace(key, index);
+			}
+			return index;
+		};
+
+		for (std::uint32_t ds = 0u; ds < 2u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t vSlab = sub.vertSlabIdx;
+				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
+				const bool canBatch =
+					(sub.materialArrayState == 1u) &&
+					(sub.diffuseArrayIdx < materialArrays_.size()) &&
+					(materialArrays_[sub.diffuseArrayIdx].srv != nullptr) &&
+					(sub.normalArrayIdx == kInvalidMaterialArrayIdx ||
+						(sub.normalArrayIdx < materialArrays_.size() && materialArrays_[sub.normalArrayIdx].srv != nullptr)) &&
+					megaVertSlabs_.Resource(vSlab) &&
+					megaIdxSlabs_.SRV(iSlab) &&
+					(sub.indexCount[tier] >= 3u) && (sub.instanceCapacity > 0u);
+				if (!canBatch) {
+					fallbackOpaqueScratch_[ds].push_back(packed);
+					continue;
+				}
+				const BatchGroup key{ vSlab, iSlab, static_cast<std::uint8_t>(ds), sub.diffuseArrayIdx, sub.normalArrayIdx };
+				if (sub.normalArrayIdx == kInvalidMaterialArrayIdx) {
+					noNormalEntriesScratch_.push_back({ packed, key });
+				} else {
+					const auto index = findOrAddColorGroup(key);
+					colorGroupsScratch_[index].packedEntries.push_back(packed);
+				}
+			}
+		}
+
+		// Meshes without normal maps can now join the first compatible normal-mapped group.
+		for (const auto& entry : noNormalEntriesScratch_) {
+			const auto index = findOrAddColorGroup(entry.key);
+			colorGroupsScratch_[index].packedEntries.push_back(entry.packed);
+		}
+
+		const auto tempGroups = std::span{ colorGroupsScratch_ }.first(groupCount);
+		// Sort groups by descending size so the largest batches always claim the kMaxCompactGroups slots.
+		std::sort(tempGroups.begin(), tempGroups.end(), [](const TempBatchGroup& a, const TempBatchGroup& b) {
+			return a.packedEntries.size() > b.packedEntries.size();
+		});
+
+		compactCandidatesScratch_.clear();
+		batchedMaterialsCPU_.clear();
+
+		for (const TempBatchGroup& tg : tempGroups) {
+			if (tg.packedEntries.size() < 2u ||
+				batch.groups.size() >= kMaxCompactGroups ||
+				(batchedMaterialsCPU_.size() + tg.packedEntries.size()) >= 65535u) {
+				for (const std::uint32_t packed : tg.packedEntries) {
+					fallbackOpaqueScratch_[tg.meta.doubleSided].push_back(packed);
+				}
+				continue;
+			}
+			const std::uint32_t gIdx = static_cast<std::uint32_t>(batch.groups.size());
+			batch.groups.push_back(tg.meta);
+			groupMaxChunks.push_back(0u);
+
+			for (const std::uint32_t packed : tg.packedEntries) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t matIdx = static_cast<std::uint32_t>(batchedMaterialsCPU_.size());
+
+				BatchedStaticMaterial mat{};
+				mat.uvMinAndRange[0] = sub.uvMin[0];
+				mat.uvMinAndRange[1] = sub.uvMin[1];
+				mat.uvMinAndRange[2] = sub.uvRange[0];
+				mat.uvMinAndRange[3] = sub.uvRange[1];
+				mat.colorScale[0] = sub.colorScale[0];
+				mat.colorScale[1] = sub.colorScale[1];
+				mat.colorScale[2] = sub.colorScale[2];
+				mat.colorScale[3] = sub.specularLevel;
+				mat.materialFlags = sub.materialFlags;
+				mat.diffuseSlice = sub.diffuseArraySlice;
+				mat.normalSlice = sub.normalArraySlice;
+				mat.snowCosThreshold = sub.snowCosThreshold;
+				batchedMaterialsCPU_.push_back(mat);
+
+				groupMaxChunks[gIdx] += AppendCompactCandidate(sub, tier, gIdx, matIdx);
+			}
+		}
+	}
+
+	void GpuStaticObjectManager::PrepareBatchedColorPass(ID3D11Device* device, ID3D11DeviceContext* ctx, const RenderView& view, RenderBatches& batch,
+		bool hasPendingMaterialAssignments)
+	{
+		// Lazily backfill any unassigned submeshes (e.g. if batching was toggled on mid-session).
+		std::uint32_t lazyAssigned = 0u;
+		for (std::uint32_t ds = 0u; hasPendingMaterialAssignments && ds < 2u && lazyAssigned < 32u; ++ds) {
+			for (const std::uint32_t packed : drawBuckets_[ds]) {
+				const std::uint32_t s = packed >> 2u;
+				if (s < residentSubmeshes_.size() && residentSubmeshes_[s].materialArrayState == 0u) {
+					AssignMaterialArrayForSubmesh(device, ctx, residentSubmeshes_[s]);
+					if (++lazyAssigned >= 32u) {
+						break;
+					}
+				}
+			}
+		}
+
+		batch.vs = GetStaticVS(view.isDeferredColor ? StaticVsKind::DeferredBatched : StaticVsKind::ForwardBatched);
+		batch.ps = GetStaticBatchedPS(view.isDeferredColor, view.input.reverseZ);
+		if (!batch.vs || !batch.ps)
+			return;
+
+		auto& groupMaxChunks = groupMaxChunksScratch_;
+		BuildColorGroups(batch, groupMaxChunks);
+		if (compactCandidatesScratch_.empty() || batch.groups.empty() ||
+			!EnsureBatchedMaterialsBuffer(device, static_cast<std::uint32_t>(batchedMaterialsCPU_.size())))
+			return;
+
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(ctx->Map(batchedMaterialsBuf_->resource.get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped)) || !mapped.pData)
+			return;
+
+		std::memcpy(mapped.pData, batchedMaterialsCPU_.data(), batchedMaterialsCPU_.size() * sizeof(BatchedStaticMaterial));
+		ctx->Unmap(batchedMaterialsBuf_->resource.get(), 0u);
+		ExecuteCompaction(device, ctx, batch, groupMaxChunks);
+	}
+
+	void GpuStaticObjectManager::SortFallbackBuckets(const RenderView& view)
+	{
+		// Match the full slab, texture, submesh and tier ordering of a fresh
+		// sort. Depth draws with a null pixel shader have no texture key.
+		auto& sorted = sortedDraws_[static_cast<std::size_t>(view.input.passKind)];
+		for (std::uint32_t bKey = 0u; bKey < drawBuckets_.size(); ++bKey) {
+			const bool nullPS = view.isDepthPrepass && (bKey & 2u) == 0u;
+			drawOrder_.Sort(drawBuckets_[bKey], sorted[bKey], residentSubmeshes_.size() * 4u,
+				[this, nullPS](std::uint32_t slot) {
+					const auto& sub = residentSubmeshes_[slot >> 2u];
+					return StaticDrawKey{
+						sub.vertSlabIdx,
+						sub.idxSlabIdx[slot & 3u],
+						nullPS ? 0u : reinterpret_cast<std::uintptr_t>(sub.diffuseSRV.get()),
+						nullPS ? 0u : reinterpret_cast<std::uintptr_t>(sub.normalSRV.get())
+					};
+				});
+		}
+	}
+
+	bool GpuStaticObjectManager::ResolveFallbackShaders(const RenderView& view, RenderBindings& bindings)
+	{
+		const auto& input = view.input;
+		if (view.isDepthPrepass) {
+			const bool hasNullBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
+			const bool hasAlphaBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
+			if (hasNullBuckets) {
+				bindings.vsDepthNull = GetStaticVS(StaticVsKind::DepthNull);
+				if (!bindings.vsDepthNull) {
+					return false;
+				}
+			}
+			if (hasAlphaBuckets) {
+				bindings.vsDepthAlpha = GetStaticVS(StaticVsKind::DepthAlpha);
+				bindings.ps = GetStaticDepthPS(input.reverseZ);
+				if (!bindings.vsDepthAlpha || !bindings.ps) {
+					return false;
+				}
+			}
+		} else {
+			bindings.vsColor = GetStaticVS(view.isDeferredColor ? StaticVsKind::Deferred : StaticVsKind::Forward);
+			const bool hasOpaqueBuckets = !drawBuckets_[0].empty() || !drawBuckets_[1].empty();
+			const bool hasDiscardBuckets = !drawBuckets_[2].empty() || !drawBuckets_[3].empty();
+			if (!bindings.vsColor) {
+				return false;
+			}
+			if (hasDiscardBuckets) {
+				bindings.ps = GetStaticPS(view.isDeferredColor, input.reverseZ, false);
+				if (!bindings.ps) {
+					return false;
+				}
+			}
+			if (hasOpaqueBuckets) {
+				bindings.psOpaque = GetStaticPS(view.isDeferredColor, input.reverseZ, true);
+				if (!bindings.psOpaque) {
+					if (!bindings.ps) {
+						bindings.ps = GetStaticPS(view.isDeferredColor, input.reverseZ, false);
+					}
+					if (!bindings.ps) {
+						return false;
+					}
+					bindings.psOpaque = bindings.ps;
+				}
+			}
+		}
+		return true;
+	}
+
+	bool GpuStaticObjectManager::BindCommonRenderResources(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings)
+	{
+		const auto& input = view.input;
+		ID3D11Buffer* perFrameBuf = input.perFrameCBOverride ? input.perFrameCBOverride : (globals::game::perFrame.get() ? *globals::game::perFrame.get() : nullptr);
+		if (!perFrameBuf) {
+			return false;
+		}
+
+		// Use D3D11.1 page offsets when every draw slot is already uploaded.
+		bindings.useOffsetCB =
+			constantBufferOffsettingSupported_ &&
+			!drawPages_.empty() &&
+			submeshDrawParamsCPU_.size() >= residentSubmeshes_.size() * kStaticLodTierCount &&
+			uploadedDrawSlots_ == submeshDrawParamsCPU_.size() &&
+			SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), bindings.ctx1.put_void())) &&
+			bindings.ctx1 != nullptr;
+
+		ID3D11SamplerState* anisoSamp = input.anisoWrapSampler ? input.anisoWrapSampler : anisoWrapSampler_.get();
+		ID3D11SamplerState* linearSamp = input.linearSampler ? input.linearSampler : linearSampler_.get();
+		bindings.rsSolid = input.rsSolid ? input.rsSolid : rsStateSolid_.get();
+		bindings.rsDouble = input.rsDoubleSided ? input.rsDoubleSided : rsStateDoubleSided_.get();
+
+		ctx->IASetInputLayout(nullptr);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+		ID3D11Buffer* renderCB[1]{ input.renderParamsCB };
+		bindings.fallbackDrawCB[0] = staticDrawParamsCB_->CB();
+		ID3D11Buffer* cellFadeCB[1]{ input.cellFadeCB };
+		ID3D11Buffer* sharedCB[1]{ globals::state->sharedDataCB->CB() };
+		ID3D11Buffer* perFrameCB[1]{ perFrameBuf };
+		ID3D11Buffer* hostPSCBs[3]{
+			globals::state->permutationCB->CB(),
+			globals::state->sharedDataCB->CB(),
+			globals::state->featureDataCB->CB()
+		};
+
+		bindings.sharedVsSRVs[0] = instancesBuf_->srv.get();
+		bindings.sharedVsSRVs[1] = visibleIndicesBuf_->srv.get();
+		StaticFrameParamsCB fcb{};
+		fcb.snowTintAndStr[0] = input.snowTint[0];
+		fcb.snowTintAndStr[1] = input.snowTint[1];
+		fcb.snowTintAndStr[2] = input.snowTint[2];
+		fcb.snowTintAndStr[3] = input.snowStrength;
+		fcb.staticTierFade[0] = view.regTiers.farLodDist;
+		fcb.staticTierFade[1] = view.regTiers.midHalfBand;
+		fcb.staticTierFade[2] = view.regTiers.ultraFarLodDist;
+		fcb.staticTierFade[3] = view.regTiers.farHalfBand;
+		const bool doRegPxFade = view.hasProjScale && (view.regMinPx > 0.01f);
+		const float regPxFadeWidth = doRegPxFade ? std::max(view.regMinPx * 0.65f, 1.0f) : 0.0f;
+		fcb.staticPixelAndDist[0] = doRegPxFade ? view.regMinPx : 0.0f;
+		fcb.staticPixelAndDist[1] = (doRegPxFade && regPxFadeWidth > 0.0f) ? (1.0f / regPxFadeWidth) : 0.0f;
+		fcb.staticPixelAndDist[2] = doRegPxFade ? input.projScale : 0.0f;
+		fcb.staticPixelAndDist[3] = view.maxRenderDist;
+		fcb.landmarkTierFade[0] = view.lmTiers.farLodDist;
+		fcb.landmarkTierFade[1] = view.lmTiers.midHalfBand;
+		fcb.landmarkTierFade[2] = view.lmTiers.ultraFarLodDist;
+		fcb.landmarkTierFade[3] = view.lmTiers.farHalfBand;
+		const bool doLmPxFade = view.hasProjScale && (view.lmMinPx > 0.01f);
+		const float lmPxFadeWidth = doLmPxFade ? std::max(view.lmMinPx * 0.65f, 1.0f) : 0.0f;
+		fcb.landmarkPixelAndDist[0] = doLmPxFade ? view.lmMinPx : 0.0f;
+		fcb.landmarkPixelAndDist[1] = (doLmPxFade && lmPxFadeWidth > 0.0f) ? (1.0f / lmPxFadeWidth) : 0.0f;
+		fcb.landmarkPixelAndDist[2] = doLmPxFade ? input.projScale : 0.0f;
+		fcb.landmarkPixelAndDist[3] = view.lmMaxRenderDist;
+		staticFrameParamsCB_->Update(fcb);
+		ID3D11Buffer* frameCB[1]{ staticFrameParamsCB_->CB() };
+
+		if (!view.isDepthPrepass) {
+			ctx->VSSetShader(bindings.vsColor, nullptr, 0);
+		}
+		ctx->VSSetConstantBuffers(0, 1, renderCB);
+		if (!bindings.useOffsetCB) {
+			ctx->VSSetConstantBuffers(1, 1, bindings.fallbackDrawCB);
+		}
+		ctx->VSSetConstantBuffers(2, 1, cellFadeCB);
+		ctx->VSSetConstantBuffers(3, 1, frameCB);
+		ctx->VSSetConstantBuffers(5, 1, sharedCB);
+		ctx->VSSetConstantBuffers(12, 1, perFrameCB);
+		ctx->VSSetShaderResources(1, 2, bindings.sharedVsSRVs);
+
+		ctx->PSSetConstantBuffers(0, 1, renderCB);
+		if (!bindings.useOffsetCB) {
+			ctx->PSSetConstantBuffers(1, 1, bindings.fallbackDrawCB);
+		}
+		if (!view.isDepthPrepass) {
+			ctx->PSSetConstantBuffers(3, 1, frameCB);
+			ctx->PSSetConstantBuffers(4, 3, hostPSCBs);
+			ctx->PSSetConstantBuffers(12, 1, perFrameCB);
+			if (view.usePrepassDepthEqual) {
+				ctx->OMSetDepthStencilState(input.dsDepthEqual, 0u);
+			}
+		}
+		ID3D11SamplerState* samplers[2]{ anisoSamp, linearSamp };
+		ctx->PSSetSamplers(0, view.isDepthPrepass ? 1u : 2u, samplers);
+		return true;
+	}
+
+	void GpuStaticObjectManager::RenderCompactedGroups(ID3D11DeviceContext* ctx, const RenderBatches& batch, RenderBindings& bindings)
+	{
+		// Depth compaction uses a null pixel shader. Color adds the material
+		// buffer and texture arrays to the same slab/chunk draw sequence.
+		const bool color = batch.ps != nullptr;
+		ID3D11Buffer* groupDrawArgs = meshCompactor_.GetGroupDrawArgsBuffer();
+		ID3D11ShaderResourceView* chunksSRV = meshCompactor_.GetCompactedChunksSRV();
+		ID3D11ShaderResourceView* matsSRV = color && batchedMaterialsBuf_ ? batchedMaterialsBuf_->srv.get() : nullptr;
+		if (!groupDrawArgs || !chunksSRV || (color && !matsSRV))
+			return;
+
+		ctx->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0u);
+		ctx->VSSetShader(batch.vs, nullptr, 0u);
+		ctx->PSSetShader(batch.ps, nullptr, 0u);
+		ID3D11ShaderResourceView* batchVsExtra[2]{ chunksSRV, matsSRV };
+		ctx->VSSetShaderResources(1u, 1u, bindings.sharedVsSRVs);
+		ctx->VSSetShaderResources(3u, color ? 2u : 1u, batchVsExtra);
+		if (color)
+			ctx->PSSetShaderResources(2u, 1u, &matsSRV);
+
+		ID3D11ShaderResourceView* lastVertSRV = nullptr;
+		ID3D11ShaderResourceView* lastCompactIdxSRV = nullptr;
+		ID3D11ShaderResourceView* lastDiffArrSRV = nullptr;
+		ID3D11ShaderResourceView* lastNormArrSRV = nullptr;
+		ID3D11ShaderResourceView* fallbackNormArr = fallbackFlatNormalArraySRV_.get();
+
+		for (std::uint32_t g = 0u; g < batch.groups.size(); ++g) {
+			const auto& gm = batch.groups[g];
+			bindings.SetRasterizer(ctx, gm.doubleSided);
+			ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(gm.vSlab);
+			if (vertSRV != lastVertSRV) {
+				ctx->VSSetShaderResources(0u, 1u, &vertSRV);
+				lastVertSRV = vertSRV;
+			}
+			ID3D11ShaderResourceView* idxSRV = megaIdxSlabs_.SRV(gm.iSlab);
+			if (idxSRV != lastCompactIdxSRV) {
+				ctx->VSSetShaderResources(2u, 1u, &idxSRV);
+				lastCompactIdxSRV = idxSRV;
+			}
+
+			if (color) {
+				ID3D11ShaderResourceView* diffArrSRV = materialArrays_[gm.diffArrayIdx].srv.get();
+				ID3D11ShaderResourceView* normArrSRV = (gm.normArrayIdx < materialArrays_.size()) ? materialArrays_[gm.normArrayIdx].srv.get() : fallbackNormArr;
+				if (diffArrSRV != lastDiffArrSRV || normArrSRV != lastNormArrSRV) {
+					ID3D11ShaderResourceView* arrSRVs[2]{ diffArrSRV, normArrSRV };
+					ctx->PSSetShaderResources(0u, 2u, arrSRVs);
+					lastDiffArrSRV = diffArrSRV;
+					lastNormArrSRV = normArrSRV;
+				}
+			}
+
+			ID3D11Buffer* groupCB = meshCompactor_.UpdateGroupDrawCB(compactGroupRangesScratch_[g].dstOffset);
+			ctx->VSSetConstantBuffers(1u, 1u, &groupCB);
+			ctx->DrawInstancedIndirect(groupDrawArgs, static_cast<UINT>(g * 16u));
+		}
+
+		// Only the rasterizer state carries over into the per-submesh draws.
+		ID3D11ShaderResourceView* nullVsExtra[2]{};
+		ctx->VSSetShaderResources(3u, color ? 2u : 1u, nullVsExtra);
+		if (color) {
+			ID3D11ShaderResourceView* nullPsBatch[3]{};
+			ctx->PSSetShaderResources(0u, 3u, nullPsBatch);
+			ctx->VSSetShader(bindings.vsColor, nullptr, 0u);
+		}
+		ctx->VSSetShaderResources(1u, 2u, bindings.sharedVsSRVs);
+		if (!bindings.useOffsetCB) {
+			ctx->VSSetConstantBuffers(1u, 1u, bindings.fallbackDrawCB);
+			if (color)
+				ctx->PSSetConstantBuffers(1u, 1u, bindings.fallbackDrawCB);
+		}
+	}
+
+	void GpuStaticObjectManager::RenderFallbackSubmeshes(ID3D11DeviceContext* ctx, const RenderView& view, RenderBindings& bindings)
+	{
+		ID3D11Buffer* indirectArgs = indirectArgsBuf_->resource.get();
+		ID3D11ShaderResourceView* fallbackDiffuse = fallbackDiffuseSRV_.get();
+		ID3D11ShaderResourceView* fallbackNormal = fallbackFlatNormalSRV_.get();
+		ID3D11ShaderResourceView* fallbackBlack = fallbackBlackSRV_.get();
+
+		// Opaque buckets first, then alpha/discard in reverse sidedness order.
+		static constexpr std::uint32_t kBucketOrder[4]{ 0u, 1u, 3u, 2u };
+		int lastDepthNullPs = -1;
+		int lastColorOpaquePs = -1;
+		ID3D11ShaderResourceView* lastVertSRV = nullptr;
+		ID3D11Buffer* lastIndexBuf = nullptr;
+		ID3D11ShaderResourceView* lastPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
+		constexpr UINT kSlotConstCount = 16u;  // 256 bytes = 16 x float4 constants
+
+		for (const auto bKey : kBucketOrder) {
+			const auto& bucket = drawBuckets_[bKey];
+			if (bucket.empty()) {
+				continue;
+			}
+
+			bindings.SetRasterizer(ctx, static_cast<int>(bKey & 1u));
+
+			const int wantNullPs = (view.isDepthPrepass && (bKey & 2u) == 0u) ? 1 : 0;
+			if (view.isDepthPrepass && wantNullPs != lastDepthNullPs) {
+				ctx->VSSetShader(wantNullPs ? bindings.vsDepthNull : bindings.vsDepthAlpha, nullptr, 0);
+				ctx->PSSetShader(wantNullPs ? nullptr : bindings.ps, nullptr, 0);
+				lastDepthNullPs = wantNullPs;
+				lastPsSRVs[0] = nullptr;
+			} else if (!view.isDepthPrepass) {
+				const int wantOpaquePs = ((bKey & 2u) == 0u) ? 1 : 0;
+				if (wantOpaquePs != lastColorOpaquePs) {
+					ctx->PSSetShader(wantOpaquePs ? bindings.psOpaque : bindings.ps, nullptr, 0);
+					lastColorOpaquePs = wantOpaquePs;
+				}
+			}
+
+			for (const std::uint32_t packed : bucket) {
+				const std::uint32_t s = packed >> 2u;
+				const std::uint32_t tier = packed & 3u;
+				const ResidentStaticSubmesh& sub = residentSubmeshes_[s];
+				const std::uint32_t drawSlot = s * kStaticLodTierCount + tier;
+
+				const std::uint32_t vSlab = sub.vertSlabIdx;
+				const std::uint32_t iSlab = sub.idxSlabIdx[tier];
+				if (!megaVertSlabs_.Resource(vSlab) ||
+					!megaIdxSlabs_.Resource(iSlab)) {
+					continue;
+				}
+
+				if (bindings.useOffsetCB) {
+					ID3D11Buffer* drawParamsTableBuf = drawPages_[drawSlot / kDrawPageSlots].buffer.get();
+					const UINT firstConst = static_cast<UINT>((drawSlot % kDrawPageSlots) * kSlotConstCount);
+					bindings.ctx1->VSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
+					if (!view.isDepthPrepass || !wantNullPs) {
+						bindings.ctx1->PSSetConstantBuffers1(1u, 1u, &drawParamsTableBuf, &firstConst, &kSlotConstCount);
+					}
+				} else if (drawSlot < submeshDrawParamsCPU_.size()) {
+					staticDrawParamsCB_->Update(submeshDrawParamsCPU_[drawSlot].params);
+				} else {
+					const StaticDrawParamsSlot fallbackSlot = BuildStaticDrawParamsSlot(sub, tier);
+					staticDrawParamsCB_->Update(fallbackSlot.params);
+				}
+
+				ID3D11ShaderResourceView* vertSRV = megaVertSlabs_.SRV(vSlab);
+				if (vertSRV != lastVertSRV) {
+					ctx->VSSetShaderResources(0, 1, &vertSRV);
+					lastVertSRV = vertSRV;
+				}
+
+				ID3D11Buffer* ib = megaIdxSlabs_.Resource(iSlab);
+				if (ib != lastIndexBuf) {
+					ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R32_UINT, 0u);
+					lastIndexBuf = ib;
+				}
+
+				if (view.isDepthPrepass) {
+					if (!wantNullPs) {
+						ID3D11ShaderResourceView* diffSRV = sub.diffuseSRV ? sub.diffuseSRV.get() : fallbackDiffuse;
+						if (diffSRV != lastPsSRVs[0]) {
+							ctx->PSSetShaderResources(0, 1, &diffSRV);
+							lastPsSRVs[0] = diffSRV;
+						}
+					}
+				} else {
+					ID3D11ShaderResourceView* psSRVs[4]{
+						sub.diffuseSRV ? sub.diffuseSRV.get() : fallbackDiffuse,
+						sub.normalSRV ? sub.normalSRV.get() : fallbackNormal,
+						sub.rmaosSRV ? sub.rmaosSRV.get() : fallbackBlack,
+						sub.glowSRV ? sub.glowSRV.get() : fallbackBlack
+					};
+					if (psSRVs[0] != lastPsSRVs[0] || psSRVs[1] != lastPsSRVs[1] ||
+						psSRVs[2] != lastPsSRVs[2] || psSRVs[3] != lastPsSRVs[3]) {
+						ctx->PSSetShaderResources(0, 4, psSRVs);
+						lastPsSRVs[0] = psSRVs[0];
+						lastPsSRVs[1] = psSRVs[1];
+						lastPsSRVs[2] = psSRVs[2];
+						lastPsSRVs[3] = psSRVs[3];
+					}
+				}
+
+				ctx->DrawIndexedInstancedIndirect(indirectArgs, static_cast<UINT>(drawSlot * 20u));
+			}
+		}
+	}
+
+	bool GpuStaticObjectManager::Render(ID3D11DeviceContext* ctx, const StaticRenderInput& input)
+	{
+		if (!ctx || !IsReady() || residentSubmeshes_.empty() || !indirectArgsBuf_ ||
+			!staticDrawParamsCB_ || !staticFrameParamsCB_ || !input.renderParamsCB || !input.cellFadeCB ||
+			!globals::state || !globals::state->sharedDataCB ||
+			!globals::state->permutationCB || !globals::state->featureDataCB) {
+			return false;
+		}
+
+		if (activeSubmeshesDirty_) {
+			RebuildActiveSubmeshList();
+		}
+		UploadSubmeshDrawParamsBuffer(ctx);
+
+		const RenderView view{ input, lastCameraPos_, hasScannedCamera_ };
+		DrawCounts counts{};
+		BuildDrawBuckets(view, counts);
+
+		batchGroupsScratch_.clear();
+		groupMaxChunksScratch_.clear();
+		RenderBatches batch{ batchGroupsScratch_ };
+		auto* device = globals::d3d::device;
+		if (device && (!drawBuckets_[0].empty() || !drawBuckets_[1].empty())) {
+			if (view.isDepthPrepass && input.enableOpaqueDepthCompaction)
+				PrepareDepthGroups(device, ctx, batch);
+			else if (!view.isDepthPrepass && input.enableMaterialArrayBatching)
+				PrepareBatchedColorPass(device, ctx, view, batch, counts.hasPendingMaterialAssignments);
+		}
+
+		// Publish the final bucket counts even for empty passes. Reflections
+		// leave the primary view's submission counters intact.
+		const std::uint32_t remainingFallbackDraws = static_cast<std::uint32_t>(
+			drawBuckets_[0].size() + drawBuckets_[1].size() + drawBuckets_[2].size() + drawBuckets_[3].size());
+		const auto compactedDrawsCount = batch.compactedSlots ? static_cast<std::uint32_t>(batch.groups.size()) : 0u;
+		const std::uint32_t totalDraws = compactedDrawsCount + remainingFallbackDraws;
+#ifdef ENABLE_LOOPBACK_SERVER
+		if (counts.totalCandidateSlots && counts.traceBuckets) {
+			fmt::format_to(std::back_inserter(FrameTrace::buffer), "B\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+				FrameTrace::submittingFrame, counts.totalCandidateSlots, counts.cutoutSlots, counts.fadingSlots, counts.arrayReady,
+				batch.compactedSlots, compactedDrawsCount, totalDraws, enableParentRevision_,
+				input.projScale, input.maxRenderDistance, input.minPixelSize, lastPrimaryCullConfigHash_, counts.emptyModels);
+		}
+#endif
+
+		if (input.passKind != StaticPassKind::Reflections ||
+			lastSubmittedDraws_.load(std::memory_order_relaxed) == 0u) {
+			lastSubmittedDraws_.store(totalDraws, std::memory_order_relaxed);
+			lastEmptyDrawsSkipped_.store(counts.emptyDrawsSkipped, std::memory_order_relaxed);
+		}
+		if (view.isDepthPrepass) {
+			const std::uint32_t opaqueFallback = static_cast<std::uint32_t>(drawBuckets_[0].size() + drawBuckets_[1].size());
+			const std::uint32_t alphaDraws = static_cast<std::uint32_t>(drawBuckets_[2].size() + drawBuckets_[3].size());
+			lastDepthOpaqueDraws_.store(compactedDrawsCount + opaqueFallback, std::memory_order_relaxed);
+			lastDepthAlphaDraws_.store(alphaDraws, std::memory_order_relaxed);
+			lastDepthCompactedSlots_.store(batch.compactedSlots, std::memory_order_relaxed);
+		} else if (input.passKind != StaticPassKind::Reflections) {
+			lastColorDraws_.store(totalDraws, std::memory_order_relaxed);
+			lastColorBatchedDraws_.store(compactedDrawsCount, std::memory_order_relaxed);
+			lastColorBatchedSlots_.store(batch.compactedSlots, std::memory_order_relaxed);
+		}
+		if (totalDraws == 0u)
+			return true;
+
+		SortFallbackBuckets(view);
+		RenderBindings bindings;
+		if (!ResolveFallbackShaders(view, bindings) || !BindCommonRenderResources(ctx, view, bindings))
+			return false;
+
+		if (batch.compactedSlots)
+			RenderCompactedGroups(ctx, batch, bindings);
+		RenderFallbackSubmeshes(ctx, view, bindings);
+
+		if (view.usePrepassDepthEqual && input.dsRestore) {
+			ctx->OMSetDepthStencilState(input.dsRestore, 0u);
+		}
+		ID3D11ShaderResourceView* nullVsSRVs[5]{ nullptr, nullptr, nullptr, nullptr, nullptr };
+		ID3D11ShaderResourceView* nullPsSRVs[4]{ nullptr, nullptr, nullptr, nullptr };
+		ctx->VSSetShaderResources(0, 5, nullVsSRVs);
+		ctx->PSSetShaderResources(0, 4, nullPsSRVs);
+		return true;
+	}
+
+	bool GpuStaticObjectManager::QueryVariantProxyInfo(std::uint32_t variantId, VariantProxyInfo& outInfo) const noexcept
+	{
+		if (variantId >= variants_.size()) {
+			return false;
+		}
+		const StaticVariantRecord& v = variants_[variantId];
+		outInfo.modelPath = v.modelPath;
+		outInfo.worldBox = v.worldBox;
+		outInfo.worldBoxValid = v.worldBoxValid;
+		outInfo.isLandmark = v.isLandmark;
+		outInfo.isDirectionalSnow = v.extra.isDirectionalSnow;
+		outInfo.firstInstPos[0] = v.firstInstPos[0];
+		outInfo.firstInstPos[1] = v.firstInstPos[1];
+		outInfo.firstInstPos[2] = v.firstInstPos[2];
+		outInfo.firstInstRot[0] = v.firstInstRot[0];
+		outInfo.firstInstRot[1] = v.firstInstRot[1];
+		outInfo.firstInstRot[2] = v.firstInstRot[2];
+		outInfo.firstInstScale = v.firstInstScale;
+		outInfo.hasFirstInst = v.hasFirstInst;
+		return true;
+	}
+
+	StaticObjectStats GpuStaticObjectManager::GetStats() const
+	{
+		StaticObjectStats s{};
+		s.totalInstances = instanceCount_;
+		s.totalModelsQueued = totalModelsQueued_.load(std::memory_order_relaxed);
+		s.residentModels = residentModels_.load(std::memory_order_relaxed);
+		s.residentSubmeshes = static_cast<std::uint32_t>(residentSubmeshes_.size());
+		s.totalResidentDrawSlots = static_cast<std::uint32_t>(residentSubmeshes_.size()) * kStaticLodTierCount;
+		s.totalTriangles = totalTriangles_.load(std::memory_order_relaxed);
+		s.cacheHits = cacheHits_.load(std::memory_order_relaxed);
+		s.authoredLodHits = authoredLodHits_.load(std::memory_order_relaxed);
+		s.simplifiedOnCpu = simplifiedOnCpu_.load(std::memory_order_relaxed);
+		s.skippedOrFailed = skippedOrFailed_.load(std::memory_order_relaxed);
+		s.uniqueTexturesResident = textureUsage_.Size();
+		s.enableParentLinks = static_cast<std::uint32_t>(enableParentLinks_.size());
+		s.lastVisibleInstances = lastVisibleInstances_.load(std::memory_order_relaxed);
+		s.visibleReadbackValid = visibleReadbackValid_.load(std::memory_order_relaxed);
+		s.totalWorldspaceVariants = static_cast<std::uint32_t>(variants_.size());
+		s.inRangeVariants = inRangeVariants_.load(std::memory_order_relaxed);
+		s.activeSubmeshes = activeSubmeshCount_;
+		s.evictedModels = evictedModels_.load(std::memory_order_relaxed);
+		s.missingDiffuseTextures = missingDiffuseTextures_.load(std::memory_order_relaxed);
+		s.lastSubmittedDraws = lastSubmittedDraws_.load(std::memory_order_relaxed);
+		s.lastEmptyDrawsSkipped = lastEmptyDrawsSkipped_.load(std::memory_order_relaxed);
+		s.lastDepthOpaqueDraws = lastDepthOpaqueDraws_.load(std::memory_order_relaxed);
+		s.lastDepthAlphaDraws = lastDepthAlphaDraws_.load(std::memory_order_relaxed);
+		s.lastDepthCompactedSlots = lastDepthCompactedSlots_.load(std::memory_order_relaxed);
+		s.lastColorDraws = lastColorDraws_.load(std::memory_order_relaxed);
+		s.lastColorBatchedDraws = lastColorBatchedDraws_.load(std::memory_order_relaxed);
+		s.lastColorBatchedSlots = lastColorBatchedSlots_.load(std::memory_order_relaxed);
+		s.materialArrayBuckets = materialArrayBucketsStat_.load(std::memory_order_relaxed);
+		s.materialArrayVramBytes = materialArrayVramBytesStat_.load(std::memory_order_relaxed);
+		s.megaVertSlabs = megaVertSlabs_.SlabCount();
+		s.megaIdxSlabs = megaIdxSlabs_.SlabCount();
+		s.megaVertBytesUsed = megaVertSlabs_.UsedBytes();
+		s.megaIdxBytesUsed = megaIdxSlabs_.UsedBytes();
+		{
+			std::scoped_lock lk(queueMutex_);
+			s.pendingPrepare = static_cast<std::uint32_t>(prepareQueue_.size());
+			s.pendingUpload = static_cast<std::uint32_t>(uploadQueue_.size());
+		}
+		return s;
+	}
+
+}  // namespace streamlod::adapter
