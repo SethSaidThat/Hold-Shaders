@@ -1,3 +1,4 @@
+#include "Portal/CityGlow.h"
 #include "Portal/RemoteCell.h"
 #include <span>
 #include "Portal/CellCleanup.h"
@@ -2695,6 +2696,7 @@ namespace Portal
 		// F3559: a line for each frame over 4 ms was written here, twenty a second in Whiterun.
 		if (const auto line = windowCost.Frame(Seconds(), static_cast<int>(stepWorlds.size()), worlds, ms); !line.empty()) {
 			logger::info("portal: {}", line);
+			if (const auto glow = CityGlow::StillOn(); !glow.empty()) logger::info("{}", glow);
 		}
 	}
 

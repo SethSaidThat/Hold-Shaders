@@ -1,3 +1,4 @@
+#include "Portal/CityGlow.h"
 #include "Portal/PortalManager.h"
 
 #include "FrameHooks.h"
@@ -3555,6 +3556,7 @@ namespace Portal::Manager
 		logger::info("Windows NG: {} live window slots", shownRoomsSetting);
 		ResetGameHook::Install();
 		ShutdownHook::Install();
+		Portal::CityGlow::Install();
 	}
 
 	bool HooksInstalled()
