@@ -3552,6 +3552,7 @@ namespace Portal::Manager
 		Portal::Render::Install();
 		Portal::Render::Prewarm();
 		Portal::Travel::Install();
+		Portal::LightScene::InstallQueueLog();
 		// No rooms are merged in Windows Only. Leave all three room/object
 		// vtable entries and the engine's culling queue constructor alone.
 		Portal::CullingProcess::InstallQueueGuard();

@@ -19,6 +19,7 @@
 #include "Portal/DoorwaySnapshot.h"
 #include "Portal/LightOcclusion.h"
 #include "Portal/LightScene.h"
+#include "Portal/LookedAt.h"
 #include "Portal/MergedCull.h"
 #include "Portal/NpcTravel.h"
 #include "Portal/PortalManager.h"
@@ -42,6 +43,7 @@
 #include "GlassWeather.h"
 #include "SillSnow.h"
 #include <map>
+#include <set>
 #include <tuple>
 #include <fstream>
 #include <sstream>

@@ -184,6 +184,45 @@ static bool MatchingMeaderyShell(Portal::MeaderyGlass::Shell shell, RE::TESWorld
         std::abs(ref->GetScale()-1.f)<.002f;
 }
 
+// F3726, logging only: the window in the middle of the screen, how far it is, and why it does or doesn't show its view.
+// Twice a second at most looked up, and one line only when the window or the reason is another.
+template <class Rooms,class Jobs>
+void NoteLookedAt(const Rooms& rooms,const Jobs& jobs,const std::set<const LiveViews::Pane*>& leftOut,
+    const std::set<LiveViews::ID>& ready,const RE::NiCamera& camera,LiveViews::ID here,bool street) {
+    static std::chrono::steady_clock::time_point next{};
+    static std::pair<LiveViews::ID,const char*> last{};
+    static unsigned lines=0;
+    const auto now=std::chrono::steady_clock::now();
+    if(now<next || lines>=2000) return;
+    next=now+std::chrono::milliseconds(500);
+    const auto& r=camera.world.rotate.entry;
+    const LiveViews::Point forward{r[0][0],r[1][0],r[2][0]};
+    const auto& eye=camera.world.translate;
+    const LiveViews::Pane* seen=nullptr;
+    LiveViews::ID space=0;
+    float best=.985f; const float most=6000.f; // within ten degrees of the middle
+    for(const auto& [id,groups]:rooms) {
+        if(!street && id!=here) continue;
+        for(const auto& group:groups) for(const auto& window:group.panes) {
+            const auto d=window.center-eye;
+            const float length=d.Length();
+            if(length<1.f || length>most) continue;
+            const float angle=d.Dot(forward)/length;
+            if(angle>best) { best=angle; seen=&window; space=id; }
+        }
+    }
+    if(!seen) return;
+    const auto d=seen->center-eye;
+    bool drawn=false;
+    for(const auto& job:jobs) for(const auto& [window,lift]:job.visible) drawn|=window==seen;
+    const Portal::LookedAt::Window window{d.Length(),d.Dot(seen->normal),ready.contains(space),drawn,leftOut.contains(seen)};
+    const char* why=Portal::LookedAt::Why(window);
+    if(last==std::pair{seen->ref,why}) return;
+    last={seen->ref,why};
+    ++lines;
+    logger::info("windows: looking at window {:X} of {:X} from {:.0f} units, {}: {}",seen->ref,space,window.distance,street ? "street" : "inside",why);
+}
+
 void DrawLiveViews()
 {
     using namespace LiveViews;
@@ -225,6 +264,7 @@ void DrawLiveViews()
     Scope scope;
     std::vector<Job> jobs;
     const auto& rooms=street ? bank.street : bank.rooms;
+    std::set<ID> ready;
     const auto add=[&](const Portal::Manager::WindowRoom& room) {
         const auto& active=room.portal;
         if(!active.cell || active.cell->IsInteriorCell()!=street) return;
@@ -232,6 +272,7 @@ void DrawLiveViews()
         if(it==rooms.end()) return;
         auto* row=skips ? &(*skips)[it->first] : nullptr;
         if(row) row->ready=true;
+        ready.insert(it->first);
         const auto placed=[&](const Pane& target,const Pane& window,float* lift=nullptr) {
             auto* failure=row && !row->failure.reason ? &row->failure : nullptr;
             if(originalPlaced(target,failure,lift)) return true;
@@ -328,14 +369,17 @@ void DrawLiveViews()
     std::stable_sort(jobs.begin(),jobs.end(),[](const Job& a,const Job& b){
         return a.first==b.first ? a.area>b.area : a.first;
     });
+    std::set<const LiveViews::Pane*> leftOut;
     if(jobs.size()>bank.limit) {
         if(skips) for(size_t i=bank.limit;i<jobs.size();++i) {
             auto& row=(*skips)[jobs[i].wall->anchor.cell];
             ++row.overLimit;
             if(!row.sample) row.sample=jobs[i].visible.front().window;
         }
+        for(size_t i=bank.limit;i<jobs.size();++i) for(const auto& [window,lift]:jobs[i].visible) leftOut.insert(window);
         jobs.resize(bank.limit);
     }
+    NoteLookedAt(rooms,jobs,leftOut,ready,*camera,cell,street);
     // F3559: the rooms these windows show keep their physics; what drawing them takes is counted.
     struct Cost {
         std::chrono::steady_clock::time_point from{std::chrono::steady_clock::now()};

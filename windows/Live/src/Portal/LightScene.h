@@ -40,6 +40,11 @@ namespace Portal::LightScene
 	// log, with what we did with that light before. Changes nothing.
 	void CheckRefreshQueue(RE::ShadowSceneNode* a_scene);
 
+	// Logger (Hold Windows 1.1.2-hold.11, card F3670, report 1437): a light that is already freed when the game puts it into that
+	// list is written to the log, with who did it and what we did with the light before; and CheckRefreshQueue runs before each
+	// update of the world's lights. Changes nothing. At the main menu.
+	void InstallQueueLog();
+
 	// Any thread: a_top (the top of a scene graph) is one of ours, shown or not.
 	[[nodiscard]] bool IsOurs(const RE::NiAVObject* a_top);
 

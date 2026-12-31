@@ -1,4 +1,9 @@
 #include "Portal/LightScene.h"
+#include "Hooks.h"
+#include "Portal/DeadLight.h"
+
+#include <intrin.h>
+
 #include "Portal/PortalRender.h"
 
 namespace
@@ -143,22 +148,6 @@ namespace Portal::LightScene
 
 	namespace
 	{
-		struct LightRead
-		{
-			std::uint64_t first;     // a live light: its vtable; a freed one: the heap's link to the next free block
-			std::uint32_t refCount;  // a live light always has an owner
-			bool          read;
-		};
-		// The light may already be freed, so it is read through SEH: a page that is gone is reported, not a crash.
-		LightRead ReadLight(const void* a_light)
-		{
-			__try {
-				const auto* at = reinterpret_cast<const volatile std::uint8_t*>(a_light);
-				return { *reinterpret_cast<const volatile std::uint64_t*>(at), *reinterpret_cast<const volatile std::uint32_t*>(at + 8), true };
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return { 0, 0, false };
-			}
-		}
 		// One render pass, read through SEH as well: a freed pass must not take the logger down with it.
 		struct PassRead
 		{
@@ -189,24 +178,12 @@ namespace Portal::LightScene
 				a_out.next = nullptr;
 			}
 		}
-		// Freed: nobody owns it, or its memory already holds something that is no counted object (report 1036: count 0,
-		// first eight bytes the heap's link). A live light, whichever scene or list holds it, is never this.
-		bool Freed(const LightRead& a_light)
-		{
-			return !a_light.read || a_light.refCount == 0 || a_light.first == 0 || a_light.refCount > 0x10000;
-		}
 	}
 
 	namespace
 	{
-		// F3670: the last lights taken out of the game's add queue. Addresses and text only, nothing is kept alive.
-		struct TakenLight
-		{
-			const void* light = nullptr;
-			std::string what;
-		};
-		std::array<TakenLight, 128> takenLights;
-		std::size_t                 takenNext = 0;
+		// F3670: the last lights taken out of the game's add queue.
+		DeadLight::Taken takenLights;
 
 		void NoteTaken(RE::ShadowSceneNode* a_from, const RE::BSLight* a_light, bool a_kept)
 		{
@@ -223,16 +200,14 @@ namespace Portal::LightScene
 				again = std::ranges::count_if(data.unk190, same);
 				leaving = std::ranges::count_if(data.lightQueueRemove, same);
 			}
-			auto& entry = takenLights[takenNext++ % takenLights.size()];
-			entry.light = a_light;
 			// One of the owners counted is our own list of taken lights.
-			entry.what = std::format("light {:X} \"{}\" of {:08X}, {}, {} owner(s), {} time(s) in the game's list of lights to look at again, {} in its list of lights to remove",
+			const auto what = std::format("light {:X} \"{}\" of {:08X}, {}, {} owner(s), {} time(s) in the game's list of lights to look at again, {} in its list of lights to remove",
 				reinterpret_cast<std::uintptr_t>(a_light), niLight && niLight->name.c_str() ? niLight->name.c_str() : "", ref ? ref->GetFormID() : 0,
 				a_kept ? "moved into the portal's scene" : "let go: the portal's scene has one for it already", a_light->GetRefCount(), again, leaving);
-			static int written = 0;
-			if (!a_kept && written < 60) {
-				++written;
-				logger::info("portal:   {}", entry.what);
+			takenLights.Add(a_light, what);
+			static DeadLight::OncePerSecond line;
+			if (!a_kept && line(ref ? ref->GetFormID() : 0)) {
+				logger::info("portal:   {}", what);
 			}
 		}
 	}
@@ -250,16 +225,111 @@ namespace Portal::LightScene
 			if (!light) {
 				continue;
 			}
-			const auto read = ReadLight(light);
-			if (!Freed(read)) {
+			const auto read = DeadLight::Look(light);
+			if (!DeadLight::Freed(read)) {
 				continue;
 			}
 			++written;
-			const auto known = std::ranges::find(takenLights, light, &TakenLight::light);
 			logger::warn("portal: freed light {:X} is number {} of {} in the game's list of lights to look at again (first bytes {:X}, {} owner(s)); before: {}",
 				reinterpret_cast<std::uintptr_t>(light), i + 1, data.unk190.size(), read.first, read.refCount,
-				known != takenLights.end() ? known->what : "never taken by us out of the add queue");
+				takenLights.Before(light));
 		}
+	}
+
+	// F3670, logging only: a light goes into a scene's list of lights to look at again (ID 106341) while it is already dead.
+	// Its count is read before the game raises it: afterwards a dead light looks like one with an owner, which is why the check
+	// before the update (CheckRefreshQueue) never saw it. Under the game's own lock, so no other thread's removal falls between.
+	namespace
+	{
+		using queue_t = void (*)(RE::ShadowSceneNode*, RE::BSLight*);
+		void NoteQueued(RE::ShadowSceneNode* a_scene, const RE::BSLight* a_light, const void* a_caller, const char* a_way)
+		{
+			const auto read = DeadLight::Look(a_light);
+			if (!DeadLight::Freed(read)) {
+				return;
+			}
+			static std::atomic_int written = 0;
+			if (written.fetch_add(1) >= 20) {
+				return;
+			}
+			void*       frames[10]{};
+			const auto  count = ::RtlCaptureStackBackTrace(2, 10, frames, nullptr);
+			std::string stack;
+			for (int i = 0; i < count; ++i) {
+				const auto at = reinterpret_cast<std::uintptr_t>(frames[i]);
+				HMODULE    module = nullptr;
+				::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(at), &module);
+				stack += std::format(" {}+{:X}", Hooks::ModuleOf(at), at - reinterpret_cast<std::uintptr_t>(module));
+			}
+			logger::warn("portal: a light that is already freed goes into the game's list of lights to look at again: {:X} (first bytes {:X}, {} owner(s)), scene {}, {}, thread {}, called from {:X}, stack{}; before: {}",
+				reinterpret_cast<std::uintptr_t>(a_light), read.first, read.refCount,
+				a_scene == RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0] ? "world" : "other", a_way, ::GetCurrentThreadId(),
+				reinterpret_cast<std::uintptr_t>(a_caller) - REL::Module::get().base(), stack, takenLights.Before(a_light));
+		}
+		// By its NiLight (ID 106340 + 0x1E, a jump) and all active ones (ID 106355 + 0x5C, a call).
+		template <bool One>
+		struct QueueHook
+		{
+			static void Thunk(RE::ShadowSceneNode* a_scene, RE::BSLight* a_light)
+			{
+				if (!a_scene || !a_light) {
+					func(a_scene, a_light);
+					return;
+				}
+				RE::BSSpinLockGuard locker(a_scene->GetRuntimeData().lightQueueLock);
+				NoteQueued(a_scene, a_light, _ReturnAddress(), One ? "one light" : "all active lights");
+				func(a_scene, a_light);
+			}
+			static inline REL::Relocation<queue_t> func;
+		};
+		template <bool One>
+		bool InstallQueueHook(std::uintptr_t a_site)
+		{
+			const auto* code = reinterpret_cast<const std::uint8_t*>(a_site);
+			const auto  target = a_site + 5 + *reinterpret_cast<const std::int32_t*>(code + 1);
+			// Only a log line hangs on it: a game with other code here goes on without.
+			if (code[0] != (One ? 0xE9 : 0xE8) || target != REL::ID(106341).address()) {
+				return false;
+			}
+			QueueHook<One>::func = target;
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+			if constexpr (One) {
+				SKSE::GetTrampoline().write_branch<5>(a_site, QueueHook<One>::Thunk);
+			} else {
+				SKSE::GetTrampoline().write_call<5>(a_site, QueueHook<One>::Thunk);
+			}
+			return true;
+		}
+	}
+
+	// Every frame, right before the game's light update of the world scene (ID 106337 + 0x2B). The check of hold.8 stood in a hook
+	// that this add-on never installs (Travel.cpp's FrameLightsHook), so it has never run before hold.11.
+	struct QueueCheckHook
+	{
+		static void Thunk(RE::ShadowSceneNode* a_scene, void* a_arg)
+		{
+			if (a_scene == RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) {
+				CheckRefreshQueue(a_scene);
+			}
+			func(a_scene, a_arg);
+		}
+		static inline REL::Relocation<void (*)(RE::ShadowSceneNode*, void*)> func;
+	};
+
+	void InstallQueueLog()
+	{
+		if (REL::Module::get().version() < SKSE::RUNTIME_SSE_1_7_99) {
+			return;  // read in 1.7.104 only
+		}
+		const bool one = InstallQueueHook<true>(REL::ID(106340).address() + 0x1E);
+		const bool all = InstallQueueHook<false>(REL::ID(106355).address() + 0x5C);
+		const auto update = REL::ID(106337).address() + 0x2B;
+		const bool check = Hooks::DirectCall(update, REL::RelocationID(99701, 106335));
+		if (check) {
+			Hooks::Call(SKSE::GetTrampoline(), update, QueueCheckHook::Thunk, QueueCheckHook::func);
+		}
+		logger::info("portal: log of dead lights in the list of lights to look at again: one light {}, all lights {}, before the update {}",
+			one ? "on" : "off", all ? "on" : "off", check ? "on" : "off (another mod is there)");
 	}
 
 	int CheckPassLights(RE::ShadowSceneNode* a_scene, const char* a_where)
@@ -289,8 +359,8 @@ namespace Portal::LightScene
 			if (!a_light || known == a_light || written.size() >= 40) {
 				return;
 			}
-			const auto light = ReadLight(a_light);
-			if (!Freed(light)) {
+			const auto light = DeadLight::Look(a_light);
+			if (!DeadLight::Freed(light)) {
 				known = a_light;
 				return;
 			}
