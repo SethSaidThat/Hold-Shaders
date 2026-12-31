@@ -278,24 +278,31 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	}
 
 	// hold.35 (F3804, report 1465: a thick black bar around the picture in menus that pause the game,
-	// with the picture smaller than the window): both sizes each time frame generation goes on or off.
+	// with the picture smaller than the window): both sizes when frame generation goes on or off,
+	// but only when they aren't the ones already logged for that state. Menus toggle it all the time.
 	{
-		static int  last = -1;
-		static int  linesLeft = 60;
-		const int   now = upscaling.ShouldUseFrameGenerationThisFrame() ? 1 : 0;
+		static int         last = -1;
+		static int         linesLeft = 60;
+		static std::string logged[2];
+		const int          now = upscaling.ShouldUseFrameGenerationThisFrame() ? 1 : 0;
 		if (now != last && linesLeft > 0) {
 			last = now;
-			--linesLeft;
 			DXGI_SWAP_CHAIN_DESC1 real{};
 			HWND                  window = nullptr;
 			RECT                  client{};
-			swapChain->GetDesc1(&real);
-			swapChain->GetHwnd(&window);
+			const HRESULT         descResult = swapChain->GetDesc1(&real);
+			const HRESULT         windowResult = swapChain->GetHwnd(&window);
 			if (window)
 				GetClientRect(window, &client);
-			logger::info("[Upscaling] Frame generation {}: picture {}x{} (asked for {}x{}), window {}x{}, scaling {}, swap effect {}, flags {:#x}", now ? "on" : "off",
+			auto line = std::format("picture {}x{} (asked for {}x{}), window {}x{}, scaling {}, swap effect {}, flags {:#x}, results {:#x} {:#x}",
 				real.Width, real.Height, swapChainDesc.Width, swapChainDesc.Height, client.right - client.left, client.bottom - client.top,
-				static_cast<int>(real.Scaling), static_cast<int>(real.SwapEffect), real.Flags);
+				static_cast<int>(real.Scaling), static_cast<int>(real.SwapEffect), real.Flags,
+				static_cast<std::uint32_t>(descResult), static_cast<std::uint32_t>(windowResult));
+			if (line != logged[now]) {
+				--linesLeft;
+				logger::info("[Upscaling] Frame generation {}: {}", now ? "on" : "off", line);
+				logged[now] = std::move(line);
+			}
 		}
 	}
 

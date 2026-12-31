@@ -821,19 +821,20 @@ void SceneSettingsManager::CaptureExternalFeatureChanges(Feature* feature, bool 
 
 void SceneSettingsManager::LogHeldSettings() const
 {
-	std::string held;
-	std::size_t listed = 0;
+	// Every feature is named with its count: a cap over the whole list hid the ones late in the alphabet.
+	std::map<std::string, std::pair<std::size_t, std::string>> held;
 	for (const auto& [address, value] : appliedSettings) {
-		if (++listed > 40) {
-			held += ", ...";
-			break;
-		}
-		held += (held.empty() ? "" : ", ") + address.featureShortName;
+		auto& [count, names] = held[address.featureShortName];
+		if (++count > 25)
+			continue;
+		names += names.empty() ? "" : ", ";
 		for (const auto& part : address.settingPath)
-			held += "/" + part;
-		held += "/" + address.settingKey + (sketchOriginals.contains(address) ? " (edited now)" : "");
+			names += part + "/";
+		names += address.settingKey + (sketchOriginals.contains(address) ? " (edited now)" : "");
 	}
-	logger::info("[SceneSettings] Values the scene holds over the saved ones: {}{}", appliedSettings.size(), held.empty() ? "" : ": " + held);
+	logger::info("[SceneSettings] Values the scene holds over the saved ones: {}", appliedSettings.size());
+	for (const auto& [feature, entry] : held)
+		logger::info("[SceneSettings]   {} ({}): {}{}", feature, entry.first, entry.second, entry.first > 25 ? ", ..." : "");
 }
 
 void SceneSettingsManager::RecordBaselineEdit(const SettingIdentity& setting, const json& value)
