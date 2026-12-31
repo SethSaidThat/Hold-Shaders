@@ -999,6 +999,11 @@ void State::Save()
 {
 	const auto configPath = Util::PathHelpers::GetSettingsUserPath().string();
 
+	// hold.35 (F3802, report 1464: Post Processing changes gone after Save): what the scene preset holds
+	// over the player's own values right now, and below which features' edits this save changes.
+	SceneSettingsManager::GetSingleton()->LogHeldSettings();
+	const auto editsBefore = userFeatureEdits;
+
 	// Serialize fully before touching the file: a throwing feature must not truncate the config.
 	json settings;
 	try {
@@ -1014,6 +1019,11 @@ void State::Save()
 
 	if (Util::FileHelpers::WriteJsonAtomically(configPath, settings, 1, "config")) {
 		logger::info("Saving settings to {}", configPath);
+		std::string changed;
+		for (const auto& [name, edits] : userFeatureEdits)
+			if (const auto was = editsBefore.find(name); was == editsBefore.end() ? !edits.empty() : was->second != edits)
+				changed += (changed.empty() ? "" : ", ") + name;
+		logger::info("[Settings] This save changes: {}", changed.empty() ? "no feature's settings" : changed);
 		MarkSettingsSaved();
 		globals::features::upscaling.WriteGameIniSettings();
 	}

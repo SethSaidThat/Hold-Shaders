@@ -819,6 +819,23 @@ void SceneSettingsManager::CaptureExternalFeatureChanges(Feature* feature, bool 
 		ResolveAndApply(true);
 }
 
+void SceneSettingsManager::LogHeldSettings() const
+{
+	std::string held;
+	std::size_t listed = 0;
+	for (const auto& [address, value] : appliedSettings) {
+		if (++listed > 40) {
+			held += ", ...";
+			break;
+		}
+		held += (held.empty() ? "" : ", ") + address.featureShortName;
+		for (const auto& part : address.settingPath)
+			held += "/" + part;
+		held += "/" + address.settingKey + (sketchOriginals.contains(address) ? " (edited now)" : "");
+	}
+	logger::info("[SceneSettings] Values the scene holds over the saved ones: {}{}", appliedSettings.size(), held.empty() ? "" : ": " + held);
+}
+
 void SceneSettingsManager::RecordBaselineEdit(const SettingIdentity& setting, const json& value)
 {
 	// Baseline capture must see the edit.

@@ -277,6 +277,28 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 		}
 	}
 
+	// hold.35 (F3804, report 1465: a thick black bar around the picture in menus that pause the game,
+	// with the picture smaller than the window): both sizes each time frame generation goes on or off.
+	{
+		static int  last = -1;
+		static int  linesLeft = 60;
+		const int   now = upscaling.ShouldUseFrameGenerationThisFrame() ? 1 : 0;
+		if (now != last && linesLeft > 0) {
+			last = now;
+			--linesLeft;
+			DXGI_SWAP_CHAIN_DESC1 real{};
+			HWND                  window = nullptr;
+			RECT                  client{};
+			swapChain->GetDesc1(&real);
+			swapChain->GetHwnd(&window);
+			if (window)
+				GetClientRect(window, &client);
+			logger::info("[Upscaling] Frame generation {}: picture {}x{} (asked for {}x{}), window {}x{}, scaling {}, swap effect {}, flags {:#x}", now ? "on" : "off",
+				real.Width, real.Height, swapChainDesc.Width, swapChainDesc.Height, client.right - client.left, client.bottom - client.top,
+				static_cast<int>(real.Scaling), static_cast<int>(real.SwapEffect), real.Flags);
+		}
+	}
+
 	upscaling.fidelityFX.Present(upscaling.ShouldUseFrameGenerationThisFrame(), isHDR);
 
 	DX::ThrowIfFailed(commandLists[frameIndex]->Close());

@@ -297,6 +297,8 @@ public:
 		const std::vector<std::string>& settingPath, const std::string& settingKey) const;
 	/** @brief Folds a feature's external edits at applied addresses into its baselines, then re-resolves. */
 	void CaptureExternalFeatureChanges(Feature* feature, bool sketch = false);
+	/** @brief hold.35: one log line with the settings the scene layer holds over the player's own. */
+	void LogHeldSettings() const;
 
 	/// Whether the scene layer is currently driving this feature, so a settings UI without sketch
 	/// support must not offer its base settings: the next resolve would revert the edit.
