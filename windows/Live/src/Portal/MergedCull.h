@@ -51,6 +51,24 @@ namespace Portal::MergedCull
 	[[nodiscard]] bool HasWindowWork();
 	void AfterView();
 
+	// Hold Windows 1.1.2-hold.12 (F3797): the same walk for an interior seen through a door or window
+	// but not merged. The window pass culls such a cell ignoring multibounds, so halls behind walls and
+	// everything in them were drawn too (Dragonsreach from Whiterun: over half the frame). Alive only
+	// around that pass's cull; what it hid is shown again when it goes.
+	class LiveView
+	{
+	public:
+		// a_camera: the pass's cull camera, its frustum narrowed to the opening. a_face: a point of the
+		// opening. a_through: the unit vector through it into the room.
+		LiveView(RE::TESObjectCELL* a_cell, const RE::NiCamera& a_camera, const RE::NiPoint3& a_face, const RE::NiPoint3& a_through);
+		~LiveView();
+		LiveView(const LiveView&) = delete;
+		LiveView& operator=(const LiveView&) = delete;
+
+	private:
+		std::vector<RE::NiPointer<RE::NiAVObject>> shown;
+	};
+
 	void                 SetMode(Mode a_mode);
 	// On by default: an interior's rooms culled through their portals (see Walk). Off for comparing.
 	void                 SetRoomCull(bool a_on);

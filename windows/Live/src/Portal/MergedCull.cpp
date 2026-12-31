@@ -532,6 +532,9 @@ namespace Portal::MergedCull
 			return view;
 		}
 
+		bool SeeFrom(const std::vector<const RE::BSMultiBoundRoom*>& a_entrances, const std::vector<Plane>& a_start, const std::optional<Plane>& a_base,
+			const RE::NiPoint3& a_eye, const RE::NiTransform& a_toWorld, const char* a_what);
+
 		// The rooms of a_cell seen from the camera, through the doorway or (a_inside) from the room
 		// it stands in: graphRooms, seenRooms. False when its rooms aren't culled (no room graph, or
 		// no room to start from).
@@ -570,10 +573,16 @@ namespace Portal::MergedCull
 				graphRooms.clear();
 				return false;
 			}
-			const auto                       base = a_inside ? std::nullopt : std::optional<Plane>(planes[0]);
+			return SeeFrom(entrances, *start, a_inside ? std::nullopt : std::optional<Plane>(planes[0]), eye, cell3D->world, a_inside ? "camera" : "entrance");
+		}
+
+		// graphRooms filled. The rooms seen from a_entrances on.
+		bool SeeFrom(const std::vector<const RE::BSMultiBoundRoom*>& a_entrances, const std::vector<Plane>& a_start, const std::optional<Plane>& a_base,
+			const RE::NiPoint3& a_eye, const RE::NiTransform& a_toWorld, const char* a_what)
+		{
 			std::vector<const RE::BSPortal*> path;
-			for (const auto* entrance : entrances) {
-				SeeRoom(entrance, *start, base, eye, cell3D->world, path);
+			for (const auto* entrance : a_entrances) {
+				SeeRoom(entrance, a_start, a_base, a_eye, a_toWorld, path);
 			}
 			if (roomVisits > kMaxRoomVisits) {
 				lastRoomsWhy = "too many ways through the portals";
@@ -586,9 +595,9 @@ namespace Portal::MergedCull
 					aboveRooms.insert(up);
 				}
 			}
-			lastRoomsWhy = std::format("{} {} room(s), {} way(s) through portals", entrances.size(), a_inside ? "camera" : "entrance", roomVisits);
+			lastRoomsWhy = std::format("{} {} room(s), {} way(s) through portals", a_entrances.size(), a_what, roomVisits);
 			lastRoomsSeen += static_cast<std::uint32_t>(seenRooms.size());
-			lastRoomsTotal += static_cast<std::uint32_t>(graph->rooms.size());
+			lastRoomsTotal += static_cast<std::uint32_t>(graphRooms.size());
 			return true;
 		}
 
@@ -828,6 +837,124 @@ namespace Portal::MergedCull
 			const auto slot = stats.index++ % stats.viewMs.size();
 			stats.viewMs[slot] = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - viewStarted).count();
 			stats.cullMs[slot] = lastCullMs;
+		}
+	}
+
+	LiveView::LiveView(RE::TESObjectCELL* a_cell, const RE::NiCamera& a_camera, const RE::NiPoint3& a_face, const RE::NiPoint3& a_through)
+	{
+		auto* loaded = roomCull && mode != Mode::kOff && a_cell && a_cell->IsInteriorCell() ? a_cell->GetRuntimeData().loadedData : nullptr;
+		auto* graph = loaded ? loaded->portalGraph.get() : nullptr;
+		auto* cell3D = loaded ? loaded->cell3D.get() : nullptr;
+		const auto& frustum = a_camera.GetRuntimeData2().viewFrustum;
+		if (!graph || !cell3D || graph->rooms.empty() || frustum.bOrtho) {
+			return;
+		}
+		const auto started = std::chrono::steady_clock::now();
+		// The view through the opening: the pass's own frustum, a twentieth wider on each side. (Not
+		// ViewPlanes: it widens from the middle of the screen, which moves a narrow opening's sides.)
+		const auto&        m = a_camera.world.rotate;
+		const RE::NiPoint3 forward{ m.entry[0][0], m.entry[1][0], m.entry[2][0] };
+		const RE::NiPoint3 upward{ m.entry[0][1], m.entry[1][1], m.entry[2][1] };
+		const RE::NiPoint3 rightward{ m.entry[0][2], m.entry[1][2], m.entry[2][2] };
+		const auto&        eye = a_camera.world.translate;
+		const auto         ray = [&](float a_x, float a_y) {
+			return forward + rightward * std::lerp(frustum.fLeft, frustum.fRight, a_x) + upward * std::lerp(frustum.fBottom, frustum.fTop, a_y);
+		};
+		constexpr float    kPad = 0.05f;
+		const RE::NiPoint3 corners[] = { ray(-kPad, -kPad), ray(1.0f + kPad, -kPad), ray(1.0f + kPad, 1.0f + kPad), ray(-kPad, 1.0f + kPad) };
+		// No plane for the opening itself: a frame or a pane standing in it is drawn as before.
+		std::vector<Plane> view;
+		for (std::size_t i = 0; i < std::size(corners); ++i) {
+			view.push_back(Render::Doorway::EdgePlane(eye, eye + corners[i], corners[(i + 1) % std::size(corners)] - corners[i], eye + ray(0.5f, 0.5f)));
+		}
+		// The rooms the opening leads into. Every line of sight tried has to find one shortly behind
+		// the opening: a part of the opening that leads outside the room bounds says the graph doesn't
+		// tell what is seen there, and everything is drawn as before.
+		std::vector<const RE::BSMultiBoundRoom*> entrances;
+		constexpr std::array<std::pair<float, float>, 5> kSights{ { { 0.5f, 0.5f }, { 0.1f, 0.1f }, { 0.9f, 0.1f }, { 0.9f, 0.9f }, { 0.1f, 0.9f } } };
+		for (const auto& [x, y] : kSights) {
+			const auto  along = ray(x, y);
+			const float toward = along.Dot(a_through);
+			bool        found = false;
+			for (const float depth : { 16.0f, 64.0f, 160.0f }) {
+				if (toward <= 1e-3f) {
+					break;
+				}
+				const auto at = eye + along * (((a_face - eye).Dot(a_through) + depth) / toward);
+				for (const auto& room : graph->rooms) {
+					if (room && room->QPointWithin(at)) {
+						found = true;
+						if (std::ranges::find(entrances, room.get()) == entrances.end()) {
+							entrances.push_back(room.get());
+						}
+					}
+				}
+			}
+			if (!found) {
+				return;
+			}
+		}
+		// The merged rooms' cull may be under way around this pass: its state is put aside.
+		auto       outerHidden = std::exchange(hidden, {});
+		auto       outerKeep = std::exchange(keep, {});
+		auto       outerAbove = std::exchange(aboveKept, {});
+		auto       outerRooms = std::exchange(graphRooms, {});
+		auto       outerSeen = std::exchange(seenRooms, {});
+		auto       outerAboveRooms = std::exchange(aboveRooms, {});
+		const auto outerCurrent = std::exchange(current, std::span<const Plane>(view));
+		const auto outerCenter = std::exchange(doorCenter, a_face);
+		const auto outerVisits = std::exchange(roomVisits, 0);
+		const auto outerWhy = lastRoomsWhy;
+		const auto outerSeenCount = lastRoomsSeen;
+		const auto outerTotal = lastRoomsTotal;
+		const auto outerTested = stats.lastTested;
+		for (const auto& room : graph->rooms) {
+			if (room) {
+				graphRooms.push_back(room.get());
+			}
+		}
+		const auto rooms = graphRooms.size();
+		if (SeeFrom(entrances, view, std::nullopt, eye, cell3D->world, "opening")) {
+			// What straddles a portal hangs beside the rooms: with both of them unseen, so is it.
+			const auto unseen = [](const RE::BSMultiBoundRoom* a_room) { return a_room && std::ranges::find(seenRooms, a_room, &SeenRoom::room) == seenRooms.end(); };
+			for (const auto* room : graphRooms) {
+				for (auto* portal : room->portalList) {
+					auto* shared = portal ? portal->portalSharedNode.get() : nullptr;
+					if (shared && unseen(portal->entranceRoom) && unseen(portal->exitRoom)) {
+						Hide(shared);
+					}
+				}
+			}
+			Walk(cell3D);
+		}
+		const auto seen = seenRooms.size();
+		const auto tested = stats.lastTested;
+		shown = std::move(hidden);
+		hidden = std::move(outerHidden);
+		keep = std::move(outerKeep);
+		aboveKept = std::move(outerAbove);
+		graphRooms = std::move(outerRooms);
+		seenRooms = std::move(outerSeen);
+		aboveRooms = std::move(outerAboveRooms);
+		current = outerCurrent;
+		doorCenter = outerCenter;
+		roomVisits = outerVisits;
+		lastRoomsWhy = outerWhy;
+		lastRoomsSeen = outerSeenCount;
+		lastRoomsTotal = outerTotal;
+		stats.lastTested = outerTested;
+		// Now and then in the log: what the walk left out and what it cost.
+		static std::unordered_map<RE::FormID, std::uint32_t> times;
+		if (const auto time = times[a_cell->GetFormID()]++; time < 3 || time % 3600 == 0) {
+			logger::info("windows: rooms of {:08X} seen through the opening: {} of {}, {} part(s) left out of {} looked at, {:.2f} ms", a_cell->GetFormID(), seen, rooms,
+				shown.size(), tested - outerTested, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
+		}
+	}
+
+	LiveView::~LiveView()
+	{
+		for (auto& object : shown) {
+			object->SetAppCulled(false);
 		}
 	}
 

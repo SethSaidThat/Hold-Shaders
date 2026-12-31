@@ -3026,6 +3026,18 @@ namespace
 				Portal::LightOcclusion::ForPicture();
 			}
 			{
+				// F3797: only the rooms seen through the opening, and of those what lies in it. Not for
+				// a doorway picture (looked at from elsewhere later), nor for a cell that shares the
+				// world's scene (its own culls hide and show the same objects).
+				std::optional<Portal::MergedCull::LiveView> seenRooms;
+				if (!capturing && !placement && a_portal.cell->IsInteriorCell() && (windowWall || linked)) {
+					RE::NiPoint3 through = mapping.toLinked.rotate * mapping.inward;
+					through.z = 0.0f;
+					through.Unitize();
+					const auto face = windowWall ? windowWall->anchor.outside + through * glassCut :
+					                               Portal::Doors::Center(linked) - through * Portal::Doors::Size(linked).halfDepth;
+					seenRooms.emplace(a_portal.cell, *cullCamera, face, through);
+				}
 				submitRoots(context);
 				vista.Cull(context);
 			}
