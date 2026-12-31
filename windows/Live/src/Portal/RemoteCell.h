@@ -427,8 +427,8 @@ namespace Portal
 		// of a cell does, each once its cell is attached.
 		static void HangHandedPersistent();
 		[[nodiscard]] static bool PersistentToHang() { return !handedPersistent.empty(); }
-		// Main thread, after releasing our spaces on a save load or direct quit.
-		// ResetGame owns the teardown order when returning to the main menu.
+		// Main thread, after releasing our spaces: before a save is loaded, before ResetGame tears the
+		// world down for the main menu, and on a direct quit.
 		static void UnloadDetachedExteriors();
 		// Main thread: a room let go of a while ago, unloaded the way the engine unloads the one that
 		// falls off the end of its buffer of recent interiors. False: not (or no longer) its turn.
@@ -436,7 +436,6 @@ namespace Portal
 		// How many of the cells a street at these coordinates attaches still have to be loaded.
 		// Looks only; nothing is read from disk.
 		[[nodiscard]] static int StreetCellsToLoad(RE::TESWorldSpace* a_world, std::int16_t a_x, std::int16_t a_y);
-		static void ForgetExteriorHistory();
 		// Persistent references' 3D hung under our exterior cells (see AttachOne).
 		std::vector<RE::NiPointer<RE::NiAVObject>> borrowedPersistent;
 		// Bodies ClearPassage took out of the world, and that world.

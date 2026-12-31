@@ -3185,7 +3185,12 @@ namespace
 		static void Thunk(RE::Main* a_main)
 		{
 			Portal::Manager::LetGoOfWorld("the world is torn down for the main menu");
-			Portal::RemoteCell::ForgetExteriorHistory();
+			// The streets we attached aren't in the grid or a buffer, so ResetGame would leave them
+			// loaded. It then drops every attached script and binds again only the references of the
+			// first data load (ID 53560): the next game got our streets without their scripts. In
+			// Whiterun the far-away window glow stayed on in the city (F3708) and Adrianne and Idolaf
+			// never started their talk (F3714). Unloaded here, as before a save is loaded.
+			Portal::RemoteCell::UnloadDetachedExteriors();
 			original(a_main);
 		}
 

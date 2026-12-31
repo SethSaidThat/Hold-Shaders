@@ -1632,14 +1632,9 @@ namespace Portal
 	// kept its 3D, and loading the next save crashed on it every time. Cells left loaded like that
 	// are what a street shown behind a door leaves; unloaded here (ID 13721, as the engine unloads a
 	// cell), the load reads them anew.
-	void RemoteCell::ForgetExteriorHistory()
-	{
-		exteriorHistory.Clear();
-	}
-
 	void RemoteCell::UnloadDetachedExteriors()
 	{
-		// An initial load, a return from the main menu, and games without a
+		// An initial load, a load after a return to the main menu, and games without a
 		// street preview have no outgoing exterior scenes for us to release.
 		const auto worlds = exteriorHistory.Take();
 		if (worlds.empty()) return;
