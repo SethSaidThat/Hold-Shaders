@@ -840,6 +840,54 @@ namespace Portal::MergedCull
 		}
 	}
 
+	namespace
+	{
+		// The merged rooms' cull may be under way around a window's pass: its state is put aside for
+		// the pass and comes back however that ends. What the pass hid and didn't hand over is shown.
+		struct PutAside
+		{
+			decltype(hidden)          outerHidden = std::exchange(hidden, {});
+			decltype(keep)            outerKeep = std::exchange(keep, {});
+			decltype(aboveKept)       outerAbove = std::exchange(aboveKept, {});
+			decltype(graphRooms)      outerRooms = std::exchange(graphRooms, {});
+			decltype(seenRooms)       outerSeen = std::exchange(seenRooms, {});
+			decltype(aboveRooms)      outerAboveRooms = std::exchange(aboveRooms, {});
+			std::string               outerWhy = lastRoomsWhy;
+			std::span<const Plane>    outerCurrent = current;
+			RE::NiPoint3              outerCenter = doorCenter;
+			std::size_t               outerVisits = std::exchange(roomVisits, 0);
+			std::uint32_t             outerSeenCount = lastRoomsSeen;
+			std::uint32_t             outerTotal = lastRoomsTotal;
+			std::uint32_t             tested = stats.lastTested;
+
+			PutAside() = default;
+			PutAside(const PutAside&) = delete;
+			PutAside& operator=(const PutAside&) = delete;
+			~PutAside()
+			{
+				for (auto& object : hidden) {
+					object->SetAppCulled(false);
+				}
+				hidden.swap(outerHidden);
+				keep.swap(outerKeep);
+				aboveKept.swap(outerAbove);
+				graphRooms.swap(outerRooms);
+				seenRooms.swap(outerSeen);
+				aboveRooms.swap(outerAboveRooms);
+				lastRoomsWhy.swap(outerWhy);
+				current = outerCurrent;
+				doorCenter = outerCenter;
+				roomVisits = outerVisits;
+				lastRoomsSeen = outerSeenCount;
+				lastRoomsTotal = outerTotal;
+				stats.lastTested = tested;
+			}
+		};
+
+		std::unordered_map<RE::FormID, std::uint32_t> views;  // how often each cell was looked into, for the log
+		std::unordered_set<RE::FormID>                unknown;  // cells whose rooms don't cover the opening, each logged once
+	}
+
 	LiveView::LiveView(RE::TESObjectCELL* a_cell, const RE::NiCamera& a_camera, const RE::NiPoint3& a_face, const RE::NiPoint3& a_through)
 	{
 		auto* loaded = roomCull && mode != Mode::kOff && a_cell && a_cell->IsInteriorCell() ? a_cell->GetRuntimeData().loadedData : nullptr;
@@ -871,7 +919,12 @@ namespace Portal::MergedCull
 		// the opening: a part of the opening that leads outside the room bounds says the graph doesn't
 		// tell what is seen there, and everything is drawn as before.
 		std::vector<const RE::BSMultiBoundRoom*> entrances;
-		constexpr std::array<std::pair<float, float>, 5> kSights{ { { 0.5f, 0.5f }, { 0.1f, 0.1f }, { 0.9f, 0.1f }, { 0.9f, 0.9f }, { 0.1f, 0.9f } } };
+		const float before = (a_face - eye).Dot(a_through);
+		if (before <= 0.0f) {
+			return;  // the camera is in the opening or past it: the room is around it
+		}
+		constexpr std::array<std::pair<float, float>, 9> kSights{ { { 0.5f, 0.5f }, { 0.1f, 0.1f }, { 0.9f, 0.1f }, { 0.9f, 0.9f }, { 0.1f, 0.9f },
+			{ 0.5f, 0.1f }, { 0.5f, 0.9f }, { 0.1f, 0.5f }, { 0.9f, 0.5f } } };
 		for (const auto& [x, y] : kSights) {
 			const auto  along = ray(x, y);
 			const float toward = along.Dot(a_through);
@@ -880,7 +933,7 @@ namespace Portal::MergedCull
 				if (toward <= 1e-3f) {
 					break;
 				}
-				const auto at = eye + along * (((a_face - eye).Dot(a_through) + depth) / toward);
+				const auto at = eye + along * ((before + depth) / toward);
 				for (const auto& room : graph->rooms) {
 					if (room && room->QPointWithin(at)) {
 						found = true;
@@ -891,29 +944,21 @@ namespace Portal::MergedCull
 				}
 			}
 			if (!found) {
+				if (unknown.insert(a_cell->GetFormID()).second) {
+					logger::info("windows: rooms of {:08X}: part of the opening leads into none of its {} rooms, so all of them are drawn", a_cell->GetFormID(), graph->rooms.size());
+				}
 				return;
 			}
 		}
-		// The merged rooms' cull may be under way around this pass: its state is put aside.
-		auto       outerHidden = std::exchange(hidden, {});
-		auto       outerKeep = std::exchange(keep, {});
-		auto       outerAbove = std::exchange(aboveKept, {});
-		auto       outerRooms = std::exchange(graphRooms, {});
-		auto       outerSeen = std::exchange(seenRooms, {});
-		auto       outerAboveRooms = std::exchange(aboveRooms, {});
-		const auto outerCurrent = std::exchange(current, std::span<const Plane>(view));
-		const auto outerCenter = std::exchange(doorCenter, a_face);
-		const auto outerVisits = std::exchange(roomVisits, 0);
-		const auto outerWhy = lastRoomsWhy;
-		const auto outerSeenCount = lastRoomsSeen;
-		const auto outerTotal = lastRoomsTotal;
-		const auto outerTested = stats.lastTested;
+		const PutAside aside;
 		for (const auto& room : graph->rooms) {
 			if (room) {
 				graphRooms.push_back(room.get());
 			}
 		}
 		const auto rooms = graphRooms.size();
+		current = view;
+		doorCenter = a_face;
 		if (SeeFrom(entrances, view, std::nullopt, eye, cell3D->world, "opening")) {
 			// What straddles a portal hangs beside the rooms: with both of them unseen, so is it.
 			const auto unseen = [](const RE::BSMultiBoundRoom* a_room) { return a_room && std::ranges::find(seenRooms, a_room, &SeenRoom::room) == seenRooms.end(); };
@@ -927,28 +972,13 @@ namespace Portal::MergedCull
 			}
 			Walk(cell3D);
 		}
-		const auto seen = seenRooms.size();
-		const auto tested = stats.lastTested;
-		shown = std::move(hidden);
-		hidden = std::move(outerHidden);
-		keep = std::move(outerKeep);
-		aboveKept = std::move(outerAbove);
-		graphRooms = std::move(outerRooms);
-		seenRooms = std::move(outerSeen);
-		aboveRooms = std::move(outerAboveRooms);
-		current = outerCurrent;
-		doorCenter = outerCenter;
-		roomVisits = outerVisits;
-		lastRoomsWhy = outerWhy;
-		lastRoomsSeen = outerSeenCount;
-		lastRoomsTotal = outerTotal;
-		stats.lastTested = outerTested;
 		// Now and then in the log: what the walk left out and what it cost.
-		static std::unordered_map<RE::FormID, std::uint32_t> times;
-		if (const auto time = times[a_cell->GetFormID()]++; time < 3 || time % 3600 == 0) {
-			logger::info("windows: rooms of {:08X} seen through the opening: {} of {}, {} part(s) left out of {} looked at, {:.2f} ms", a_cell->GetFormID(), seen, rooms,
-				shown.size(), tested - outerTested, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
+		if (const auto time = views[a_cell->GetFormID()]++; time < 3 || time % 3600 == 0) {
+			logger::info("windows: rooms of {:08X} seen through the opening: {} of {}, {} part(s) left out of {} looked at, {:.2f} ms", a_cell->GetFormID(), seenRooms.size(), rooms,
+				hidden.size(), stats.lastTested - aside.tested, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count());
 		}
+		// The last step, and one that can't fail: whatever goes wrong before it is shown again by PutAside.
+		shown.swap(hidden);
 	}
 
 	LiveView::~LiveView()
