@@ -88,7 +88,7 @@ void SetupRenderer::RenderFirstTimeSetupDialog()
 	ImGui::Spacing();
 
 	// Description - centered
-	const char* description = T("menu.setup.choose_hotkey", "Click the key below to choose a menu hotkey:");
+	const char* description = T("menu.setup.choose_hotkey", "This key opens the Hold Shaders menu. Click it to pick another one:");
 	centerText(description);
 	ImGui::Text("%s", description);
 
@@ -180,16 +180,21 @@ void SetupRenderer::RenderFirstTimeSetupDialog()
 
 	ImGui::Spacing();
 
-	// Help text with breathing animation
-	const std::string helpText = I18n::GetSingleton()->Format("menu.setup.press_hotkey_to_continue",
-		{ { "key", toggleKeyName } },
-		"Press {key} to continue");
-
+	// Hold Shaders: a button anyone can click. Only the mouse counts here: Enter closes the screen when it is released
+	// (Menu::ProcessInputEventQueue), so the game never gets half of that key press.
 	ImGui::SetWindowFontScale(HELP_TEXT_SCALE);
-	centerText(helpText.c_str());
-	Util::DrawBreathingText(helpText.c_str(), themeSettings.StatusPalette.InfoColor);
-
+	const float continueWidth = CONTINUE_BUTTON_WIDTH * uiScale;
+	centerWidth(continueWidth);
+	const bool continueClicked = ImGui::Button(T("menu.setup.continue_button", "Continue"), ImVec2(continueWidth, 0.0f));
 	ImGui::SetWindowFontScale(1.0f);
+	if (continueClicked && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+		MarkFirstTimeSetupComplete();
+
+	const std::string helpText = I18n::GetSingleton()->Format("menu.setup.continue_keys",
+		{ { "key", toggleKeyName } },
+		"Or press Enter, Esc or {key}");
+	centerText(helpText.c_str());
+	ImGui::TextDisabled("%s", helpText.c_str());
 
 	// Hold Shaders: a controller finishes this screen too (Menu::CheckControllerToggleCombo)
 	const char* padText = T("menu.setup.press_controller_to_continue", "On a controller: press A to continue (both sticks in opens the menu later)");

@@ -1489,6 +1489,13 @@ void Menu::ProcessInputEventQueue()
 						break;
 					}
 				}
+				// Hold Shaders: Enter and Esc finish the first-time setup screen too, as its button does. Only when no
+				// hotkey is being picked: there they cancel the picking (above).
+				const bool finishedSetup = !handled && (key == VK_RETURN || key == VK_ESCAPE) && SetupRenderer::ShouldShowFirstTimeSetup();
+				if (finishedSetup) {
+					SetupRenderer::MarkFirstTimeSetupComplete();
+					handled = true;
+				}
 				if (!handled) {
 					// Single-key hotkeys fire on key-up; combos already fired on key-down.
 					// If this key's key-down already fired a combo, suppress the single-key
@@ -1498,7 +1505,7 @@ void Menu::ProcessInputEventQueue()
 				}
 
 				// Handle ESC key for menu and editor window
-				if (key == VK_ESCAPE)
+				if (key == VK_ESCAPE && !finishedSetup)
 					HandleEscapeReleased(effects11EditorToggled);
 			} else if (event.IsDown() && !wasCapturingHotkey) {
 				// Fire combo hotkeys on the key-down transition so they respond on
