@@ -1,0 +1,6 @@
+MSBuild version 18.13.2-1.26607.2+b9476667e for .NET Framework
+
+  Checking File Globs
+  1>Copying changed shaders into AIO/Shaders
+  Preparing shaders for validation
+  Building Custom Rule D:/a/Hold-Shaders/Hold-Shaders/CMakeLists.txt
