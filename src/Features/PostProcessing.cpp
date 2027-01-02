@@ -529,6 +529,14 @@ void PostProcessing::SetupResources()
 	if (!fullscreenVS || !copyPS)
 		stl::report_and_fail("Post Processing requires its input/output shaders."sv);
 
+	// The game sets its render targets up again when the window changes size at the start (SSE Display Tweaks with a
+	// resolution scale), and this runs a second time. The pipeline is built new below, so what the effects hold now is kept
+	// and put back at the end; otherwise every effect would stand on its factory values (F3802, found by CamTastic).
+	if (pendingSettings.empty() && pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)]) {
+		logger::info("[Post Processing] Set up again: keeping the current settings");
+		SaveSettings(pendingSettings);
+	}
+
 	BuildPipeline();
 
 	for (auto& pipe : pipeline) {

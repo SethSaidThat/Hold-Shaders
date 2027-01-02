@@ -1938,6 +1938,37 @@ void HiZOcclusion::ProcessVisibilityResults(uint32_t bufferIndex)
 	shadowOcclusion = std::move(shadow);
 	appliedShadowForward = readbackState.cameraForward[bufferIndex];
 
+	// F3958: two players miss walls and floors indoors. Four lines per indoor cell name what is hidden there, so a report
+	// shows whether it was hidden here.
+	if (auto* player = RE::PlayerCharacter::GetSingleton(); auto* cell = player ? player->GetParentCell() : nullptr) {
+		static RE::FormID lastCell = 0;
+		static uint32_t results = 0;
+		static uint32_t lines = 0;
+		if (cell->GetFormID() != lastCell) {
+			lastCell = cell->GetFormID();
+			results = lines = 0;
+		}
+		if (lines < 4 && ++results % 300 == 0 && cell->IsInteriorCell()) {
+			lines++;
+			std::array<RE::BSGeometry*, 3> biggest{};
+			for (auto& [geometry, geo] : cameraOcclusion.occluded) {
+				auto* current = geometry;
+				for (auto& slot : biggest) {
+					if (!slot || current->worldBound.radius > slot->worldBound.radius)
+						std::swap(slot, current);
+					if (!current)
+						break;
+				}
+			}
+			std::string names;
+			for (auto* geometry : biggest) {
+				if (geometry)
+					names += std::format("{}{} (radius {:.0f})", names.empty() ? "" : ", ", geometry->name.empty() ? "no name" : geometry->name.c_str(), geometry->worldBound.radius);
+			}
+			logger::info("[HiZ Occlusion] Cell {:08X}: {} objects hidden of {} tested. Biggest: {}", lastCell, cameraOcclusion.occluded.size(), geometryCount, names.empty() ? "none" : names);
+		}
+	}
+
 	if (settings.debugMode) {
 		logger::debug(
 			"Visibility results: passed={}, undecided={}, invalid={}, "

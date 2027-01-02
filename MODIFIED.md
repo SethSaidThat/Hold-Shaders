@@ -209,3 +209,11 @@ GNU General Public License v3: it says what was changed, by whom, and when.
 - DLSS is not offered while NVIDIA Smooth Motion is loaded in the game (NvPresent64.dll): DLSS then reports success and leaves its
   output fully zero, a black world behind the menus. The game uses the method for cards without DLSS, and the upscaling settings
   say why (`Features/Upscaling/Streamline`, `Features/Upscaling.cpp`, `NativeMenu/Rows_Upscaling.cpp`, card F3642).
+
+## 2 Jan 2027, SethSaidThat (Modhold), hold.38
+
+- Post Processing keeps its settings when the game sets its render targets up a second time at the start, as it does when a
+  mod changes the window size (SSE Display Tweaks with a resolution scale). Every effect stood on its factory values then
+  (`Features/PostProcessing.cpp`, card F3802; cause and fix found by CamTastic).
+- Hi-Z Occlusion writes up to four log lines per indoor cell with the biggest objects it hides (`Features/HiZOcclusion.cpp`,
+  card F3958, logging only).
