@@ -199,3 +199,13 @@ GNU General Public License v3: it says what was changed, by whom, and when.
   frame of character creation are counted before the effects, before upscaling and after upscaling (black, NaN, Inf, brightest),
   with the upscaler, the render size and whether NVIDIA Smooth Motion is loaded (`Features/PostProcessing/RaceMenuProbe`,
   called from `Features/Upscaling.cpp` and `XSEPlugin.cpp`).
+
+## 1 Jan 2027, SethSaidThat (Modhold), hold.36
+
+- The first-time setup window has a Continue button, and Enter and Esc close it too (`Menu/SetupRenderer`, `Menu.cpp`, card F3852).
+
+## 1 Jan 2027, SethSaidThat (Modhold), hold.37
+
+- DLSS is not offered while NVIDIA Smooth Motion is loaded in the game (NvPresent64.dll): DLSS then reports success and leaves its
+  output fully zero, a black world behind the menus. The game uses the method for cards without DLSS, and the upscaling settings
+  say why (`Features/Upscaling/Streamline`, `Features/Upscaling.cpp`, `NativeMenu/Rows_Upscaling.cpp`, card F3642).

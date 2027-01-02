@@ -35,6 +35,7 @@ public:
 	bool triedInitialization = false;
 
 	bool featureDLSS = false;
+	bool smoothMotionLoaded = false;  // hold.37: NVIDIA's driver loaded its own frame generation into the game; DLSS draws nothing under it
 	bool featureReflex = false;
 	bool featurePCL = false;
 	bool reflexSupportedOnCurrentAdapter = false;

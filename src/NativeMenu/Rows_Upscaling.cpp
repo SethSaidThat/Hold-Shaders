@@ -124,7 +124,9 @@ namespace NativeMenu
 			NATIVE_MENU_HEADING(T(TKEY("name"), "Upscaling")),
 
 			Dropdown(T(TKEY("method"), "Method"), MethodOptions(), &GetMethod, &SetMethod, DefaultMethod(),
-				T("native_menu.upscaling.method_desc", "Chooses how the image is upscaled and anti-aliased.")),
+				globals::features::upscaling.streamline.smoothMotionLoaded ?
+					T(TKEY("smooth_motion_no_dlss"), "NVIDIA Smooth Motion is on for Skyrim. DLSS only shows a black picture together with it, so DLSS is off for now and you can use AMD FSR. To get DLSS back, turn off Smooth Motion for Skyrim in the NVIDIA App, then restart Skyrim.") :
+					T("native_menu.upscaling.method_desc", "Chooses how the image is upscaled and anti-aliased.")),
 
 			Dropdown<UpscalingRoot, &Settings::qualityMode>(T(TKEY("upscale_preset"), "Upscale Preset"), QualityOptions(),
 				T("native_menu.upscaling.preset_desc", "Lower presets render at a lower resolution for more performance."),

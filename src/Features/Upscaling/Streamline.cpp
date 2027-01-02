@@ -205,6 +205,16 @@ void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 	};
 
 	checkFeatureAvailability(sl::kFeatureDLSS, "DLSS", featureDLSS);
+
+	// hold.37 (F3642): the driver loads NvPresent64.dll with the swap chain when NVIDIA Smooth Motion is on for the game, so it
+	// is here by now. DLSS then reports success and leaves its output fully zero: a black world behind the menus (reports 1525
+	// and 1543). Theo's Render Pipeline steps aside for the same reason. Without DLSS the game takes the method for cards that
+	// have none (FSR unless the player picked another).
+	smoothMotionLoaded = GetModuleHandleW(L"NvPresent64.dll") != nullptr;
+	if (smoothMotionLoaded && featureDLSS) {
+		featureDLSS = false;
+		logger::warn("[Streamline] NVIDIA Smooth Motion is on for Skyrim (NvPresent64.dll is loaded). DLSS only gives a black picture under it, so DLSS is not used. To use DLSS, turn off Smooth Motion for Skyrim in the NVIDIA App and restart the game");
+	}
 	if (reflexSupportedOnCurrentAdapter) {
 		checkFeatureAvailability(sl::kFeatureReflex, "Reflex", featureReflex);
 		checkFeatureAvailability(sl::kFeaturePCL, "PCL", featurePCL);

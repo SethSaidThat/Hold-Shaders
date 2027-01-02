@@ -296,6 +296,9 @@ void Upscaling::DrawSettings()
 	if (*currentUpscaleMode == (uint)UpscaleMethod::kFSR && upscaleMethod == UpscaleMethod::kTAA)
 		Util::Text::Warning("%s", T(TKEY("fsr_renderdoc_fallback"), "AMD FSR is unavailable while RenderDoc is loaded, using TAA."));
 
+	if (streamline.smoothMotionLoaded)
+		Util::Text::WrappedWarning("%s", T(TKEY("smooth_motion_no_dlss"), "NVIDIA Smooth Motion is on for Skyrim. DLSS only shows a black picture together with it, so DLSS is off for now and you can use AMD FSR. To get DLSS back, turn off Smooth Motion for Skyrim in the NVIDIA App, then restart Skyrim."));
+
 	// Display warning for DLSS resolution limits
 	if (upscaleMethod == UpscaleMethod::kDLSS) {
 		float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
